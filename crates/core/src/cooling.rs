@@ -14,6 +14,18 @@ pub struct Turbo {
     pub active: bool,
 }
 
+/// What MiniMonitor does for the game in front.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Game {
+    /// It looks out for games.
+    pub on: bool,
+    /// There is one right now.
+    pub playing: bool,
+    /// Which one, and what is done for it.
+    pub note: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Cooling {
@@ -25,6 +37,8 @@ pub struct Cooling {
     /// Turns a minute.
     pub fan: Option<f32>,
     pub turbo: Turbo,
+    /// An older MiniMonitor does not know about games.
+    pub game: Option<Game>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +76,10 @@ pub fn request(start: bool, now: i64) -> String {
     format!(r#"{{"action":"{}","at":{now}}}"#, if start { "start" } else { "cancel" })
 }
 
+pub fn request_game(on: bool, now: i64) -> String {
+    format!(r#"{{"action":"game-{}","at":{now}}}"#, if on { "on" } else { "off" })
+}
+
 pub fn heat_text(t: Option<f32>) -> String {
     t.map_or("—".into(), |t| format!("{t:.0}°"))
 }
@@ -78,10 +96,16 @@ mod tests {
     fn reads_what_is_fresh() {
         let c = Cooling::read(TEXT, 101_000).unwrap();
         assert_eq!((heat_text(c.cpu), heat_text(c.gpu), turns(c.fan)), ("62°".into(), "—".into(), "1850".into()));
-        assert!(c.turbo.enabled && !c.turbo.active);
+        assert!(c.turbo.enabled && !c.turbo.active && c.game.is_none());
         assert!(Cooling::read(TEXT, 110_001).is_none());
         assert!(Cooling::read(TEXT, 89_999).is_none());
         assert!(Cooling::read(TEXT, i64::MIN).is_none());
+    }
+    #[test]
+    fn knows_the_game() {
+        let c = Cooling::read(r#"{"at":5,"game":{"on":true,"playing":true,"note":"Tetris"}}"#, 5).unwrap();
+        assert_eq!(c.game, Some(Game { on: true, playing: true, note: "Tetris".into() }));
+        assert_eq!((request_game(true, 5).as_str(), request_game(false, 5).as_str()), (r#"{"action":"game-on","at":5}"#, r#"{"action":"game-off","at":5}"#));
     }
     #[test]
     fn garbage_is_nothing() {

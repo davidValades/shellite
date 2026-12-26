@@ -379,6 +379,17 @@ impl App {
                 }
                 self.dirty |= topic::STATS;
             }
+            Act::GameMode => {
+                let Some(on) = self.st.cooling.as_ref().and_then(|c| c.game.as_ref()).map(|g| g.on) else { return };
+                if self.st.game_waits() {
+                    return;
+                }
+                match jobs::game_mode(!on) {
+                    Ok(()) => self.st.game_asked = Some((Instant::now(), on)),
+                    Err(e) => self.say(tr("That did not work"), &e.to_string()),
+                }
+                self.dirty |= topic::STATS;
+            }
             Act::ClaudeSetup => {
                 match crate::install::claude_setup() {
                     Ok(()) => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),

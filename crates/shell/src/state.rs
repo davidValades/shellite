@@ -216,6 +216,7 @@ pub enum Act {
     Autostart(bool),
     /// Fan at full speed, or back to automatic.
     Turbo,
+    GameMode,
     ClaudeSetup,
     /// Ask for a new version now.
     LookForUpdate,
@@ -382,6 +383,7 @@ pub struct State {
     pub heat: VecDeque<(f32, f32)>,
     /// Asked for just now: when, and whether the fan was at full speed then.
     pub turbo_asked: Option<(Instant, bool)>,
+    pub game_asked: Option<(Instant, bool)>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -474,6 +476,7 @@ impl State {
             cooling: None,
             heat: Default::default(),
             turbo_asked: None,
+            game_asked: None,
             notes: vec![],
             notes_denied: false,
             toast: None,
@@ -518,6 +521,10 @@ impl State {
     pub fn turbo_waits(&self) -> bool {
         let active = self.cooling.as_ref().is_some_and(|c| c.turbo.active);
         self.turbo_asked.is_some_and(|(at, was)| was == active && at.elapsed() < Duration::from_secs(5))
+    }
+    pub fn game_waits(&self) -> bool {
+        let on = self.cooling.as_ref().and_then(|c| c.game.as_ref()).is_some_and(|g| g.on);
+        self.game_asked.is_some_and(|(at, was)| was == on && at.elapsed() < Duration::from_secs(5))
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
