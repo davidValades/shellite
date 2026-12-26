@@ -8,32 +8,40 @@ de esta rama local. Si ya hay un shell activo, el programa no cambia nada y term
 | Parte | Archivo | Función |
 |---|---|---|
 | Vigilante | `crates/shell/src/alone.rs` | Arranca el escritorio, lo reinicia si falla y abre Explorer tras tres fallos en un minuto o al salir |
-| Escritorio | `crates/platform/src/desktop.rs` | Ventana de escritorio con el fondo de Windows, área de trabajo, programas de inicio, `Win+E`, `Win+R` y `Win+D` |
-| Decisiones | `crates/core/src/session.rs` | Reglas de reinicio, líneas de comando y área de trabajo, con pruebas unitarias |
+| Escritorio | `crates/platform/src/desktop.rs` | Ventana de escritorio, fondo por pantalla o extendido, área de trabajo y programas de inicio |
+| Iconos | `crates/platform/src/desk_icons.rs` | Aloja la vista de iconos de Windows, con sus menús, arrastre y papelera |
+| Decisiones | `crates/core/src/session.rs` | Reglas de reinicio, líneas de comando, iconos visibles y medidas, con pruebas unitarias |
+| Teclas | `crates/platform/src/keys.rs` | `Win` con `E`, `R`, `D`, `I`, `Mayús+S` y flechas, solo sin Explorer |
+| Bandeja | `crates/platform/src/tray.rs` | Ofrece la ventana de tareas que buscan los programas que usan `ITaskbarList` |
 | Comprobación | `crates/platform/examples/isolated.rs` | Ejecuta el modo en un escritorio Win32 aislado, sin afectar a la sesión |
 
-## Comprobado
+## Comprobado en un escritorio aislado
 
-- Pruebas unitarias de todo el proyecto.
-- En un escritorio aislado: registro como shell, barra en dos pantallas, rechazo de una segunda copia, vuelta tras un
-  cierre forzado y salida ordenada.
-- La lista de programas de inicio coincide con lo que Windows lanzó en el último inicio de sesión.
+- Registro como shell, barra en dos pantallas y rechazo de una segunda copia.
+- Vuelta tras un cierre forzado y salida ordenada.
+- Fondo extendido en dos pantallas y los mismos 13 iconos que muestra Explorer.
+- Un programa WPF con progreso en la barra de tareas funciona.
+- Acople a la mitad izquierda y derecha, maximizar, restaurar y minimizar.
+- La disposición de iconos guardada en el registro no cambia.
+
+La lista de programas de inicio coincide con lo que Windows lanzó en el último inicio de sesión.
 
 ## Sin comprobar
 
-- Dibujo del fondo, reserva de espacio para la barra y atajos de teclado en una pantalla visible.
+- Teclas, ratón y menús en una pantalla visible.
+- Reserva de espacio para la barra: en las pruebas aisladas no se aplica.
 - Ajustes y aplicaciones de la Tienda mediante `ShellAppRuntime.exe`.
 - Notificaciones y bandeja del sistema sin Explorer.
 - Vuelta a Explorer cuando el registro ya no lo tenga como shell.
-- Ahorro real de memoria.
+- Ahorro real de memoria. El fondo ocupa unos 27 MB fuera de la memoria privada del proceso.
 
 ## Pendiente
 
-- Iconos del escritorio.
+- Recordar la posición de los iconos cuando el usuario los mueve.
+- Ajustes de fondo distintos de «Rellenar» y «Extender».
 - Barras de otros programas que piden espacio en la pantalla (AppBar).
-- `ITaskbarList`: algunos programas WPF la necesitan y hoy la presta Explorer.
-- Entradas `RunOnce` y programas de inicio de la Tienda.
-- «Mostrar en la carpeta» sin arrancar otro shell.
+- Programas de inicio de la Tienda y entradas `RunOnce` del equipo.
+- `Win+Tab`, `Win+X`, `Win+P` y mover ventanas entre pantallas con el teclado.
 
 ## Medición
 

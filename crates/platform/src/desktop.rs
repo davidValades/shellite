@@ -2,20 +2,26 @@
 //!
 //! Nothing here runs unless `begin` was called, and that refuses while another shell is there.
 use crate::util::{self, hwnd, id};
+use crate::wallpaper::{self, Picture};
 use smooth_core::session;
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
 use std::sync::Mutex;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::*;
+use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 static ALONE: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
+static ICONS: AtomicIsize = AtomicIsize::new(0);
+const ARRANGE: usize = 1;
 
 /// Smooth is the shell.
 pub fn alone() -> bool {
@@ -37,12 +43,111 @@ fn everything() -> RECT {
     }
 }
 
+/// What the wallpaper looks like where the desktop begins at 0, 0. It is drawn again behind every icon that moves, so it
+/// is kept ready.
+struct Paper {
+    /// What it was made from; made again only when that changes.
+    key: String,
+    parts: Vec<(HBITMAP, RECT)>,
+}
+impl Drop for Paper {
+    fn drop(&mut self) {
+        for (b, _) in self.parts.drain(..) {
+            unsafe {
+                let _ = DeleteObject(b.into());
+            }
+        }
+    }
+}
+struct Desk {
+    paper: Option<Paper>,
+    icons: Option<crate::desk_icons::Icons>,
+}
+thread_local!(static DESK: RefCell<Desk> = const { RefCell::new(Desk { paper: None, icons: None }) });
+
+/// One picture across all screens, instead of one on each.
+fn spans() -> bool {
+    util::reg_text(HKEY_CURRENT_USER, r"Control Panel\Desktop", "WallpaperStyle").as_deref() == Some("22")
+}
+fn paper(old: Option<Paper>) -> Option<Paper> {
+    let all = everything();
+    let screens = util::monitors();
+    let places: Vec<RECT> = if spans() { vec![all] } else { screens.iter().map(|m| RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h }).collect() };
+    let main = screens.first().map_or((0, 0), |m| (m.x, m.y));
+    let pictures: Vec<Picture> = places.iter().map(|r| if places.len() == 1 { wallpaper::current(main.0, main.1) } else { wallpaper::current(r.left, r.top) }).collect();
+    let mut key = String::new();
+    for (p, r) in pictures.iter().zip(&places) {
+        let what = match p {
+            Picture::File(f) => format!("{f} {:?}", std::fs::metadata(f).and_then(|m| m.modified()).ok()),
+            Picture::Colour(r, g, b) => format!("{r} {g} {b}"),
+        };
+        key += &format!("{what} {} {} {} {}\n", r.left - all.left, r.top - all.top, r.right - all.left, r.bottom - all.top);
+    }
+    if old.as_ref().is_some_and(|p| p.key == key) {
+        return old;
+    }
+    drop(old);
+    let mut out = Paper { key, parts: vec![] };
+    for (p, r) in pictures.iter().zip(&places) {
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let px = wallpaper::pixels(p, w as u32, h as u32);
+        let i = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+            ..Default::default()
+        };
+        unsafe {
+            let screen = GetDC(None);
+            let b = CreateCompatibleBitmap(screen, w, h);
+            SetDIBits(Some(screen), b, 0, h as u32, px.bgra.as_ptr() as _, &i, DIB_RGB_COLORS);
+            ReleaseDC(None, screen);
+            out.parts.push((b, RECT { left: r.left - all.left, top: r.top - all.top, right: r.right - all.left, bottom: r.bottom - all.top }));
+        }
+    }
+    Some(out)
+}
+/// Bring wallpaper and icons in line with the screens as they are now.
+fn arrange(h: HWND) {
+    // Not held while Windows is asked: it may send messages here before it answers.
+    let new = paper(DESK.with_borrow_mut(|d| d.paper.take()));
+    let all = everything();
+    let areas: Vec<RECT> = util::monitors()
+        .iter()
+        .filter_map(|m| unsafe {
+            let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            GetMonitorInfoW(HMONITOR(m.id as _), &mut i).as_bool().then(|| {
+                let r = i.rcWork;
+                RECT { left: r.left - all.left, top: r.top - all.top, right: r.right - all.left, bottom: r.bottom - all.top }
+            })
+        })
+        .collect();
+    let icons = DESK.with_borrow_mut(|d| {
+        d.paper = new;
+        d.icons.clone()
+    });
+    if let Some(i) = icons {
+        i.place(&areas);
+    }
+    unsafe {
+        let _ = InvalidateRect(Some(h), None, true);
+    }
+}
+fn draw(dc: HDC) {
+    DESK.with_borrow(|d| unsafe {
+        let from = CreateCompatibleDC(Some(dc));
+        for (b, r) in d.paper.iter().flat_map(|p| &p.parts) {
+            let old = SelectObject(from, (*b).into());
+            let _ = BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(from), 0, 0, SRCCOPY);
+            SelectObject(from, old);
+        }
+        let _ = DeleteDC(from);
+    });
+}
+
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
             WM_ERASEBKGND => {
-                // Windows still knows how to draw the wallpaper by itself.
-                let _ = PaintDesktop(HDC(w.0 as _));
+                draw(HDC(w.0 as _));
                 LRESULT(1)
             }
             WM_WINDOWPOSCHANGING => {
@@ -51,10 +156,36 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 p.flags &= !SWP_NOZORDER;
                 LRESULT(0)
             }
+            // Whoever clicks the desktop wants the icons.
+            WM_SETFOCUS => {
+                let i = hwnd(ICONS.load(SeqCst));
+                if !i.is_invalid() {
+                    let _ = SetFocus(Some(i));
+                }
+                LRESULT(0)
+            }
+            WM_SIZE => {
+                let i = hwnd(ICONS.load(SeqCst));
+                if !i.is_invalid() {
+                    let _ = SetWindowPos(i, None, 0, 0, (l.0 & 0xffff) as i32, (l.0 >> 16 & 0xffff) as i32, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                LRESULT(0)
+            }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
                 let r = everything();
                 let _ = SetWindowPos(h, Some(HWND_BOTTOM), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
-                let _ = InvalidateRect(Some(h), None, true);
+                // The icons look after themselves in part, but nobody else tells them.
+                let i = hwnd(ICONS.load(SeqCst));
+                if !i.is_invalid() {
+                    SendMessageW(i, m, Some(w), Some(l));
+                }
+                // Several of these come at once, and they all mean the same.
+                SetTimer(Some(h), ARRANGE, 300, None);
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                let _ = KillTimer(Some(h), ARRANGE);
+                arrange(h);
                 LRESULT(0)
             }
             // Alt+F4 on the desktop must not take the desktop away.
@@ -84,7 +215,9 @@ pub fn begin() -> bool {
         return false;
     }
     let (tx, rx) = std::sync::mpsc::channel();
-    util::thread("desktop", move || unsafe {
+    // Not `util::thread`: the icons need an apartment of their own, and more room.
+    let made = std::thread::Builder::new().name("desktop".into()).spawn(move || unsafe {
+        let _ = OleInitialize(None);
         let Ok(hi) = GetModuleHandleW(None) else { return };
         // Programs look for the desktop by this name.
         let class = w!("Progman");
@@ -110,13 +243,21 @@ pub fn begin() -> bool {
         }
         let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
         let _ = tx.send(());
+        arrange(h);
+        let icons = crate::desk_icons::Icons::new(h);
+        ICONS.store(icons.as_ref().map_or(0, |i| id(i.window)), SeqCst);
+        DESK.with_borrow_mut(|d| d.icons = icons.clone());
+        arrange(h);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if icons.as_ref().is_some_and(|i| i.takes(&m)) {
+                continue;
+            }
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
     });
-    rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
+    made.is_ok() && rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
 }
 
 /// Signing in shows its picture until the shell says that there is something to see.
@@ -155,6 +296,16 @@ pub fn reserve(m: &util::Monitor, top: bool, height: i32) {
 pub fn files() {
     // Not `explorer.exe` by itself: without another shell around it would want to be one.
     util::open("shell:MyComputerFolder");
+}
+/// Show a file selected in its folder.
+pub fn reveal(path: &str) {
+    unsafe {
+        let mut p = std::ptr::null_mut();
+        if SHParseDisplayName(&HSTRING::from(path), None, &mut p, 0, None).is_ok() {
+            let _ = SHOpenFolderAndSelectItems(p, None, 0);
+            windows::Win32::System::Com::CoTaskMemFree(Some(p as _));
+        }
+    }
 }
 /// Win+R: the window Windows has for it.
 pub fn run_box() {
@@ -205,6 +356,7 @@ fn values(root: HKEY, path: &str) -> Vec<String> {
 }
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const ONCE: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
 const RUN_32: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
@@ -248,6 +400,21 @@ pub fn startup() {
         let _ = RegCloseKey(k);
         if how != REG_CREATED_NEW_KEY {
             return;
+        }
+    }
+    let start = |line: &str| {
+        let (program, args) = session::split(line);
+        !program.is_empty() && util::run(&program, &args, false)
+    };
+    for name in values(HKEY_CURRENT_USER, ONCE) {
+        let line = util::reg_text(HKEY_CURRENT_USER, ONCE, &name).unwrap_or_default();
+        // Gone before it starts, so what brings Windows down does not do it every time. Those with a mark ask to stay until they have started.
+        let after = name.starts_with('!');
+        if !after {
+            util::reg_delete(HKEY_CURRENT_USER, ONCE, &name);
+        }
+        if start(&line) && after {
+            util::reg_delete(HKEY_CURRENT_USER, ONCE, &name);
         }
     }
     for (program, args) in startup_list() {

@@ -184,7 +184,17 @@ fn forward(m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 unsafe fn lend_tasks(h: HWND) {
     const NAME: PCWSTR = w!("TaskbandHWND");
     unsafe {
-        let real = explorer().map(|e| GetPropW(e, NAME)).unwrap_or_default();
+        let mut real = explorer().map(|e| GetPropW(e, NAME)).unwrap_or_default();
+        if real.is_invalid() && crate::desktop::alone() {
+            // Without Explorer nobody keeps such a list. A window that listens and does nothing is enough for them.
+            static OWN: AtomicIsize = AtomicIsize::new(0);
+            if OWN.load(Relaxed) == 0 {
+                if let Ok(o) = CreateWindowExW(Default::default(), w!("Static"), w!("Tasks"), WS_CHILD, 0, 0, 0, 0, Some(h), None, None, None) {
+                    OWN.store(id(o), Relaxed);
+                }
+            }
+            real = HANDLE(OWN.load(Relaxed) as _);
+        }
         if real == GetPropW(h, NAME) {
             return;
         }

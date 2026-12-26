@@ -991,6 +991,14 @@ impl App {
             }
             Key::Files => smooth_platform::desktop::files(),
             Key::Run => smooth_platform::desktop::run_box(),
+            Key::Settings => drop(util::open("ms-settings:")),
+            Key::Snip => drop(util::open("ms-screenclip:")),
+            Key::Snap(a) => {
+                let h = wins::foreground();
+                if self.st.wins.iter().any(|w| w.hwnd == h) {
+                    wins::snap(h, a);
+                }
+            }
             Key::Desktop => {
                 let mut open: Vec<_> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
                 open.sort_by_key(|h| *h != self.st.active);

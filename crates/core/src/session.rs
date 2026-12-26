@@ -61,6 +61,36 @@ pub fn work_area(screen: Rect, top: bool, bar: f32) -> Rect {
     crate::rect(screen.x, screen.y + if top { bar } else { 0.0 }, screen.w, screen.h - bar)
 }
 
+const RECYCLE_BIN: &str = "{645FF040-5081-101B-9F08-00AA002F954E}";
+const USER_FILES: &str = "{59031a47-3f72-44a7-89c5-5595fe6b30ee}";
+
+/// Whether something belongs on the desktop. `name` is its path, or `::{…}` for things that are not files. Everything
+/// starts at the desktop, libraries and networks too, so most of that has to be left out: apart from files there is only
+/// the recycle bin, and what the user has switched on. `hidden` is what Windows keeps about that.
+pub fn on_desktop(name: &str, folders: &[String], home: &str, hidden: impl Fn(&str) -> Option<u32>) -> bool {
+    let same = |a: &str, b: &str| !b.is_empty() && a.trim_end_matches('\\').to_lowercase() == b.trim_end_matches('\\').to_lowercase();
+    if let Some(id) = name.strip_prefix("::") {
+        return match hidden(id) {
+            Some(n) => n == 0,
+            None => id.eq_ignore_ascii_case(RECYCLE_BIN),
+        };
+    }
+    if same(name, home) {
+        return hidden(USER_FILES) == Some(0);
+    }
+    name.rsplit_once('\\').is_some_and(|(folder, _)| folders.iter().any(|f| same(folder, f)))
+}
+
+/// The left or the right half of it.
+pub fn half(work: Rect, left: bool) -> Rect {
+    let w = (work.w / 2.0).floor();
+    if left {
+        crate::rect(work.x, work.y, w, work.h)
+    } else {
+        crate::rect(work.x + w, work.y, work.w - w, work.h)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +126,23 @@ mod tests {
         assert_eq!(s("  "), is("", ""));
         assert_eq!(s(r#""C:\open.exe"#), is(r"C:\open.exe", ""));
         assert_eq!(s("ñ.exe é"), is("ñ.exe", "é"));
+    }
+    #[test]
+    fn only_what_belongs_on_the_desktop() {
+        let folders = [r"C:\Users\Ada\Desktop".to_string(), r"C:\Users\Public\Desktop".into()];
+        let show = |name: &str, set: &[(&str, u32)]| on_desktop(name, &folders, r"C:\Users\Ada", |id| set.iter().find(|s| s.0.eq_ignore_ascii_case(id)).map(|s| s.1));
+        assert!(show(r"c:\users\ada\desktop\a.txt", &[]) && show(r"C:\Users\Public\Desktop\b.lnk", &[]));
+        assert!(!show(r"C:\Users\Ada\OneDrive", &[]) && !show(r"C:\Users\Ada", &[]) && show(r"C:\Users\Ada", &[(USER_FILES, 0)]));
+        let computer = "{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+        let name = format!("::{computer}");
+        assert!(!show(&name, &[]) && !show(&name, &[(computer, 1)]) && show(&name, &[(computer, 0)]));
+        let bin = format!("::{RECYCLE_BIN}");
+        assert!(show(&bin, &[]) && !show(&bin, &[(RECYCLE_BIN, 1)]));
+    }
+    #[test]
+    fn halves_leave_no_gap() {
+        let (l, r) = (half(rect(-5.0, 3.0, 1081.0, 700.0), true), half(rect(-5.0, 3.0, 1081.0, 700.0), false));
+        assert_eq!((l.right(), l.w + r.w, r.right(), l.h, r.h), (r.x, 1081.0, 1076.0, 700.0, 700.0));
     }
     #[test]
     fn room_for_the_bar() {

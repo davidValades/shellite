@@ -3,9 +3,12 @@
 //!
 //!     cargo run -p smooth-platform --example isolated -- target\fast\smooth.exe
 use smooth_platform::util::{hwnd, id, text};
+use smooth_platform::wins::{snap, Arrow};
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::StationsAndDesktops::*;
 use windows::Win32::System::Threading::*;
@@ -65,6 +68,72 @@ fn look(d: HDESK, all: bool) -> u32 {
     }
 }
 
+windows::core::link!("user32.dll" "system" fn PrintWindow(h: HWND, dc: HDC, flags: u32) -> BOOL);
+
+/// The icons, and what the desktop looks like.
+fn desktop(picture: &std::path::Path) {
+    unsafe {
+        let d = GetShellWindow();
+        let view = FindWindowExW(Some(d), None, w!("SHELLDLL_DefView"), None).unwrap_or_default();
+        let list = FindWindowExW(Some(view), None, w!("SysListView32"), None).unwrap_or_default();
+        const LVM_GETITEMCOUNT: u32 = 0x1004;
+        println!("  icons: view {:?}, {} of them", view.0, SendMessageW(list, LVM_GETITEMCOUNT, None, None).0);
+        let mut r = RECT::default();
+        let _ = GetClientRect(d, &mut r);
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let b = CreateCompatibleBitmap(screen, r.right, r.bottom);
+        let old = SelectObject(dc, b.into());
+        let ok = PrintWindow(d, dc, 2).as_bool();
+        SelectObject(dc, old);
+        let saved = smooth_platform::image::from_hbitmap(b).map(|p| smooth_platform::image::save_png(picture, &p).is_ok());
+        println!("  picture: {ok} {saved:?}");
+        let _ = (DeleteObject(b.into()), DeleteDC(dc), ReleaseDC(None, screen));
+    }
+}
+/// A program that shows its progress on the taskbar, which some do not survive without one.
+const PROGRAM: &str = r#"
+param($out)
+try {
+  Add-Type -AssemblyName PresentationFramework
+  $w = New-Object Windows.Window
+  $w.Title = 'SmoothCheckWindow'; $w.Width = 600; $w.Height = 400
+  $w.TaskbarItemInfo = New-Object Windows.Shell.TaskbarItemInfo
+  $w.TaskbarItemInfo.ProgressState = 'Normal'; $w.TaskbarItemInfo.ProgressValue = 0.5
+  $t = New-Object Windows.Threading.DispatcherTimer
+  $t.Interval = [TimeSpan]::FromSeconds(14); $t.Add_Tick({ $w.Close() }); $t.Start()
+  [void]$w.ShowDialog()
+  'fine' | Set-Content $out
+} catch { $_.Exception.ToString() | Set-Content $out }
+"#;
+fn program(home: &std::path::Path) {
+    let (script, out) = (home.join("program.ps1"), home.join("program.txt"));
+    let _ = std::fs::write(&script, PROGRAM);
+    let ps = format!(r"{}\System32\WindowsPowerShell\v1.0\powershell.exe", std::env::var("SystemRoot").unwrap());
+    let p = start(&ps, &format!("-NoProfile -Sta -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\" \"{}\"", script.display(), out.display()));
+    std::thread::sleep(Duration::from_secs(7));
+    unsafe {
+        match FindWindowW(None, w!("SmoothCheckWindow")) {
+            Ok(h) => {
+                let wait = || std::thread::sleep(Duration::from_millis(900));
+                let bounds = || {
+                    let mut q = RECT::default();
+                    let _ = DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32);
+                    (q.left, q.top, q.right, q.bottom)
+                };
+                println!("  window at {:?}", bounds());
+                for a in [Arrow::Left, Arrow::Right, Arrow::Up, Arrow::Left, Arrow::Up, Arrow::Down, Arrow::Down] {
+                    snap(id(h), a);
+                    wait();
+                    println!("  {a:?}: {:?} maximised={} minimised={}", bounds(), IsZoomed(h).as_bool(), IsIconic(h).as_bool());
+                }
+            }
+            Err(_) => println!("  no window"),
+        }
+    }
+    println!("  ended {:?}: {}", code(&p, 15), std::fs::read_to_string(out).unwrap_or_default().trim());
+}
+
 fn main() {
     let exe = std::env::args().nth(1).expect("path of smooth.exe");
     let exe = std::fs::canonicalize(exe).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string();
@@ -76,11 +145,16 @@ fn main() {
     std::thread::spawn(move || unsafe {
         let d = CreateDesktopW(&HSTRING::from(NAME), None, None, Default::default(), GENERIC_ALL.0, None).expect("desktop");
         SetThreadDesktop(d).expect("thread");
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         assert!(GetShellWindow().is_invalid(), "there is no shell here yet");
         println!("start");
         let watch = start(&exe, "--shell");
         pause(6);
         let first = look(d, true);
+        desktop(std::path::Path::new("isolated.png"));
+        println!("a program");
+        program(&home);
+        println!("  now {:.1} MB private", private(first));
         println!("a second one: exit code {:?}", code(&start(&exe, "--shell"), 5));
         println!("after a crash");
         if let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, first) {

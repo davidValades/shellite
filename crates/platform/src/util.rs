@@ -240,6 +240,9 @@ pub fn edit(path: &str) -> bool {
 }
 /// Show a file selected in its folder.
 pub fn reveal(path: &str) {
+    if crate::desktop::alone() {
+        return crate::desktop::reveal(path);
+    }
     run("explorer.exe", &format!("/select,\"{path}\""), false);
 }
 

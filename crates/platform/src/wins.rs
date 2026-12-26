@@ -291,6 +291,52 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
 fn id_of(m: HMONITOR) -> isize {
     m.0 as isize
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrow {
+    Left,
+    Up,
+    Right,
+    Down,
+}
+/// What Win and an arrow do: half of the screen, all of it, or one step back.
+pub fn snap(h: isize, a: Arrow) {
+    unsafe {
+        let w = hwnd(h);
+        let big = IsZoomed(w).as_bool();
+        let show = |how| {
+            let _ = ShowWindowAsync(w, how);
+        };
+        match a {
+            Arrow::Up => show(SW_MAXIMIZE),
+            Arrow::Down if big => show(SW_RESTORE),
+            Arrow::Down => minimize(h),
+            Arrow::Left | Arrow::Right => {
+                // What cannot change its size would only hang over the edge.
+                if GetWindowLongPtrW(w, GWL_STYLE) as u32 & WS_THICKFRAME.0 == 0 {
+                    return;
+                }
+                let m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+                let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                if !GetMonitorInfoW(m, &mut i).as_bool() {
+                    return;
+                }
+                // The part of the frame that nobody sees. A maximised window hides all of it, so there it is worked out.
+                let (mut r, mut q) = (RECT::default(), RECT::default());
+                let seen = GetWindowRect(w, &mut r).is_ok() && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_ok();
+                let edges = if seen && !big {
+                    [q.left - r.left, q.top - r.top, r.right - q.right, r.bottom - q.bottom].map(|e| e.max(0) as f32)
+                } else {
+                    let dpi = GetDpiForWindow(w);
+                    let e = (GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) - 1).max(0) as f32;
+                    [e, 0.0, e, e]
+                };
+                let half = smooth_core::session::half(from(i.rcWork), a == Arrow::Left);
+                let place = rect(half.x - edges[0], half.y - edges[1], half.w + edges[0] + edges[2], half.h + edges[1] + edges[3]);
+                move_to(h, &Landing { monitor: id_of(m), seen: half, place, maximized: false });
+            }
+        }
+    }
+}
 pub fn minimize(h: isize) {
     unsafe {
         // A program that runs as administrator does not take this from us, but it does take the command of its own menu.

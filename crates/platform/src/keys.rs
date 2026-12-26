@@ -1,5 +1,6 @@
 //! The keys the shell answers instead of Windows. The hook has a thread to itself: whatever the
 //! rest of the program does, typing stays immediate.
+use crate::wins::Arrow;
 use crate::Post;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -33,6 +34,11 @@ pub enum Key {
     Files,
     Run,
     Desktop,
+    Settings,
+    /// Win+Shift+S.
+    Snip,
+    /// Win and an arrow.
+    Snap(crate::wins::Arrow),
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -198,6 +204,12 @@ impl Machine {
             if !self.alt && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize] {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
+                    0x49 if on.alone && !self.shift => Some(Key::Settings),
+                    0x53 if on.alone && self.shift => Some(Key::Snip),
+                    0x25 if on.alone && !self.shift => Some(Key::Snap(Arrow::Left)),
+                    0x26 if on.alone && !self.shift => Some(Key::Snap(Arrow::Up)),
+                    0x27 if on.alone && !self.shift => Some(Key::Snap(Arrow::Right)),
+                    0x28 if on.alone && !self.shift => Some(Key::Snap(Arrow::Down)),
                     0x45 if on.alone && !self.shift => Some(Key::Files),
                     0x52 if on.alone && !self.shift => Some(Key::Run),
                     0x44 if on.alone && !self.shift => Some(Key::Desktop),
@@ -364,10 +376,12 @@ mod tests {
     #[test]
     fn without_explorer_its_shortcuts_are_ours() {
         let on = On { alone: true, ..ALL };
-        for (k, key) in [(0x45, Key::Files), (0x52, Key::Run), (0x44, Key::Desktop)] {
+        for (k, key) in [(0x45, Key::Files), (0x52, Key::Run), (0x44, Key::Desktop), (0x49, Key::Settings), (0x25, Key::Snap(Arrow::Left)), (0x28, Key::Snap(Arrow::Down))] {
             let v = run(&mut Machine::default(), &on, &[(LWIN, true), (k, true), (k, false), (LWIN, false)]);
             assert_eq!((v[1].key, v[1].swallow, v[3].key), (Some(key), true, None));
         }
+        let v = run(&mut Machine::default(), &on, &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true)]);
+        assert_eq!(v[2].key, Some(Key::Snip));
         // Win+Shift+R is for recording the screen.
         assert!(run(&mut Machine::default(), &on, &[(LWIN, true), (VK_LSHIFT.0, true), (0x52, true)]).iter().all(|v| *v == Verdict::default()));
     }
