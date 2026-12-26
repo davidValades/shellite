@@ -14,6 +14,7 @@ use smooth_platform::wins::Win;
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
+const GAME_ROW: f32 = 78.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
@@ -29,7 +30,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
-            Island::Cooling => (340.0, PAD * 2.0 + 30.0 + if st.cooling.is_some() { 84.0 + 132.0 + 48.0 + 50.0 } else { 90.0 }),
+            Island::Cooling => (
+                340.0,
+                PAD * 2.0 + 30.0 + if st.cooling.is_some() { 84.0 + 132.0 + 48.0 + 50.0 + if st.cooling.as_ref().is_some_and(|c| c.game.is_some()) { GAME_ROW + 10.0 } else { 0.0 } } else { 90.0 },
+            ),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
@@ -121,6 +125,19 @@ pub fn draw(ui: &mut Ui, w: &What) {
                     h.insert(0, h.first().copied().unwrap_or(0.0));
                 }
                 ui.p.chart(rect(r.x, r.y + 6.0, r.w, r.h - 6.0), &h, 2.0, col, !temp);
+            }
+            if let Some(m) = &k.game {
+                let all = a.cut_top(GAME_ROW);
+                a.cut_top(10.0);
+                ui.card(all);
+                let mut r = all;
+                ui.p.icon(g::GAME, r.cut_left(48.0), 20.0, if m.playing { c.accent } else { c.dim });
+                r.cut_right(64.0);
+                r.cut_top(10.0);
+                ui.text(tr("Game mode"), r.cut_top(18.0), 13.0, 600, c.text);
+                r.cut_top(2.0);
+                ui.para(&m.note, r, 11.5, c.dim);
+                ui.toggle(all, 14.0, 14.0, m.on != st.game_waits(), tr("Game mode"), Act::GameMode);
             }
             let b = a.cut_top(38.0);
             a.cut_top(8.0);

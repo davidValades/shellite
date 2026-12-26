@@ -924,6 +924,9 @@ impl App {
                     }
                 }
                 st.cooling = c;
+                if !st.game_waits() {
+                    st.game_asked = None;
+                }
                 if !st.turbo_waits() {
                     st.turbo_asked = None;
                 }

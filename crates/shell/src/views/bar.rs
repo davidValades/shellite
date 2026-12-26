@@ -418,6 +418,27 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     ui.spot(q, &label, 14.0, Act::Turbo).tip = Some(label.clone());
                 }
             });
+            if let Some(g) = k.game.clone() {
+                f.gap(6.0);
+                let waits = st.game_waits();
+                f.add(28.0, |ui, r| {
+                    let q = r.center(28.0, 28.0);
+                    ui.p.fill(q, 14.0, if g.playing { c.accent } else { c.track });
+                    ui.p.icon(
+                        g::GAME,
+                        q,
+                        15.0,
+                        if g.playing {
+                            c.on_accent
+                        } else if g.on && !waits {
+                            c.text
+                        } else {
+                            c.faint
+                        },
+                    );
+                    ui.spot(q, tr("Game mode"), 14.0, Act::GameMode).tip = Some(g.note.clone());
+                });
+            }
         }
         Island::Network => {
             for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {

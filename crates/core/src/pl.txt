@@ -213,6 +213,7 @@ Pill = Pigułka
 Memory = Pamięć
 Cooling = Chłodzenie
 Fan = Wentylator
+Game mode = Tryb gry
 Graphics = Grafika
 MiniMonitor is not running = MiniMonitor nie działa
 Start it to see the numbers = Uruchom go, aby zobaczyć liczby

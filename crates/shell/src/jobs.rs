@@ -210,6 +210,11 @@ pub fn turbo(start: bool) -> std::io::Result<()> {
     smooth_core::store::write_atomic(&cooling_file("command.json"), smooth_core::cooling::request(start, now_ms()).as_bytes())
 }
 
+/// Ask MiniMonitor to look out for games, or to leave them alone.
+pub fn game_mode(on: bool) -> std::io::Result<()> {
+    smooth_core::store::write_atomic(&cooling_file("command.json"), smooth_core::cooling::request_game(on, now_ms()).as_bytes())
+}
+
 /// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
 pub fn stats(link: &Link) -> Sender<Option<bool>> {
     let (tx, rx) = channel::<Option<bool>>();

@@ -139,6 +139,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 k.turbo.label = if name == "cooling-on" { "Cancelar · 4:12" } else { "REINICIO NECESARIO" }.into();
                 k.cpu = Some(if name == "cooling-hot" { 93.0 } else { 71.0 });
                 k.gpu = (name != "cooling-hot").then_some(60.0);
+                k.game = Some(match name {
+                    "cooling-on" => smooth_core::cooling::Game { on: true, playing: true, note: "Hollow Knight Silksong · prioridad alta · ventiladores al 75 %".into() },
+                    _ => smooth_core::cooling::Game { on: false, playing: false, note: "Apagado. Los juegos se quedan como los deja Windows.".into() },
+                });
             }
             if name == "cooling-none" {
                 st.cooling = None;
@@ -628,6 +632,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         gpu: Some(55.0),
         fan: Some(1850.0),
         turbo: smooth_core::cooling::Turbo { label: "Turbo · 5 min".into(), note: "Refuerza la ventilación durante un máximo de cinco minutos.".into(), enabled: true, active: false },
+        game: Some(smooth_core::cooling::Game { on: true, playing: false, note: "Preparado. Se activa solo al detectar un juego.".into() }),
         ..Default::default()
     });
     let utc = os::util::now();
