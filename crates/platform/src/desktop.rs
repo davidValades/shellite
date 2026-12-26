@@ -1,0 +1,256 @@
+//! What a shell owes Windows when Explorer is not there: a desktop, room for the bar, startup programs, a few keys.
+//!
+//! Nothing here runs unless `begin` was called, and that refuses while another shell is there.
+use crate::util::{self, hwnd, id};
+use smooth_core::session;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
+use std::sync::Mutex;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+static ALONE: AtomicBool = AtomicBool::new(false);
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+/// Smooth is the shell.
+pub fn alone() -> bool {
+    ALONE.load(SeqCst)
+}
+/// Some other program is.
+pub fn taken() -> bool {
+    !unsafe { GetShellWindow() }.is_invalid()
+}
+/// Checks change nothing that reaches beyond their own desktop.
+fn testing() -> bool {
+    std::env::var_os("SMOOTH_TEST").is_some()
+}
+
+fn everything() -> RECT {
+    unsafe {
+        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        RECT { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) }
+    }
+}
+
+unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match m {
+            WM_ERASEBKGND => {
+                // Windows still knows how to draw the wallpaper by itself.
+                let _ = PaintDesktop(HDC(w.0 as _));
+                LRESULT(1)
+            }
+            WM_WINDOWPOSCHANGING => {
+                let p = &mut *(l.0 as *mut WINDOWPOS);
+                p.hwndInsertAfter = HWND_BOTTOM;
+                p.flags &= !SWP_NOZORDER;
+                LRESULT(0)
+            }
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                let r = everything();
+                let _ = SetWindowPos(h, Some(HWND_BOTTOM), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+                let _ = InvalidateRect(Some(h), None, true);
+                LRESULT(0)
+            }
+            // Alt+F4 on the desktop must not take the desktop away.
+            WM_CLOSE => LRESULT(0),
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(h, m, w, l),
+        }
+    }
+}
+
+/// Windows has these two, but its documentation does not.
+unsafe fn set_shell_window(h: HWND) -> bool {
+    unsafe {
+        let Ok(user) = GetModuleHandleW(w!("user32.dll")) else { return false };
+        let Some(f) = GetProcAddress(user, s!("SetShellWindow")) else { return false };
+        let f: unsafe extern "system" fn(HWND) -> BOOL = std::mem::transmute(f);
+        f(h).as_bool()
+    }
+}
+
+/// Become the shell. `false` if there is one already, or Windows does not agree.
+pub fn begin() -> bool {
+    if taken() {
+        return false;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    util::thread("desktop", move || unsafe {
+        let Ok(hi) = GetModuleHandleW(None) else { return };
+        // Programs look for the desktop by this name.
+        let class = w!("Progman");
+        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
+        RegisterClassW(&wc);
+        let r = everything();
+        let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, class, w!("Program Manager"), WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, Some(hi.into()), None) else { return };
+        if !set_shell_window(h) {
+            let _ = DestroyWindow(h);
+            return;
+        }
+        WINDOW.store(id(h), SeqCst);
+        ALONE.store(true, SeqCst);
+        if !testing() {
+            // Or minimised windows would lie about as little title bars, and nobody would report new ones.
+            let mut m = MINIMIZEDMETRICS { cbSize: size_of::<MINIMIZEDMETRICS>() as u32, ..Default::default() };
+            let size = m.cbSize;
+            let p = Some(&mut m as *mut _ as *mut core::ffi::c_void);
+            if SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, size, p, Default::default()).is_ok() {
+                m.iArrange = MINIMIZEDMETRICS_ARRANGE(m.iArrange.0 | ARW_HIDE);
+                let _ = SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, size, Some(&mut m as *mut _ as _), Default::default());
+            }
+        }
+        let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        let _ = tx.send(());
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
+}
+
+/// Signing in shows its picture until the shell says that there is something to see.
+pub fn ready() {
+    for name in [w!("ShellDesktopSwitchEvent"), w!("msgina: ShellReadyEvent"), w!("Global\\msgina: ShellReadyEvent")] {
+        unsafe {
+            if let Ok(e) = OpenEventW(EVENT_MODIFY_STATE, false, name) {
+                let _ = SetEvent(e);
+                let _ = CloseHandle(e);
+            }
+        }
+    }
+}
+
+/// Keep maximised windows off the bar. Usually Explorer works this out.
+pub fn reserve(m: &util::Monitor, top: bool, height: i32) {
+    let a = session::work_area(smooth_core::rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32), top, height as f32);
+    let mut r = RECT { left: a.x as i32, top: a.y as i32, right: a.right() as i32, bottom: a.bottom() as i32 };
+    if testing() {
+        return;
+    }
+    unsafe {
+        let i = {
+            let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(HMONITOR(m.id as _), &mut i);
+            i
+        };
+        // Everybody is told about a change, so there must be one.
+        if i.rcWork != r {
+            let _ = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut r as *mut _ as _), SPIF_SENDCHANGE);
+        }
+    }
+}
+
+/// Win+E.
+pub fn files() {
+    // Not `explorer.exe` by itself: without another shell around it would want to be one.
+    util::open("shell:MyComputerFolder");
+}
+/// Win+R: the window Windows has for it.
+pub fn run_box() {
+    util::thread("run", || unsafe {
+        type Ask = unsafe extern "system" fn(HWND, HICON, PCWSTR, PCWSTR, PCWSTR, u32);
+        let Ok(shell) = LoadLibraryW(w!("shell32.dll")) else { return };
+        // It has a number, but no name.
+        let Some(f) = GetProcAddress(shell, PCSTR(61 as _)) else { return };
+        let f: Ask = std::mem::transmute(f);
+        f(HWND::default(), HICON::default(), PCWSTR::null(), PCWSTR::null(), PCWSTR::null(), 0);
+    });
+}
+/// Win+D: put the open windows away, or bring back the ones that were.
+pub fn show_desktop(open: Vec<isize>) {
+    static AWAY: Mutex<Vec<isize>> = Mutex::new(vec![]);
+    let mut away = AWAY.lock().unwrap_or_else(|e| e.into_inner());
+    if open.is_empty() {
+        // The one that was in front comes last.
+        for h in away.drain(..).rev() {
+            unsafe {
+                if IsIconic(hwnd(h)).as_bool() {
+                    let _ = ShowWindowAsync(hwnd(h), SW_RESTORE);
+                }
+            }
+        }
+    } else {
+        open.iter().for_each(|h| crate::wins::minimize(*h));
+        *away = open;
+    }
+}
+
+/// The names of the values under a key.
+fn values(root: HKEY, path: &str) -> Vec<String> {
+    let mut out = vec![];
+    unsafe {
+        let mut k = HKEY::default();
+        if RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_READ, &mut k).is_ok() {
+            let mut b = vec![0u16; 16384];
+            let mut n = b.len() as u32;
+            while RegEnumValueW(k, out.len() as u32, Some(PWSTR(b.as_mut_ptr())), &mut n, None, None, None, None).is_ok() {
+                out.push(String::from_utf16_lossy(&b[..n as usize]));
+                n = b.len() as u32;
+            }
+            let _ = RegCloseKey(k);
+        }
+    }
+    out
+}
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_32: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+
+/// Everything that starts with Windows and is not switched off: program and arguments. Entries of the Store and those
+/// that run only once are not among them.
+pub fn startup_list() -> Vec<(String, String)> {
+    let mut out = vec![];
+    let on = |root, list: &str, name: &str| session::approved(util::reg_bytes(root, &format!(r"{APPROVED}\{list}"), name).as_deref());
+    for (root, path, list) in [(HKEY_LOCAL_MACHINE, RUN, "Run"), (HKEY_LOCAL_MACHINE, RUN_32, "Run32"), (HKEY_CURRENT_USER, RUN, "Run")] {
+        for name in values(root, path) {
+            // We are here already.
+            if name == smooth_core::APP || !on(root, list, &name) {
+                continue;
+            }
+            let (program, args) = session::split(&util::reg_text(root, path, &name).unwrap_or_default());
+            if !program.is_empty() {
+                out.push((program, args));
+            }
+        }
+    }
+    for (root, folder) in [(HKEY_LOCAL_MACHINE, &FOLDERID_CommonStartup), (HKEY_CURRENT_USER, &FOLDERID_Startup)] {
+        let Ok(dir) = (unsafe { SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None) }).map(util::take) else { continue };
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if !name.eq_ignore_ascii_case("desktop.ini") && on(root, "StartupFolder", &name) {
+                out.push((f.path().to_string_lossy().into_owned(), String::new()));
+            }
+        }
+    }
+    out
+}
+/// Start them, but only once each time somebody signs in.
+pub fn startup() {
+    unsafe {
+        let (mut k, mut how) = (HKEY::default(), REG_CREATE_KEY_DISPOSITION::default());
+        // This key is gone by itself when the user signs out.
+        let made = RegCreateKeyExW(HKEY_CURRENT_USER, w!(r"Software\Smooth Session"), None, None, REG_OPTION_VOLATILE, KEY_WRITE, None, &mut k, Some(&mut how));
+        if made.is_err() {
+            return;
+        }
+        let _ = RegCloseKey(k);
+        if how != REG_CREATED_NEW_KEY {
+            return;
+        }
+    }
+    for (program, args) in startup_list() {
+        util::run(&program, &args, false);
+    }
+}

@@ -22,7 +22,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
+use smooth_platform::{audio, desktop, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -1185,6 +1185,10 @@ impl App {
         } else {
             self.after(Tick::Display, 2000);
             self.failed += 1;
+            if self.failed == GIVE_BACK && desktop::alone() {
+                // Nobody else is here to show anything. Whoever watches over us starts Explorer in the end.
+                std::process::exit(crate::guard::PANIC as i32);
+            }
             if self.failed == GIVE_BACK && !self.run.trial {
                 // Nothing to show, so nobody should have to do without the real one.
                 keys::stop();
@@ -1211,7 +1215,7 @@ impl App {
         } else {
             keys::stop();
         }
-        if on && g.replace_taskbar {
+        if on && (g.replace_taskbar || desktop::alone()) {
             taskbar::hide();
             self.after(Tick::Cover, 500);
             // Better before there is a tray host of ours in between, but not at any price.
@@ -1228,7 +1232,7 @@ impl App {
     fn reserve(&mut self) {
         let c = &self.st.cfg;
         wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
-        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
+        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && (c.general.replace_taskbar || desktop::alone()) && !self.run.trial;
         for s in &mut self.screens {
             s.reserve(&self.st, on);
         }

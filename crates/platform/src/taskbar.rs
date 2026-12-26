@@ -89,6 +89,9 @@ pub fn hidden() -> bool {
     note().exists()
 }
 pub fn hide() {
+    if crate::desktop::alone() {
+        return;
+    }
     ask(|| {
         let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
         if state.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
@@ -129,6 +132,9 @@ pub fn cover_again() {
 }
 /// Put everything back, without waiting for Explorer longer than that. The guard does what is not done by then.
 pub fn give_back(time: Duration) {
+    if crate::desktop::alone() {
+        return;
+    }
     ask(restore);
     if !time.is_zero() {
         finish(time);
@@ -187,6 +193,9 @@ pub struct Strip {
 }
 impl Strip {
     pub fn new(hwnd: isize, message: u32) -> Strip {
+        if crate::desktop::alone() {
+            return Strip { hwnd };
+        }
         ask(move || {
             let mut d = data(crate::util::hwnd(hwnd));
             d.uCallbackMessage = message;
@@ -195,6 +204,9 @@ impl Strip {
         Strip { hwnd }
     }
     pub fn set(&self, m: &crate::util::Monitor, top: bool, height: i32) {
+        if crate::desktop::alone() {
+            return crate::desktop::reserve(m, top, height);
+        }
         let (from, to) = if top { (m.y, m.y + height) } else { (m.y + m.h - height, m.y + m.h) };
         let edge = if top { ABE_TOP } else { ABE_BOTTOM };
         let strip = [self.hwnd as i64, edge as i64, m.x as i64, from as i64, (m.x + m.w) as i64, to as i64];
@@ -203,6 +215,9 @@ impl Strip {
 }
 impl Drop for Strip {
     fn drop(&mut self) {
+        if crate::desktop::alone() {
+            return;
+        }
         let h = self.hwnd;
         ask(move || {
             unsafe { SHAppBarMessage(ABM_REMOVE, &mut data(crate::util::hwnd(h))) };

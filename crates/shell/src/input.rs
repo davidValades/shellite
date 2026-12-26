@@ -989,6 +989,13 @@ impl App {
                     self.act(if new { Act::NewWindow(id) } else { Act::App(id) }, at);
                 }
             }
+            Key::Files => smooth_platform::desktop::files(),
+            Key::Run => smooth_platform::desktop::run_box(),
+            Key::Desktop => {
+                let mut open: Vec<_> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
+                open.sort_by_key(|h| *h != self.st.active);
+                smooth_platform::desktop::show_desktop(open);
+            }
             Key::VolumeUp => self.volume(2),
             Key::VolumeDown => self.volume(-2),
             Key::Mute => {
