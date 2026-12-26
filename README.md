@@ -1,3 +1,13 @@
+> **Modified version (26 December 2026).** This branch is based on Smooth 0.5.0 by
+> [fursonek](https://github.com/fursonek/smooth) and is not an official build. It adds a **Cooling island**:
+> processor and graphics temperatures, fan speed, a panel with a chart, and a button that asks for full fan speed.
+>
+> Smooth does not read any sensor itself. A separate program writes
+> `%LOCALAPPDATA%\MiniMonitor\smooth\reading.json` and decides whether a request for more cooling is safe.
+> That program, MiniMonitor, is not published here, so without it the island only shows dashes.
+> The format is in [`crates/core/src/cooling.rs`](crates/core/src/cooling.rs). Updates from the official releases are
+> switched off in this branch, because they would remove the island.
+
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>

@@ -461,7 +461,7 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
+        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Cooling);
         let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
@@ -913,6 +913,19 @@ impl App {
                 st.stats = s;
                 if let Some(t) = top {
                     st.top = t;
+                }
+                self.dirty |= topic::STATS;
+            }
+            Msg::Cooling(c) => {
+                if let Some(c) = &c {
+                    st.heat.push_back((c.cpu.unwrap_or(0.0), c.fan.unwrap_or(0.0)));
+                    while st.heat.len() > 60 {
+                        st.heat.pop_front();
+                    }
+                }
+                st.cooling = c;
+                if !st.turbo_waits() {
+                    st.turbo_asked = None;
                 }
                 self.dirty |= topic::STATS;
             }
@@ -1566,7 +1579,7 @@ impl App {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
+            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Cooling) => {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
@@ -1862,8 +1875,12 @@ impl App {
             t.until += Duration::from_secs(6);
         }
     }
+    /// The published program knows nothing of the cooling island, so this build never replaces itself with it.
     pub fn look_for_update(&mut self) {
-        if !self.st.update.busy() {
+        if smooth_core::OWN_BUILD {
+            self.st.update.stage = Stage::Failed(tr("The one from GitHub would take the cooling island away.").into());
+            self.dirty |= topic::UPDATE;
+        } else if !self.st.update.busy() {
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
             crate::update::look(&self.link);

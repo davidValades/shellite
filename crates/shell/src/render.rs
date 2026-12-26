@@ -133,6 +133,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => What::Clips,
             }
         }
+        "cooling-on" | "cooling-hot" | "cooling-none" => {
+            if let Some(k) = &mut st.cooling {
+                (k.turbo.active, k.turbo.enabled) = (name == "cooling-on", name == "cooling-on");
+                k.turbo.label = if name == "cooling-on" { "Cancelar · 4:12" } else { "REINICIO NECESARIO" }.into();
+                k.cpu = Some(if name == "cooling-hot" { 93.0 } else { 71.0 });
+                k.gpu = (name != "cooling-hot").then_some(60.0);
+            }
+            if name == "cooling-none" {
+                st.cooling = None;
+            }
+            What::Widget(Island::Cooling)
+        }
         "about" => {
             st.update = new_version(true);
             What::Settings(Page::About)
@@ -480,7 +492,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::Cooling];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
@@ -610,6 +622,14 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         .iter()
         .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
         .collect();
+    st.heat = (0..60).map(|i| (58.0 + 9.0 * (i as f32 * 0.21).sin(), 1700.0 + 260.0 * (i as f32 * 0.17).cos())).collect();
+    st.cooling = Some(smooth_core::cooling::Cooling {
+        cpu: Some(62.0),
+        gpu: Some(55.0),
+        fan: Some(1850.0),
+        turbo: smooth_core::cooling::Turbo { label: "Turbo · 5 min".into(), note: "Refuerza la ventilación durante un máximo de cinco minutos.".into(), enabled: true, active: false },
+        ..Default::default()
+    });
     let utc = os::util::now();
     let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
         id,

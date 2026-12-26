@@ -368,6 +368,17 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
+            Act::Turbo => {
+                let Some(active) = self.st.cooling.as_ref().filter(|c| c.turbo.enabled).map(|c| c.turbo.active) else { return };
+                if self.st.turbo_waits() {
+                    return;
+                }
+                match jobs::turbo(!active) {
+                    Ok(()) => self.st.turbo_asked = Some((Instant::now(), active)),
+                    Err(e) => self.say(tr("That did not work"), &e.to_string()),
+                }
+                self.dirty |= topic::STATS;
+            }
             Act::ClaudeSetup => {
                 match crate::install::claude_setup() {
                     Ok(()) => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),

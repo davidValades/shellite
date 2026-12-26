@@ -3,6 +3,7 @@ pub mod agents;
 pub mod calc;
 pub mod codes;
 pub mod config;
+pub mod cooling;
 pub mod date;
 pub mod edit;
 pub mod feeds;
@@ -24,3 +25,5 @@ pub use smooth_shapes::{color, geom, rect, Rect};
 
 /// The one place the product name lives.
 pub const APP: &str = "Smooth";
+/// Changed for one computer: no updates from the published releases.
+pub const OWN_BUILD: bool = true;

@@ -6,6 +6,7 @@ use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
+use smooth_core::cooling::{heat_text, turns, Heat};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, tr, weekday_short};
@@ -91,6 +92,10 @@ fn detail(st: &State, i: Island) -> String {
             DiskShows::Free => format!("{}: {} {}", d.letter, bytes(d.free), tr("free")),
             DiskShows::Activity => format!("{}: {} {}", d.letter, percent(d.busy), tr("active")),
         }),
+        Island::Cooling => match &st.cooling {
+            Some(k) => format!("CPU {}, GPU {}, {} {} rpm", heat_text(k.cpu), heat_text(k.gpu), tr("Fan"), turns(k.fan)),
+            None => tr("MiniMonitor is not running").into(),
+        },
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
@@ -131,6 +136,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Cpu => w("Processor"),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
+        Island::Cooling => w("Cooling"),
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
@@ -175,6 +181,26 @@ pub fn limit(ai: &Ai, used: f32) -> String {
 }
 pub fn speed(v: f64) -> String {
     format!("{}/s", bytes(v as u64))
+}
+
+pub fn heat_color(c: &Palette, h: Heat) -> Color {
+    match h {
+        Heat::Fine => c.text,
+        Heat::Warm => c.warn,
+        Heat::Hot => c.bad,
+    }
+}
+/// Three blades around a hub; the icon font has none.
+pub fn fan(p: &smooth_compose::painter::Painter, r: Rect, size: f32, col: Color) {
+    let s = size / 2.0;
+    for k in 0..3 {
+        let a = k as f32 * std::f32::consts::TAU / 3.0 - std::f32::consts::FRAC_PI_2;
+        p.circle(r.cx() + a.cos() * s * 0.6, r.cy() + a.sin() * s * 0.6, s * 0.4, col);
+        // Swept to one side, or it would be a flower.
+        let b = a + 0.62;
+        p.circle(r.cx() + b.cos() * s * 0.78, r.cy() + b.sin() * s * 0.78, s * 0.22, col);
+    }
+    p.circle(r.cx(), r.cy(), s * 0.2, col);
 }
 
 fn gauge(f: &mut Flow, v: f32, glyph: char) {
@@ -357,6 +383,41 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.sized(&percent(d.busy), "88%", 13.0, 600, c.text);
                 }
             }
+        }
+        Island::Cooling => {
+            let none = Default::default();
+            let k = st.cooling.as_ref().unwrap_or(&none);
+            for (name, t, heat) in [("CPU", k.cpu, k.cpu_heat()), ("GPU", k.gpu, k.gpu_heat())] {
+                f.text(name, 12.5, 400, c.dim);
+                f.gap(4.0);
+                f.sized(&heat_text(t), "88°", 13.0, 600, heat_color(&c, heat));
+                f.gap(8.0);
+            }
+            f.sized(&turns(k.fan), "8888", 13.0, 600, c.text);
+            f.gap(3.0);
+            f.text("rpm", 12.5, 400, c.dim);
+            f.gap(8.0);
+            let (on, ready, waits) = (k.turbo.active, k.turbo.enabled, st.turbo_waits());
+            let label = k.turbo.label.clone();
+            f.add(28.0, |ui, r| {
+                let q = r.center(28.0, 28.0);
+                ui.p.fill(q, 14.0, if on { c.accent } else { c.track });
+                fan(
+                    ui.p,
+                    q,
+                    17.0,
+                    if on {
+                        c.on_accent
+                    } else if ready && !waits {
+                        c.text
+                    } else {
+                        c.faint
+                    },
+                );
+                if ready {
+                    ui.spot(q, &label, 14.0, Act::Turbo).tip = Some(label.clone());
+                }
+            });
         }
         Island::Network => {
             for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {

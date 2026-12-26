@@ -1,6 +1,7 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use smooth_core::agents::Agent;
 use smooth_core::color::Color;
+use smooth_core::cooling::Cooling;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
@@ -34,6 +35,7 @@ pub enum Msg {
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Cooling(Option<Cooling>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -193,6 +195,21 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     })
 }
 
+/// Where MiniMonitor leaves its numbers and looks for requests.
+fn cooling_file(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"MiniMonitor\smooth").join(name)
+}
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+fn cooling() -> Option<Cooling> {
+    Cooling::read(&std::fs::read_to_string(cooling_file("reading.json")).ok()?, now_ms())
+}
+/// Ask for the fan at full speed, or for the end of it. MiniMonitor decides whether that is safe.
+pub fn turbo(start: bool) -> std::io::Result<()> {
+    smooth_core::store::write_atomic(&cooling_file("command.json"), smooth_core::cooling::request(start, now_ms()).as_bytes())
+}
+
 /// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
 pub fn stats(link: &Link) -> Sender<Option<bool>> {
     let (tx, rx) = channel::<Option<bool>>();
@@ -205,6 +222,7 @@ pub fn stats(link: &Link) -> Sender<Option<bool>> {
             }
             let now = s.sample();
             link.send(Msg::Stats(now, top.map(|m| s.top(6, m))));
+            link.send(Msg::Cooling(cooling()));
         }
     });
     tx

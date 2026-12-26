@@ -3,6 +3,7 @@ use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::cooling::Cooling;
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -213,6 +214,8 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    /// Fan at full speed, or back to automatic.
+    Turbo,
     ClaudeSetup,
     /// Ask for a new version now.
     LookForUpdate,
@@ -374,6 +377,11 @@ pub struct State {
     pub cpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
+    pub cooling: Option<Cooling>,
+    /// Temperature of the processor and turns of the fan, for the charts.
+    pub heat: VecDeque<(f32, f32)>,
+    /// Asked for just now: when, and whether the fan was at full speed then.
+    pub turbo_asked: Option<(Instant, bool)>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -463,6 +471,9 @@ impl State {
             cpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
+            cooling: None,
+            heat: Default::default(),
+            turbo_asked: None,
             notes: vec![],
             notes_denied: false,
             toast: None,
@@ -502,6 +513,11 @@ impl State {
             claude_ready: false,
             autostart: false,
         }
+    }
+    /// A click was sent and nothing has come of it yet.
+    pub fn turbo_waits(&self) -> bool {
+        let active = self.cooling.as_ref().is_some_and(|c| c.turbo.active);
+        self.turbo_asked.is_some_and(|(at, was)| was == active && at.elapsed() < Duration::from_secs(5))
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)

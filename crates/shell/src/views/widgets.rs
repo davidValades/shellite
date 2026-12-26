@@ -3,6 +3,7 @@ use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::{Count, Island, Seat};
+use smooth_core::cooling::{heat_text, turns};
 use smooth_core::date::{span, Date, DAY};
 use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
@@ -28,6 +29,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Cooling => (340.0, PAD * 2.0 + 30.0 + if st.cooling.is_some() { 84.0 + 132.0 + 48.0 + 50.0 } else { 90.0 }),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
@@ -88,6 +90,47 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
             top(ui, a, false);
+        }
+        Island::Cooling => {
+            title(ui, &mut a, tr("Cooling"), "");
+            let Some(k) = &st.cooling else {
+                return ui.empty(a, g::INFO, tr("MiniMonitor is not running"), tr("Start it to see the numbers"));
+            };
+            let temps = [(tr("Processor"), k.cpu, k.cpu_heat()), (tr("Graphics"), k.gpu, k.gpu_heat())];
+            for (r, (name, t, heat)) in a.cut_top(74.0).columns(2, 10.0).into_iter().zip(temps) {
+                ui.card(r);
+                ui.text(name, rect(r.x + 14.0, r.y + 9.0, r.w - 20.0, 18.0), 12.0, 400, c.dim);
+                ui.text(&heat_text(t), rect(r.x + 14.0, r.y + 28.0, r.w - 20.0, 36.0), 26.0, 600, heat_color(&c, heat));
+            }
+            a.cut_top(10.0);
+            let mut r = a.cut_top(122.0);
+            a.cut_top(10.0);
+            ui.card(r);
+            r = r.inset(14.0, 10.0);
+            let mut head = r.cut_top(24.0);
+            ui.right(&format!("{} rpm", turns(k.fan)), head.cut_right(110.0), 15.0, 600, c.text);
+            for (x, col, name) in [(0.0, c.accent, tr("Fan")), (58.0, heat_color(&c, k.cpu_heat()).mix(c.warn, 0.6), tr("Processor"))] {
+                ui.p.circle(head.x + x + 4.0, head.cy(), 3.5, col);
+                ui.text(name, rect(head.x + x + 13.0, head.y, 90.0, head.h), 12.0, 400, c.dim);
+            }
+            // Both on their own scale: 30–100 °C, and the fastest the fan has been.
+            let top = st.heat.iter().map(|h| h.1).fold(1000.0, f32::max) * 1.1;
+            for (temp, col) in [(false, c.accent), (true, heat_color(&c, k.cpu_heat()).mix(c.warn, 0.6))] {
+                let mut h: Vec<f32> = st.heat.iter().map(|h| if temp { (h.0 - 30.0) / 70.0 } else { h.1 / top }.clamp(0.0, 1.0)).collect();
+                while h.len() < 60 {
+                    h.insert(0, h.first().copied().unwrap_or(0.0));
+                }
+                ui.p.chart(rect(r.x, r.y + 6.0, r.w, r.h - 6.0), &h, 2.0, col, !temp);
+            }
+            let b = a.cut_top(38.0);
+            a.cut_top(8.0);
+            if k.turbo.enabled && !st.turbo_waits() {
+                ui.button(b, None, &k.turbo.label, if k.turbo.active { Kind::Primary } else { Kind::Normal }, Act::Turbo);
+            } else {
+                ui.p.fill(b, 14.0, c.well);
+                ui.center(if st.turbo_waits() { "…" } else { &k.turbo.label }, b, 13.0, 600, c.faint);
+            }
+            ui.para(&k.turbo.note, a, 11.5, c.dim);
         }
         Island::Network => {
             title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
