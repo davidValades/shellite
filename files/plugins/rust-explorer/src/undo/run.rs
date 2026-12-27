@@ -88,7 +88,7 @@ fn perform_redo(h: HWND, action: &UndoAction) -> UndoOutcome {
         }
         UndoAction::Recycle(items) => {
             let paths: Vec<PathBuf> = items.iter().map(|it| it.orig.clone()).collect();
-            let r = jobs::recycle_modal(h as isize, &paths, false);
+            let r = jobs::recycle_modal(h as isize, &paths);
             let fresh = r.fresh;
             let remaining: Vec<recycle::Item> = items.iter().filter(|it| {
                 !r.deleted.iter().any(|p| pins::same_path(p, &it.orig)) && !fresh.iter().any(|n| pins::same_path(&n.orig, &it.orig))

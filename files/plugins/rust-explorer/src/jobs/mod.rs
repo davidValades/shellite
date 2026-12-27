@@ -26,6 +26,7 @@ pub struct Progress {
     cancel: AtomicBool, // the dialog's Cancel button / Esc: every job stops at its next step
     pause: AtomicBool, // the dialog's Pause button: workers wait at the next step
     conflicts: Conflicts,
+    pub for_good: AtomicBool, // what the bin does not take is deleted without another question
     started: Instant,
     paused_at_ms: AtomicU64, // when the pause began (milliseconds since `started`; 0 = running)
     paused_total_ms: AtomicU64, // all completed pauses, so speed and ETA ignore paused time
@@ -37,7 +38,7 @@ impl Progress {
             what, current: Mutex::new(String::new()),
             files: 0.into(), total_files: 0.into(),
             bytes: 0.into(), total_bytes: 0.into(),
-            cancel: false.into(), pause: false.into(), conflicts: Conflicts::default(),
+            cancel: false.into(), pause: false.into(), conflicts: Conflicts::default(), for_good: false.into(),
             started: Instant::now(), paused_at_ms: 0.into(), paused_total_ms: 0.into(),
         })
     }

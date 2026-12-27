@@ -115,6 +115,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "shellite-look"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "smooth-compose"
 version = "0.1.1"
 dependencies = [
@@ -143,6 +150,7 @@ version = "0.1.1"
 name = "smooth-platform"
 version = "0.1.1"
 dependencies = [
+ "shellite-look",
  "smooth-core",
  "windows",
  "windows-collections",

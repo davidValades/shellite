@@ -4,18 +4,18 @@ use crate::win::{call, Call};
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
 use smooth_core::APP;
-use smooth_platform::{apps, taskbar, util};
+use smooth_platform::desk_menu::{ask, sure, tell};
+use smooth_platform::{apps, folders, taskbar, util};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use windows::core::{w, Error, HSTRING};
+use windows::core::Error;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows::Win32::UI::WindowsAndMessaging::*;
 
 type Done = windows::core::Result<()>;
 
@@ -183,8 +183,8 @@ pub fn refresh() {
 
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Done {
-    let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
-    if ask(tr("Remove Shellite from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+    folders::dress_as_before();
+    if !sure(tr("Remove Shellite from this computer?"), "", tr("Uninstall"), ask::Kind::Main) {
         return Ok(());
     }
     let to = home().join("shellite.exe");
@@ -217,12 +217,12 @@ pub fn uninstall() -> Done {
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
     // A folder chosen by a variable may hold more than our files.
     let ours = std::env::var_os("SMOOTH_HOME").is_none() && util::data_dir().exists();
-    if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
+    if ours && sure(tr("Delete your settings, notes and lists too?"), tr("This cannot be undone."), tr("Delete"), ask::Kind::Danger) {
         let _ = std::fs::remove_dir_all(util::data_dir());
     } else if ours {
         smooth_core::store::forget(&util::data_dir());
     }
-    ask(tr("Shellite has been removed."), MB_OK | MB_ICONINFORMATION);
+    tell(tr("Shellite has been removed."), false);
     if exe() == to {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.
@@ -239,9 +239,8 @@ pub fn failed(e: &Error) {
     if std::env::var_os("SMOOTH_TEST").is_some() {
         return eprintln!("{e}");
     }
-    unsafe {
-        MessageBoxW(None, &HSTRING::from(e.message()), w!("Shellite"), MB_OK | MB_ICONERROR);
-    }
+    folders::dress_as_before();
+    tell(&e.message(), true);
 }
 
 // Claude Code tells its status line command how much of the limits is used. Being that command

@@ -160,7 +160,7 @@ impl IDropTarget_Impl for DropT_Impl {
         if let Some(h) = &self.helper { unsafe { let _ = h.DragLeave(); } }
         Ok(())
     }
-    fn Drop(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+    fn Drop(&self, o: Ref<'_, IDataObject>, mut k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
         let allowed = unsafe { *e };
         unsafe { *e = DROPEFFECT_NONE };
         let to = self.target(pt);
@@ -190,7 +190,7 @@ impl IDropTarget_Impl for DropT_Impl {
             return Ok(());
         };
         if self.right.get() {
-            if let Some(res) = handle_right_drop(self.main, o.ok()?, &self.dragged.borrow(), pt, allowed, &to, |eff| self.notify_drop(&o, pt, eff)) {
+            if let Some(res) = handle_right_drop(self.main, o.ok()?, &self.dragged.borrow(), pt, allowed, &to, &mut k, |eff| self.notify_drop(&o, pt, eff)) {
                 unsafe { *e = res? };
                 return Ok(());
             }

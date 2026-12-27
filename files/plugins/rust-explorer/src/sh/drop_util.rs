@@ -1,5 +1,5 @@
 use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
-use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE}, Ole::*, SystemServices::{MK_RBUTTON, MODIFIERKEYS_FLAGS}}, UI::{Shell::*, WindowsAndMessaging::*}}};
+use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE}, Ole::*, SystemServices::{MK_CONTROL, MK_RBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS}}, UI::{Shell::*, WindowsAndMessaging::*}}};
 use super::clip::ui;
 use winrust_common::t;
 
@@ -77,8 +77,21 @@ pub(super) fn ask(main: isize, o: &IDataObject, paths: &[PathBuf], pt: &POINTL, 
 
 /// Handles a right-button drop: folders open the shell menu via `ask`, while Recycle Bin / program targets ask via a
 /// small confirmation menu instead of deleting or launching silently. Returns `None` when the caller should proceed normally.
-pub(super) fn handle_right_drop(main: isize, o: &IDataObject, dragged: &[PathBuf], pt: &POINTL, allowed: DROPEFFECT, to: &DropAt, before_menu: impl FnOnce(DROPEFFECT)) -> Option<Result<DROPEFFECT>> {
+/// `keys`: what was chosen, as if these had been held with the left button.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn handle_right_drop(main: isize, o: &IDataObject, dragged: &[PathBuf], pt: &POINTL, allowed: DROPEFFECT, to: &DropAt, keys: &mut MODIFIERKEYS_FLAGS, before_menu: impl FnOnce(DROPEFFECT)) -> Option<Result<DROPEFFECT>> {
     match to {
+        DropAt::Folder(dir) if winrust_common::style::followed().is_some() && !dragged.is_empty() && !super::drop::from_bin(dragged) && dragged.iter().all(|p| p.is_absolute()) && dir.is_absolute() && dir.is_dir() => {
+            before_menu(DROPEFFECT_COPY);
+            match folder_menu(main, pt) {
+                1 => *keys = MK_CONTROL,
+                2 => *keys = MK_SHIFT,
+                3 => *keys = MODIFIERKEYS_FLAGS(32), // MK_ALT, see `drop_effect::shortcut`
+                4 => return Some(ask(main, o, dragged, pt, allowed, dir)),
+                _ => return Some(Ok(DROPEFFECT_NONE)),
+            }
+            None
+        }
         DropAt::Folder(dir) if dragged.is_empty() || !super::drop::from_bin(dragged) => {
             before_menu(DROPEFFECT_COPY); // clear the drag image before showing the menu
             Some(ask(main, o, dragged, pt, allowed, dir))
@@ -98,19 +111,34 @@ pub(super) fn handle_right_drop(main: isize, o: &IDataObject, dragged: &[PathBuf
     }
 }
 
+/// What a drag with the right button can do with a folder: 1 copy, 2 move, 3 shortcuts, 4 what the shell and other programs offer.
+pub(crate) fn folder_menu(main: isize, pt: &POINTL) -> usize {
+    use crate::menu::{item, sep, track_at};
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::{CreatePopupMenu, SetForegroundWindow as SysSetFg}};
+    unsafe {
+        let m = CreatePopupMenu();
+        if m.is_null() { return 0; }
+        item(m, 1, "\u{E8C8}", t!("Копировать сюда", "Copy here", ar: "نسخ هنا", ja: "ここにコピー", pt: "Copiar aqui", zh: "复制到此处", cs: "Kopírovat sem", es: "Copiar aquí", de: "Hierher kopieren", fr: "Copier ici", tr: "Buraya kopyala", tw: "複製到這裡", ko: "여기에 복사", uk: "Копіювати сюди", pl: "Kopiuj tutaj"), false);
+        item(m, 2, "\u{E8DE}", t!("Переместить сюда", "Move here", ar: "نقل إلى هنا", ja: "ここに移動", pt: "Mover para cá", zh: "移动到此处", cs: "Přesunout sem", es: "Mover aquí", de: "Hierher verschieben", fr: "Déplacer ici", tr: "Buraya taşı", tw: "移動到這裡", ko: "여기로 이동", uk: "Перемістити сюди", pl: "Przenieś tutaj"), false);
+        item(m, 3, "\u{E71B}", t!("Создать ярлыки", "Create shortcuts here", ar: "إنشاء اختصارات هنا", ja: "ショートカットをここに作成", pt: "Criar atalhos aqui", zh: "在此处创建快捷方式", cs: "Vytvořit zde zástupce", es: "Crear accesos directos aquí", de: "Verknüpfungen hier erstellen", fr: "Créer les raccourcis ici", tr: "Kısayolları burada oluştur", tw: "在這裡建立捷徑", ko: "여기에 바로 가기 만들기", uk: "Створити ярлики тут", pl: "Utwórz tutaj skróty"), false);
+        sep(m);
+        item(m, 4, "\u{E712}", t!("Другие действия…", "More options…", ar: "خيارات أخرى…", ja: "その他のオプション…", pt: "Mais opções…", zh: "更多选项…", cs: "Další možnosti…", es: "Más opciones…", de: "Weitere Optionen…", fr: "Plus d’options…", tr: "Diğer seçenekler…", tw: "其他選項…", ko: "추가 옵션…", uk: "Інші дії…", pl: "Więcej opcji…"), false);
+        item(m, 5, "\u{E711}", crate::ask::cancel(), false);
+        SysSetFg(main as _); // a menu of a window in the background does not close by itself
+        track_at(main as _, m, Some(POINT { x: pt.x, y: pt.y })) as usize
+    }
+}
+
 /// Shows a minimal right-drag action menu for non-folder targets (Recycle Bin, executables) so right-dragging never acts silently.
 pub(super) fn confirm_drop_menu(main: isize, pt: &POINTL, action: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{AppendMenuW, CreatePopupMenu, DestroyMenu, MF_STRING, SetForegroundWindow as SysSetFg, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu};
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let cancel = winrust_common::t!("Отмена", "Cancel", ar: "إلغاء الأمر", ja: "キャンセル", pt: "Cancelar", zh: "取消", es: "Cancelar", de: "Abbrechen", fr: "Annuler", tr: "İptal", tw: "取消", ko: "취소", uk: "Скасувати", pl: "Anuluj");
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::{CreatePopupMenu, SetForegroundWindow as SysSetFg}};
     unsafe {
         let menu = CreatePopupMenu();
         if menu.is_null() { return false; }
-        AppendMenuW(menu, MF_STRING, 1, wide(action).as_ptr());
-        AppendMenuW(menu, MF_STRING, 0, wide(cancel).as_ptr());
+        crate::menu::item(menu, 1, "\u{E8E5}", action, false);
+        crate::menu::item(menu, 2, "\u{E711}", crate::ask::cancel(), false);
         SysSetFg(main as _);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, main as _, std::ptr::null());
-        DestroyMenu(menu);
+        let cmd = crate::menu::track_at(main as _, menu, Some(POINT { x: pt.x, y: pt.y }));
         cmd == 1
     }
 }

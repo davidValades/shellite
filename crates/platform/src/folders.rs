@@ -44,6 +44,13 @@ pub fn share_look(face: &str, language: &str, look: Option<&str>) {
     }
 }
 
+/// What `share_look` last wrote down, for a start that shows nothing but a question.
+pub fn dress_as_before() {
+    let read = |name: &str| std::fs::read_to_string(util::data_dir().join(name)).unwrap_or_default();
+    let face = read("folder-font.txt");
+    crate::desk_menu::dress(if face.is_empty() { "Segoe UI" } else { &face }, Some(&read("folder-look.txt")));
+}
+
 fn verb(kind: &str) -> String {
     format!(r"Software\Classes\{kind}\shell")
 }

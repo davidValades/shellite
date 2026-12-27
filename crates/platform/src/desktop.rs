@@ -391,6 +391,7 @@ pub fn begin() -> bool {
         let icons = crate::desk_icons::Icons::new(h);
         ICONS.store(icons.as_ref().map_or(0, |i| id(i.window)), SeqCst);
         DESK.with_borrow_mut(|d| d.icons = icons.clone());
+        icons.iter().for_each(crate::desk_menu::begin);
         arrange(h);
         if file_manager().is_some() {
             crate::folders::watch(h);
@@ -519,6 +520,7 @@ pub fn tools(names: [String; TOOLS]) {
     util::thread("tools", move || unsafe {
         let Ok(hi) = GetModuleHandleW(None) else { return };
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("Static"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
+        let _ = SetWindowSubclass(h, Some(crate::desk_menu::owner), 1, 0);
         let Ok(m) = CreatePopupMenu() else { return };
         for (i, n) in names.iter().enumerate() {
             // Settings and what follows are another kind of thing.
@@ -533,7 +535,8 @@ pub fn tools(names: [String; TOOLS]) {
         let _ = GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut i);
         // Without the keyboard, neither Esc nor a click elsewhere would close it.
         crate::wins::front(id(h));
-        let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN, i.rcWork.left + 12, i.rcWork.bottom - 8, None, h, None).0 as usize;
+        let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_BOTTOMALIGN, i.rcWork.left + 12, i.rcWork.bottom - 8, None, h, None).0 as usize;
+        shellite_look::menu::closed();
         let _ = DestroyMenu(m);
         let _ = DestroyWindow(h);
         if let Some((program, args, admin)) = c.checked_sub(1).and_then(|i| to.get(i)) {
