@@ -5,11 +5,25 @@ use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{GetFocus}};
 
 // ---------- layout and hit testing ----------
 
-pub(crate) struct Layout { pub(crate) tabs: Vec<RECT>, pub(crate) close: Vec<RECT>, pub(crate) tabs_prev: RECT, pub(crate) tabs_next: RECT, pub(crate) tab_first: usize, pub(crate) tab_visible: usize, pub(crate) plus: RECT, pub(crate) back: RECT, pub(crate) fwd: RECT, pub(crate) up: RECT, pub(crate) reload: RECT, pub(crate) new: RECT, pub(crate) pill: RECT, pub(crate) search: RECT, pub(crate) view: RECT, pub(crate) side: RECT, pub(crate) more: RECT, pub(crate) cmds: Vec<RECT> }
+pub(crate) struct Layout { pub(crate) tabs: Vec<RECT>, pub(crate) close: Vec<RECT>, pub(crate) tabs_prev: RECT, pub(crate) tabs_next: RECT, pub(crate) tab_first: usize, pub(crate) tab_visible: usize, pub(crate) plus: RECT, pub(crate) back: RECT, pub(crate) fwd: RECT, pub(crate) up: RECT, pub(crate) reload: RECT, pub(crate) new: RECT, pub(crate) pill: RECT, pub(crate) search: RECT, pub(crate) view: RECT, pub(crate) more: RECT }
 
 impl Layout {
     pub(crate) fn can_prev(&self) -> bool { self.tabs_prev.right > self.tabs_prev.left && self.tab_first > 0 }
     pub(crate) fn can_next(&self) -> bool { self.tabs_next.right > self.tabs_next.left && self.tab_first + self.tab_visible < self.tabs.len() }
+pub(crate) fn buttons(&self) -> [(i32, RECT); 8] {
+        [(BACK, self.back), (FWD, self.fwd), (UP, self.up), (RELOAD, self.reload),
+         (NEW, self.new), (SEARCH, self.search), (VIEW, self.view), (MORE, self.more)]
+    }
+}
+
+pub(crate) fn toolbar_glyph(key: i32, thumbs: bool) -> &'static str {
+    match key {
+        BACK => "\u{E72B}", FWD => "\u{E72A}", UP => "\u{E74A}", RELOAD => "\u{E72C}",
+        NEW => "\u{E710}", SEARCH => "\u{E721}", MORE => "\u{E712}", SIDE => "\u{E946}",
+        VIEW if thumbs => "\u{E80A}", VIEW => "\u{E8FD}",
+        CMD..CMD_END => CMD_GLYPHS[(key - CMD) as usize],
+        _ => "",
+    }
 }
 
 pub(crate) fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
@@ -20,13 +34,12 @@ pub(crate) fn new_button_w() -> i32 {
         if c.get() > 0 { return c.get(); }
         let text_w = unsafe {
             let dc = GetDC(ptr::null_mut());
-            let f = font(13, 400, ui_face()) as HFONT;
+            let f = LABEL.cached();
             let old = SelectObject(dc, f);
             let label = w(new_label());
             let mut sz: SIZE = std::mem::zeroed();
             GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32 - 1, &mut sz);
             SelectObject(dc, old);
-            DeleteObject(f);
             ReleaseDC(ptr::null_mut(), dc);
             sz.cx
         };
@@ -36,9 +49,8 @@ pub(crate) fn new_button_w() -> i32 {
     })
 }
 
-// Allow room for the full command strip and the breadcrumbs before sharing a row.
-// Use only the client width so navigation and search never move the file list vertically.
-fn separate_address(cw: i32) -> bool { cw < sc(1100) }
+// Keep a single row whenever the address has room for a useful breadcrumb.
+fn separate_address(cw: i32) -> bool { cw < sc(560) }
 
 pub(crate) fn chrome_height(cw: i32) -> i32 {
     sc(CHROME_H) + if separate_address(cw) { sc(44) } else { 0 }
@@ -72,33 +84,23 @@ pub(crate) fn layout(cw: i32, n: usize) -> Layout {
         rc(x - bs, by0, x, by1)
     };
     let more = if slots == 0 { rc(0, by0, cw, by1) } else { take_right(1) };
-    let side = take_right(8);
     let view = take_right(7);
     let search = take_right(3);
-    let (can_new, drives) = ST.with(|s| s.try_borrow().map_or((false, false), |s| (can_create(&s.dir), this_pc(&s.dir))));
-    let new_left = reload.right + sc(6);
-    let new = if can_new && slots >= 9 {
-        let room = search.left - new_left - sc(8);
+    let can_new = ST.with(|s| s.try_borrow().is_ok_and(|s| can_create(&s.dir)));
+    let start = left + gap;
+    let reserve = if separate_address(cw) { 0 } else { sc(200) };
+    let new = if can_new && slots >= 8 {
+        let room = search.left - start - reserve - sc(12);
         let width = if new_button_w() <= room { new_button_w() } else { bs };
-        if width <= room { rc(new_left, by0, new_left + width, by1) } else { hidden }
+        rc(search.left - gap - width, by0, search.left - gap, by1)
     } else { hidden };
-    // A separate address row frees the whole gap between navigation and Search.
-    let start = new.right.max(left - gap) + sc(8);
-    let reserve = if separate_address(cw) { 0 } else { sc(120) + sc(8) };
-    let limit = search.left - sc(8) - reserve;
-    let cmds: Vec<RECT> = if drives || slots < 8 { vec![] } else {
-        (0..CMD_GLYPHS.len() as i32).map(|i| {
-            let x = start + i * step;
-            rc(x, by0, x + bs, by1)
-        }).take_while(|r| r.right <= limit).collect()
-    };
     let pill = if separate_address(cw) {
         let left = sc(12).min(cw / 2);
         rc(left, sc(CHROME_H), cw - left, chrome_height(cw) - sc(8))
     } else {
-        rc(cmds.last().map_or(start, |r| r.right + sc(8)), by0, search.left - sc(8), by1)
+        rc(start, by0, if can_new { new.left } else { search.left } - sc(8), by1)
     };
-    Layout { tabs, close, tabs_prev, tabs_next, tab_first, tab_visible, plus, back, fwd, up, reload, new, pill, search, view, side, more, cmds }
+    Layout { tabs, close, tabs_prev, tabs_next, tab_first, tab_visible, plus, back, fwd, up, reload, new, pill, search, view, more }
 }
 
 pub(crate) fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
@@ -176,10 +178,9 @@ pub unsafe fn clear_remote_tab_drag(_h: HWND) {
 pub(crate) fn hit(l: &Layout, x: i32, y: i32) -> i32 {
     for (i, c) in l.close.iter().enumerate() { if inside(c, x, y) && l.tabs.len() > 1 { return CLOSE + i as i32; } }
     for (i, t) in l.tabs.iter().enumerate() { if inside(t, x, y) { return TAB + i as i32; } }
-    for (k, r) in [(BACK, &l.back), (FWD, &l.fwd), (UP, &l.up), (RELOAD, &l.reload), (NEW, &l.new), (SEARCH, &l.search), (VIEW, &l.view), (SIDE, &l.side), (MORE, &l.more), (TABS_PREV, &l.tabs_prev), (TABS_NEXT, &l.tabs_next), (PLUS, &l.plus)] {
-        if inside(r, x, y) { return k; }
+    for (k, r) in l.buttons().into_iter().chain([(TABS_PREV, l.tabs_prev), (TABS_NEXT, l.tabs_next), (PLUS, l.plus)]) {
+        if inside(&r, x, y) { return k; }
     }
-    for (i, r) in l.cmds.iter().enumerate() { if inside(r, x, y) { return CMD + i as i32; } }
     let sr = SCOPE_RECT.get();
     if (asking() || searching()) && sr.right > sr.left && inside(&sr, x, y) { return SCOPE; }
     NONE

@@ -23,6 +23,21 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const KINDS: [&str; 3] = ["Directory", "Drive", "Folder"];
 
+/// A tiny per-user snapshot for the independent file manager. No TOML parser or idle polling there.
+/// See files/plugins/rust-explorer/src/ownstyle.rs.
+pub fn share_font(face: &str) {
+    let path = util::data_dir().join("folder-font.txt");
+    if std::fs::read_to_string(&path).is_ok_and(|s| s == face) || smooth_core::store::write_atomic(&path, face.as_bytes()).is_err() {
+        return;
+    }
+    unsafe {
+        let msg = RegisterWindowMessageW(w!("ShelliteFolderFontChanged"));
+        if msg != 0 {
+            let _ = PostMessageW(Some(HWND_BROADCAST), msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 fn verb(kind: &str) -> String {
     format!(r"Software\Classes\{kind}\shell")
 }

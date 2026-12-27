@@ -62,6 +62,7 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
         if !main_list.is_null() { MoveWindow(main_list, lx, top, new_list_w, h, 1); }
         if !glist.is_null() { MoveWindow(glist, lx, top, new_list_w, h, 1); }
     }
+    crate::repos::place(nw, top, cw - nw, h);
     // A height change or a pane can add/remove the scrollbar. Refit to
     // the actual client, even if the predicted width did not change.
     if !main_list.is_null() { fit_browser_columns(main_list); }
@@ -113,7 +114,8 @@ pub(crate) unsafe fn nav_scroll(hwnd: HWND, by: i32) {
 /// below the drives remain reachable. Very short panes scroll as one list.
 pub(crate) fn docked_drives(rows: &[NavItem], height: i32, scroll: i32) -> Option<(usize, i32)> {
     let first = rows.iter().position(|it| this_pc(&it.path))?;
-    let count = rows[first..].iter().position(|it| it.path.as_os_str() == MAPDRIVE)?;
+    // Only dock local drives. Network locations scroll below them like other shortcuts.
+    let count = rows[first..].iter().position(|it| it.sec == Some(Section::Network) || it.path.as_os_str() == MAPDRIVE)?;
     if count <= 1 { return None; }
     let top = height - sc(8) - rows[first..first + count].iter().map(nav_h).sum::<i32>();
     if top < sc(8 + compact::cur().nav_row * 2) { return None; }

@@ -82,7 +82,7 @@ pub(crate) unsafe fn nav_on_grip(h: HWND, x: i32) -> bool {
 
 /// The Home row: its menu offers "Show OneDrive in Quick access" while that row is hidden.
 pub const HOME_ROW: usize = 1;
-pub(crate) const FIRST_PIN: usize = HOME_ROW + 1; // after the Quick access heading and Home
+pub(crate) const FIRST_PIN: usize = HOME_ROW + 2; // after Home and Repositories
 /// The fixed OneDrive row's glyph; pinned rows never use it, so it tells that row apart from a pin of the same folder.
 pub(crate) const ONEDRIVE_GLYPH: &str = "\u{E753}";
 

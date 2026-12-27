@@ -74,7 +74,7 @@ pub unsafe fn restyle(h: HWND) {
 
 /// Dark list: themed scrollbars and header, own colours and font, taller rows.
 pub fn style_list(list: HWND) {
-    style_list_with_font(list, font(14, 400, ui_face()));
+    style_list_with_font(list, BODY.create());
 }
 
 pub fn style_browser_list(list: HWND, edit: HWND) {

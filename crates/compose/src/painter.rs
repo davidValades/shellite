@@ -80,6 +80,10 @@ impl Shared {
         self.formats.borrow_mut().clear();
         self.widths.borrow_mut().clear();
     }
+    /// The resolved body face, including the fallback when the requested font is missing.
+    pub fn text_family(&self) -> String {
+        self.family.borrow().0.to_string_lossy()
+    }
     /// Texts that were drawn since the last call and had to be cut. Nothing is collected before the first one.
     pub fn cut(&self) -> Vec<String> {
         self.cut.replace(Some(Default::default())).into_iter().flatten().collect()

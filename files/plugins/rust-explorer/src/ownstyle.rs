@@ -11,8 +11,34 @@ pub(super) const LAST: usize = FIRST + 1 + ALL.len();
 fn file() -> PathBuf { icons_marker().with_file_name("folder-style.txt") }
 fn saved() -> OwnStyle { OwnStyle::parse(&fs::read_to_string(file()).unwrap_or_default()) }
 
-/// Takes the saved choice: at the start, and when a window (this one too) broadcasts a new look.
-pub(super) fn load() { style::set_own_style(saved()); }
+// Only the shared theme follows Shellite. Never read a file in a paint callback.
+thread_local! {
+    static FACE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn ui_face() -> &'static str { FACE.get().unwrap_or_else(style::ui_face) }
+
+pub(super) fn font_changed(m: u32) -> bool {
+    static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    m != 0 && m == *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(w("ShelliteFolderFontChanged").as_ptr()) })
+}
+
+fn folder_face(choice: OwnStyle, dir: &Path) -> Option<&'static str> {
+    if choice != OwnStyle::Bar { return None; }
+    let file = fs::File::open(dir.join("folder-font.txt")).ok()?;
+    let mut name = String::new();
+    use std::io::Read;
+    file.take(128).read_to_string(&mut name).ok()?;
+    style::shared_face(&name)
+}
+
+pub(super) fn load() {
+    let choice = saved();
+    style::set_own_style(choice);
+    let dir = env::var_os("SMOOTH_HOME").map(PathBuf::from)
+        .or_else(|| env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Shellite")));
+    FACE.set(dir.and_then(|d| folder_face(choice, &d)));
+}
 
 fn choice(id: usize) -> OwnStyle {
     match id.checked_sub(FIRST) {
@@ -53,6 +79,26 @@ pub(super) fn pick(h: HWND, id: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_typeface_follows_the_bar_only_and_can_change() {
+        let dir = env::temp_dir().join(format!("shellite-font-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("folder-font.txt");
+        assert_eq!(folder_face(OwnStyle::Bar, &dir), None);
+        for face in ["Segoe UI Variable Text", "Consolas"] {
+            fs::write(&file, face).unwrap();
+            assert_eq!(folder_face(OwnStyle::Bar, &dir), Some(face));
+            assert_eq!(folder_face(OwnStyle::Windows, &dir), None);
+            assert_eq!(folder_face(OwnStyle::Fixed(ALL[0]), &dir), None);
+        }
+        for invalid in ["", "@Vertical", "A\0B", "aa\nbb", &"x".repeat(32), &"🦀".repeat(16)] {
+            fs::write(&file, invalid).unwrap();
+            assert_eq!(folder_face(OwnStyle::Bar, &dir), None);
+        }
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn every_choice_has_one_menu_id() {

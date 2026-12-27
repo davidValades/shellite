@@ -62,6 +62,16 @@ pub(crate) unsafe fn usage_bar(dc: HDC, bar: RECT, back: u32, (free, total): (u6
     fill(dc, rc(bar.left, bar.top, bar.left + w.max(h), bar.bottom), if used > 0.9 { winrust_common::style::BAD } else { pal().accent }, h);
 }
 
+/// For narrow panes and wider custom typefaces, keep the free amount readable.
+pub(crate) fn sidebar_space(cap: (u64, u64), fits: impl FnOnce(&str) -> bool) -> String {
+    let full = free_text(cap);
+    if fits(&full) { return full; }
+    let amount = if (1 << 30..1 << 40).contains(&cap.0) {
+        format!("{:.0} GB", cap.0 as f64 / 1_073_741_824.0)
+    } else { size_text(cap.0) };
+    tf!("{} свободно", "{} free", es: "{} libres", fr: "{} libres", de: "{} frei", ja: "空き {}", pt: "{} livres", zh: "可用 {}", tw: "可用 {}", ar: "{} حرة", tr: "{} boş", uk: "{} вільно", pl: "{} wolne", amount)
+}
+
 /// "56 GB free of 238 GB"
 pub(crate) fn free_text((free, total): (u64, u64)) -> String {
     let gb = |b: u64| b as f64 / 1_073_741_824.0;
@@ -166,5 +176,12 @@ mod tests {
     fn free_space_is_told_in_whole_gigabytes() {
         assert_eq!(free_text((60 << 30, 238 << 30)), "Свободно 60 ГБ из 238 ГБ");
         assert_eq!(free_text((300 << 30, 2 << 40)), "300.00 GB свободно из 2.00 TB");
+    }
+
+    #[test]
+    fn narrow_sidebar_keeps_the_free_amount() {
+        let cap = (308 << 30, 952 << 30);
+        assert_eq!(super::sidebar_space(cap, |_| true), free_text(cap));
+        assert_eq!(super::sidebar_space(cap, |_| false), "308 GB свободно");
     }
 }

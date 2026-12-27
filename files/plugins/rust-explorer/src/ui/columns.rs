@@ -182,7 +182,7 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
     let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
     if hdr.is_null() { return; }
     let dc = GetDC(list);
-    let (f_reg, f_bold) = (list_fonts().1 as HFONT, font(13, 600, ui_face()) as HFONT); // the detail font is cached
+    let (f_reg, f_bold) = (list_fonts().1 as HFONT, EMPHASIS.cached());
     let search = searching();
     let drives = ST.with_borrow(|st| this_pc(&st.dir)) && !search;
     let sorted = if drives { 4 } else { SORT_COL.load(Relaxed).min(3) }; // This PC draws no sort arrow
@@ -236,7 +236,6 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
     }
     SelectObject(dc, old);
     ReleaseDC(list, dc);
-    DeleteObject(f_bold as HGDIOBJ);
     let prev = COL_W.with(|c| c.get());
     COL_MIN.set(min);
     let want = [min[0].max(with_bar), min[1], min[2]];
@@ -309,7 +308,7 @@ mod tests {
             assert!(!dc.is_null());
             for dpi in [96, 120, 144, 168, 192, 216, 240] {
                 set_dpi(dpi);
-                let font = font(13, 400, ui_face()) as HFONT;
+                let font = LABEL.cached();
                 let old = SelectObject(dc, font);
                 let width = ["1024 KB", "1024.0 MB", "9999.99 GB"].map(|s| cell_width(dc, s, size_inset())).into_iter().max().unwrap();
                 for s in ["750 KB", "7.2 MB", "7.4 MB", "101.0 MB", "999.9 MB", "1023.99 GB", "1.25 TB", "1024.00 TB"] {
@@ -326,7 +325,6 @@ mod tests {
                 assert_eq!(cols[3], width);
                 assert_eq!(cols.into_iter().sum::<i32>(), avail);
                 SelectObject(dc, old);
-                DeleteObject(font);
             }
             DeleteDC(dc);
             set_dpi(96);

@@ -112,7 +112,8 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
     SetBkMode(dc, TRANSPARENT as i32);
     let l = layout(cr.right, labels.len());
     let hot = HOT.get();
-    let (f_txt, f_glyph, f_small, f_chip) = (kept_font(13, 400, ui_face()) as HFONT, kept_font(16, 400, winrust_common::style::icon_face()) as HFONT, kept_font(12, 400, winrust_common::style::icon_face()) as HFONT, kept_font(12, 400, ui_face()) as HFONT);
+    let (f_txt, f_active, f_chip) = (LABEL.cached(), EMPHASIS.cached(), CAPTION.cached());
+    let (f_glyph, f_small) = (kept_font(16, 400, winrust_common::style::icon_face()) as HFONT, kept_font(12, 400, winrust_common::style::icon_face()) as HFONT);
     let of = SelectObject(dc, f_txt);
 
     // tabs
@@ -131,7 +132,7 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
             let cx = (t.left + t.right) / 2;
             fill(dc, rc(cx - half, t.bottom - sc(3), cx + half, t.bottom), mix(pal().active, pal().accent, ta), sc(3));
         }
-        SelectObject(dc, f_txt);
+        SelectObject(dc, if on { f_active } else { f_txt });
         let close = if labels.len() > 1 { l.close[i] } else { rc(0, 0, 0, 0) };
         let (text_r, has_spot) = tab_caption(*t, close, colors[i].is_some());
         if has_spot { if let Some(c) = colors[i] { spot(dc, t.left + sc(16), (t.top + t.bottom) / 2, c); } }
@@ -174,37 +175,21 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
 
     // toolbar buttons
     SelectObject(dc, f_glyph);
-    for (k, r, g, enabled) in [(BACK, l.back, "\u{E72B}", can_back), (FWD, l.fwd, "\u{E72A}", can_fwd), (UP, l.up, "\u{E74A}", true), (RELOAD, l.reload, "\u{E72C}", true), (SEARCH, l.search, "\u{E721}", true), (VIEW, l.view, if thumbs { "\u{E80A}" } else { "\u{E8FD}" }, true), (MORE, l.more, "\u{E712}", true)] {
+    for (k, r) in l.buttons() {
         if r.right <= r.left { continue; }
+        let enabled = match k { BACK => can_back, FWD => can_fwd, _ => true };
         if enabled { glow(dc, k, r, pal().bg, pal().hover, sc(8), hot == k); }
-        text(dc, g, r, if enabled { pal().text } else { off() }, DT_CENTER);
-    }
-    // the details pane toggle: lit while the pane is shown
-    if l.side.right > l.side.left {
-        let side_on = crate::details::enabled();
-        let side_base = if side_on { mix(pal().bg, pal().accent, 0.16) } else { pal().bg };
-        if side_on { fill(dc, l.side, side_base, sc(8)); }
-        glow(dc, SIDE, l.side, side_base, pal().hover, sc(8), hot == SIDE);
-        text(dc, "\u{E946}", l.side, if side_on { pal().accent } else { pal().text }, DT_CENTER);
-    }
-
-    // New button with its drop-down chevron
-    if l.new.right > l.new.left {
-        glow(dc, NEW, l.new, pal().bg, pal().hover, sc(8), hot == NEW);
-        SelectObject(dc, f_glyph);
-        text(dc, "\u{E710}", rc(l.new.left + sc(10), l.new.top, l.new.left + sc(26), l.new.bottom), pal().text, DT_CENTER);
-        if l.new.right - l.new.left > sc(36) {
-            SelectObject(dc, f_txt);
-            text(dc, new_label(), rc(l.new.left + sc(30), l.new.top, l.new.right - sc(20), l.new.bottom), pal().text, DT_LEFT);
-            SelectObject(dc, f_small);
-            text(dc, "\u{E70D}", rc(l.new.right - sc(20), l.new.top, l.new.right - sc(6), l.new.bottom), pal().dim, DT_CENTER);
-            SelectObject(dc, f_glyph);
+        let glyph = toolbar_glyph(k, thumbs);
+        if k != NEW || r.right - r.left <= sc(36) {
+            text(dc, glyph, r, if enabled { pal().text } else { off() }, DT_CENTER);
+            continue;
         }
-    }
-
-    for (i, r) in l.cmds.iter().enumerate() {
-        glow(dc, CMD + i as i32, *r, pal().bg, pal().hover, sc(8), hot == CMD + i as i32);
-        text(dc, CMD_GLYPHS[i], *r, pal().text, DT_CENTER);
+        text(dc, glyph, rc(r.left + sc(10), r.top, r.left + sc(26), r.bottom), pal().text, DT_CENTER);
+        SelectObject(dc, f_txt);
+        text(dc, new_label(), rc(r.left + sc(30), r.top, r.right - sc(20), r.bottom), pal().text, DT_LEFT);
+        SelectObject(dc, f_small);
+        text(dc, "\u{E70D}", rc(r.right - sc(20), r.top, r.right - sc(6), r.bottom), pal().dim, DT_CENTER);
+        SelectObject(dc, f_glyph);
     }
 
     // address pill: accent outline while it is being edited

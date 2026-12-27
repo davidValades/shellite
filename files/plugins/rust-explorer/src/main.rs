@@ -56,6 +56,7 @@ mod actions; mod ask_delete; mod icons_only; mod batch_rename; // the question b
 mod undo; // Ctrl+Z / Ctrl+Y: undo and redo file operations made through this window
 mod menus;
 mod openwith; // "Open with…": Windows' picker, else our own list of the file type's programs (#667)
+mod repos;
 mod appchooser; // the "Choose an app" window of "Open with…": every app that can open the file, a search field, "Browse…" last
 mod drop_effect;
 mod startup; mod ahead; mod navigate; // ahead: a window made before it is asked for

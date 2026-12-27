@@ -31,6 +31,15 @@ pub fn custom_ui_font() -> Option<String> {
     CUSTOM_FONT.get(|t| t.and_then(|s| parse_font_substitute(s).map(str::to_string)))
 }
 
+/// A user-selected family shared by the small GDI font caches. LOGFONTW includes a terminating NUL.
+pub fn shared_face(name: &str) -> Option<&'static str> {
+    let name = name.trim();
+    if name.is_empty() || name.starts_with('@') || name.chars().any(char::is_control) || name.encode_utf16().count() >= 32 {
+        return None;
+    }
+    Some(intern_face(name))
+}
+
 fn intern_face(face: &str) -> &'static str {
     static INTERNED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
     let mut list = INTERNED.lock().unwrap();

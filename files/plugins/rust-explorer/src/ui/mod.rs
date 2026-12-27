@@ -77,7 +77,23 @@ pub(crate) use nav_paint::*;
 pub(crate) use chrome::proc;
 
 // The colours come from the WinRust style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
-pub use winrust_common::style::{pal, ui_face};
+pub use winrust_common::style::pal;
+pub(crate) use crate::ownstyle::ui_face;
+
+// Logical pixels, scaled once at the window DPI. Measurement and paint must use the same face.
+#[derive(Clone, Copy)]
+struct Type(i32, i32);
+const BODY: Type = Type(14, 400);
+const LABEL: Type = Type(13, 400);
+const EMPHASIS: Type = Type(13, 600);
+const CAPTION: Type = Type(12, 400);
+
+impl Type {
+    // Controls keep these handles until restyle replaces them.
+    fn create(self) -> isize { font(self.0, self.1, ui_face()) }
+    // Borrowed for measuring and painting. Do not delete.
+    fn cached(self) -> HFONT { kept_font(self.0, self.1, ui_face()) as HFONT }
+}
 // sunk surfaces: darker than the window on the dark styles, white on the light one
 // a background the user picked is used as is: darkened, a white one turned grey (#355)
 pub(crate) fn own_bg() -> bool { winrust_common::style::custom_colors().is_some_and(|c| c[0] != u32::MAX) }
@@ -102,6 +118,8 @@ pub(crate) const VIEW: i32 = 6;
 pub(crate) const PLUS: i32 = 7;
 pub(crate) const MORE: i32 = 8; // the folder menu
 pub(crate) const NEW: i32 = 9; // the New button with its drop-down
+pub(crate) const REPO_MENU: i32 = 15;
+pub(crate) const REPO_GLYPH: &str = "\u{E943}";
 pub(crate) const SIDE: i32 = 16; // the details pane on / off
 pub(crate) const TABS_PREV: i32 = 17; // scroll overflowing tabs left
 pub(crate) const TABS_NEXT: i32 = 18; // scroll overflowing tabs right
@@ -124,6 +142,7 @@ pub fn set_search(q: Option<String>) { SEARCHING.set(q); }
 pub fn searching() -> bool { SEARCHING.with_borrow(|query| query.is_some()) }
 /// The left pane's "Recent files" row, no folder either; as a query (no file name has a colon): the list shows those files.
 pub const RECENT: &str = "::recent";
+pub const REPOS: &str = "::repos";
 pub fn recent() -> bool { SEARCHING.with_borrow(|q| q.as_deref() == Some(RECENT)) }
 
 thread_local! {
@@ -143,12 +162,11 @@ pub(crate) unsafe fn scope_chip_metrics(chrome: HWND, dir: &Path) -> Option<(Str
     let label = crate::finding::scope_chip_label(search_scope(), dir);
     let dc = GetDC(chrome);
     if dc.is_null() { return None; }
-    let f = font(12, 400, ui_face()) as HFONT;
+    let f = CAPTION.cached();
     let of = SelectObject(dc, f);
     let mut tr = rc(0, 0, 0, 0);
     DrawTextW(dc, w(&label).as_ptr(), -1, &mut tr, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(dc, of);
-    DeleteObject(f);
     ReleaseDC(chrome, dc);
     Some((label, (tr.right + sc(18)).min(sc(150))))
 }

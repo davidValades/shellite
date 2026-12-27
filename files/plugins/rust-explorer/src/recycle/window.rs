@@ -10,7 +10,8 @@ use crate::{menu, put, SORT_ASC, SORT_COL};
 use windows_sys::Win32::{Graphics::Gdi::*, UI::{Controls::*, Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT}, WindowsAndMessaging::*}};
 
 pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let style_changed = m == winrust_common::style::msg() || (m == WM_SETTINGCHANGE && wp == SPI_SETNONCLIENTMETRICS as usize);
+    let style_changed = m == winrust_common::style::msg() || crate::ownstyle::font_changed(m)
+        || (m == WM_SETTINGCHANGE && wp == SPI_SETNONCLIENTMETRICS as usize);
     let windows_changed = (m == WM_THEMECHANGED || (m == WM_SETTINGCHANGE && wp == 0))
         && winrust_common::style::refresh_windows_look();
     if style_changed || windows_changed {

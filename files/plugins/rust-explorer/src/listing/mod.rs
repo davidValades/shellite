@@ -5,6 +5,7 @@ pub(super) use icon_groups::fill_icon_groups;
 pub(super) use rows::rows_of;
 
 mod folder_path;
+pub(crate) mod git;
 mod group;
 mod icon_groups;
 mod load;

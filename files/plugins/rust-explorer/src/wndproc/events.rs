@@ -3,6 +3,7 @@
 use super::*;
 
 pub(crate) unsafe fn dispatch_loop_key(msg: &MSG, list: HWND) -> bool {
+    if crate::repos::key(msg) { return true; }
     if desk() && desk::context_key(msg) { return true; }
     // Shift+F10 arrives as WM_SYSKEYDOWN, which the list never reports as LVN_KEYDOWN: open the same menu as VK_APPS.
     // Only the list or the window itself: while an edit has focus its own menu must stay untouched (#670).
@@ -124,7 +125,10 @@ pub(super) unsafe fn on_go(h: HWND, wp: WPARAM) -> LRESULT {
         let text = text.trim().trim_matches('"');
         let query = if ui::asking() { Some(text.trim_start_matches('?')) } else { text.strip_prefix('?') };
         if let Some(q) = query {
+            if crate::repos::focus_search(Some(q)) { return 0; }
             if !q.trim().is_empty() { search(h, q.trim()); SetFocus(list); return 0; } // keep the query in the bar
+        } else if text.eq_ignore_ascii_case(crate::repos::title()) || text == ui::REPOS {
+            go(h, ui::REPOS.into());
         } else if is_this_pc_address(text) || text.eq_ignore_ascii_case(pc_label()) {
             load(h, THIS_PC.into());
         } else {

@@ -98,7 +98,7 @@ pub(super) fn parse_start_target_with(args: impl Iterator<Item = String>, defaul
         }
         return (p, None);
     }
-    if this_pc(&p) {
+    if this_pc(&p) || crate::repos::is(&p) {
         return (p, None);
     }
     // a .zip is an archive, opened like a folder: the archive itself, not its folder with the file selected (#1788)
@@ -112,6 +112,7 @@ pub(super) fn parse_start_target_with(args: impl Iterator<Item = String>, defaul
 }
 
 pub(super) fn normalize_launch_path(raw: &str) -> PathBuf {
+    if raw == ui::REPOS || raw == "--repos" { return ui::REPOS.into(); }
     let trimmed = raw.trim().trim_matches('"');
     let without_sep = trimmed.trim_end_matches(['\\', '/']);
     if without_sep.strip_prefix(r"\\?\").unwrap_or(without_sep).as_bytes().get(1..) == Some(b":") {

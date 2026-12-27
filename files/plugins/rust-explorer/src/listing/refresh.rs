@@ -77,17 +77,53 @@ fn send_local_poll(job: LocalPoll) {
     }
 }
 
+fn capacity_due(last: Option<Instant>, now: Instant, drives: bool) -> bool {
+    let interval = Duration::from_secs(if drives { 4 } else { 15 });
+    last.is_none_or(|t| now.duration_since(t) >= interval)
+}
+
+// Reuse the folder's timer. A slow disk cannot block navigation or build up a queue of reads.
+fn ask_capacity(h: HWND) {
+    thread_local! { static LAST: Cell<Option<Instant>> = const { Cell::new(None) }; }
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    let drives = showing_drives();
+    if !drives && ui::section_folded(ui::Section::Drives) { return; }
+    let now = Instant::now();
+    if !capacity_due(LAST.get(), now, drives) { return; }
+    let Some(guard) = ScanGuard::claim(&BUSY) else { return };
+    let Some(read) = ui::capacity_request() else { return };
+    let hw = h as isize;
+    if std::thread::Builder::new().name("free-space".into()).spawn(move || {
+        let _guard = guard;
+        let _ = wm::ROWS.post(hw, Answer::Capacity(read()));
+    }).is_ok() { LAST.set(Some(now)); }
+}
+
+pub(super) fn capacity_ready(batch: ui::Capacities) {
+    if !ui::apply_capacity(batch) { return; }
+    let drives = showing_drives();
+    if drives { unsafe { InvalidateRect(ST.with_borrow(|st| st.list), ptr::null(), 0); } }
+    if drives || cur_dir().parent().is_none() { details::refresh(); }
+}
+
+#[test]
+fn capacity_refresh_is_slower_when_only_the_side_pane_needs_it() {
+    let start = Instant::now();
+    assert!(capacity_due(None, start, false));
+    assert!(!capacity_due(Some(start), start + Duration::from_millis(1500), true));
+    assert!(capacity_due(Some(start), start + Duration::from_secs(5), true));
+    assert!(!capacity_due(Some(start), start + Duration::from_secs(5), false));
+    assert!(capacity_due(Some(start), start + Duration::from_secs(15), false));
+}
+
 /// Poll the active folder without keeping an open handle. A slow share has one worker of its own.
 pub(crate) unsafe fn refresh_if_changed(h: HWND) { unsafe {
     static LOCAL_BUSY: AtomicBool = AtomicBool::new(false);
     static NETWORK_BUSY: AtomicBool = AtomicBool::new(false);
     // a running copy / move / delete already owns the disks and reloads the list when it posts WM_JOB
     if RENAMING.load(Relaxed) || jobs::busy() || super::loading() { return; }
-    let (list, dir) = ST.with_borrow(|st| (st.list, st.dir.clone()));
-    if IsIconic(h) == 0 && ui::refresh_capacity() {
-        if showing_drives() { InvalidateRect(list, ptr::null(), 0); } // This PC draws free space from the drive table: no reload, the selection stays
-        if showing_drives() || dir.parent().is_none() { details::refresh(); }
-    }
+    let dir = cur_dir();
+    if IsIconic(h) == 0 && IsWindowVisible(h) != 0 { ask_capacity(h); }
     if ui::searching() || no_folder(&dir) || sh::is_portable(&dir) || unc_server(&dir).is_some() { return; }
     let Some(network) = network_path(&dir, ui::known_local_drive) else { return; };
     let now = Instant::now();

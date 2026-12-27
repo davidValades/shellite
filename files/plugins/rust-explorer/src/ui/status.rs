@@ -66,7 +66,7 @@ pub unsafe fn paint_status(h: HWND) {
                 n += 1;
                 if r.size != SIZE_UNKNOWN { bytes += r.size; } // folders count once their size is known
             }
-            let total = s.rows.iter().filter(|r| !r.hdr).count() + s.hidden.iter().map(Vec::len).sum::<usize>();
+            let total = crate::repos::count().unwrap_or_else(|| s.rows.iter().filter(|r| !r.hdr).count() + s.hidden.iter().map(Vec::len).sum::<usize>());
             (total, n, bytes, this_pc(&s.dir) && !searching())
         })
     });
@@ -85,15 +85,23 @@ pub unsafe fn paint_status(h: HWND) {
             t!("Размер", "Size", ar: "الحجم", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小", ko: "크기", uk: "Розмір", pl: "Rozmiar"),
         ][SORT_COL.load(Relaxed).min(3)];
         let right = format!("{by} {}", if SORT_ASC.load(Relaxed) { "\u{2191}" } else { "\u{2193}" });
-        let f = font(12, 400, ui_face()) as HFONT;
+        let f = CAPTION.cached();
         let of = SelectObject(dc, f);
         SetBkMode(dc, TRANSPARENT as i32);
         text(dc, &left, rc(strip.left + sc(14), strip.top, strip.right / 2, strip.bottom), pal().dim, DT_LEFT);
-        if !drives {
-            text(dc, &right, rc(strip.right / 2, strip.top, strip.right - sc(14), strip.bottom), pal().dim, DT_RIGHT);
+        if crate::repos::count().is_some() {
+            text(dc, &crate::repos::root().to_string_lossy(), rc(strip.right / 2, strip.top, strip.right - sc(14), strip.bottom), pal().dim, DT_RIGHT);
+        } else if !drives {
+            let r = rc(strip.right / 2 + sc(6), strip.top, strip.right - sc(14), strip.bottom);
+            crate::listing::git::with_label(|branch| {
+                if let Some(label) = branch.filter(|_| !searching()) {
+                    text(dc, label, r, mix(pal().text, pal().accent, 0.45), DT_RIGHT);
+                } else {
+                    text(dc, &right, r, pal().dim, DT_RIGHT);
+                }
+            });
         }
         SelectObject(dc, of);
-        DeleteObject(f);
     }
     EndPaint(h, &ps);
 }

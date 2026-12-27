@@ -35,7 +35,7 @@ pub use bar::{
 pub use corners::{CORNERS, Corners, corners, try_set_corners};
 pub use fonts::{
     custom_ui_font, icon_face, load_private_fonts, mac_face, sans_face, set_custom_ui_font,
-    system_font_substitute, ui_face,
+    shared_face, system_font_substitute, ui_face,
 };
 pub use glass::{
     DOCK_HEIGHTS, DOCK_ICONS, GLASS_DEFAULT, GlassCfg, START_LINKS, START_LINKS_DEFAULT,

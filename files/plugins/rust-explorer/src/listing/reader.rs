@@ -13,7 +13,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 const WAIT: std::time::Duration = std::time::Duration::from_millis(60);
 
 /// What the reader sends back in `WM_ROWS`.
-pub(crate) enum Answer { Opened(Opened), Again(Again), Changed(refresh::Changed), Gone(View), Recent(finding::Recent), Found(finding::Found) }
+pub(crate) enum Answer {
+    Opened(Opened), Again(Again), Changed(refresh::Changed), Gone(View), Recent(finding::Recent), Found(finding::Found),
+    Branch(PathBuf, Option<String>),
+    Repos(crate::repos::Update),
+    Capacity(ui::Capacities),
+}
 
 /// Where the rows of a folder go: the tab on screen (`trail`: by Back or Forward), a closed tab that comes back, or tab `Tab`,
 /// which is shown once they are there. `Start`: the window's first folder, with the row to select; `Front`: the tab in front, whose
@@ -51,7 +56,7 @@ fn read(dir: PathBuf) -> Read {
 }
 
 /// These are read on the UI thread only.
-fn ui_only(dir: &PathBuf) -> bool { desk() || this_pc(dir) || unc_server(dir).is_some() || sh::is_portable(dir) }
+fn ui_only(dir: &PathBuf) -> bool { desk() || this_pc(dir) || crate::repos::is(dir) || unc_server(dir).is_some() || sh::is_portable(dir) }
 
 /// Hands `v` to the waiting `rx`, or to `late` when nobody waits any more. A channel without room: a value is never left in it.
 fn hand_over<T>(tx: SyncSender<T>, v: T, late: impl FnOnce(T)) {
@@ -191,6 +196,9 @@ pub(crate) fn answered(h: HWND, a: Answer) {
         Answer::Gone(view) => unsafe { refresh::leave(h, view) },
         Answer::Recent(r) => finding::recent_answered(h, r),
         Answer::Found(f) => finding::drives_searched(h, f),
+        Answer::Branch(dir, branch) => super::git::received(h, dir, branch),
+        Answer::Repos(update) => crate::repos::received(h, update),
+        Answer::Capacity(batch) => refresh::capacity_ready(batch),
     }
 }
 

@@ -3,7 +3,6 @@ use super::*;
 use super::nav_pins::NAV;
 use super::timer_precise;
 use super::WM_MOUSELEAVE;
-use std::path::Path;
 use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}};
 use winrust_common::backbuf::BackBuffer;
 use crate::wm::WM_UI;
@@ -23,7 +22,8 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
     DeleteObject(bg);
     winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
-    let (f_txt, f_head, f_glyph, f_small) = (kept_font(13, 400, ui_face()) as HFONT, kept_font(12, 600, ui_face()) as HFONT, kept_font(16, 400, winrust_common::style::icon_face()) as HFONT, kept_font(11, 400, ui_face()) as HFONT);
+    let (f_txt, f_head, f_small) = (BODY.cached(), EMPHASIS.cached(), CAPTION.cached());
+    let f_glyph = kept_font(16, 400, winrust_common::style::icon_face()) as HFONT;
     let f_pin = kept_font(11, 400, winrust_common::style::icon_face()) as HFONT;
     let of = SelectObject(dc, f_txt);
     // where we are = the deepest item that contains the current folder
@@ -54,9 +54,8 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
             let label = labels::color(&it.path);
             let inset = if it.glyph == FAVORITE_GLYPH { sc(12) } else { 0 }; // below "Favorites"
             let line = rc(r.left + inset, y, r.right, y + sc(spacing.nav_row)); // the title line (a drive has its usage bar below it)
-            // a drive shows its own coloured icon, as in Explorer; other rows theirs when that is switched on, else a glyph
-            let own = DRIVES.with_borrow(|d| d.iter().find(|d| Path::new(&d.root) == it.path).map(drive_icon));
-            let icon = own.unwrap_or_else(|| if inset > 0 { -1 } else { nav_icons::icon(&it.path) });
+            // The navigation rail uses Fluent glyphs, including disks. Respect the user's shell icon setting.
+            let icon = if inset > 0 { -1 } else { nav_icons::icon(&it.path) };
             let himl = if icon >= 0 { small_icons() } else { 0 };
             if himl != 0 {
                 let (mut iw, mut ih) = (0, 0);
@@ -69,7 +68,7 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
             }
             SelectObject(dc, f_txt);
             let mut end = r.right - sc(8);
-            if own.is_none() && icon >= 0 && is_pin(i) {
+            if icon >= 0 && is_pin(i) {
                 // its icon no longer says that it is pinned: a small pin at the end does, as in Explorer
                 SelectObject(dc, f_pin);
                 text(dc, "\u{E840}", rc(end - sc(16), line.top, end, line.bottom), pal().dim, DT_CENTER);
@@ -82,7 +81,9 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
                 let bar = rc(r.left + sc(48), y + sc(spacing.nav_bar), r.right - sc(14), y + sc(spacing.nav_bar + 4));
                 usage_bar(dc, bar, pal().bg, drive);
                 SelectObject(dc, f_small);
-                text(dc, &free_text(drive), rc(bar.left, bar.bottom + sc(1), r.right - sc(8), y + hgt - sc(2)), pal().dim, DT_LEFT);
+                let area = rc(bar.left, bar.bottom + sc(1), r.right - sc(8), y + hgt - sc(2));
+                let label = drive_tiles::sidebar_space(drive, |s| label_width(dc, s) <= area.right - area.left);
+                text(dc, &label, area, pal().dim, DT_LEFT);
             }
             if let Some(ref sec) = drag_sec {
                 if sec.contains(&i) && gap == Some(i - sec.start) { gap_line(dc, y); }

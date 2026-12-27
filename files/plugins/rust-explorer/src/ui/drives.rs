@@ -23,7 +23,15 @@ pub(crate) fn wsl_distros() -> Vec<String> {
 
 pub(crate) struct Drive { pub(crate) root: String, pub(crate) title: String, pub(crate) kind: &'static str, pub(crate) cap: Option<(u64, u64)>, pub(crate) icon: SHSTOCKICONID, pub(crate) sys: i32 } // sys: the row's icon in the system image list (the drive's own, else the stock one), -1 = none
 
-thread_local! { pub(crate) static DRIVES: RefCell<Vec<Drive>> = const { RefCell::new(Vec::new()) }; }
+thread_local! {
+    pub(crate) static DRIVES: RefCell<Vec<Drive>> = const { RefCell::new(Vec::new()) };
+    static INVENTORY: Cell<u32> = const { Cell::new(0) };
+}
+
+pub(super) fn set_drives(drives: Vec<Drive>) {
+    INVENTORY.set(INVENTORY.get().wrapping_add(1));
+    DRIVES.set(drives);
+}
 
 pub(crate) fn drive_inventory() -> Vec<Drive> {
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
@@ -100,10 +108,23 @@ fn update_capacity(drives: &mut [Drive], read: impl Fn(&str) -> Option<(u64, u64
     changed
 }
 
-/// Free space moves while the window is open (#1746): reads it again for the drive rows and the left pane.
-/// True if something changed, so that the caller repaints the list.
-pub(crate) fn refresh_capacity() -> bool {
-    if !DRIVES.with_borrow_mut(|drives| update_capacity(drives, capacity)) { return false; }
+// Only the paths cross threads. No borrowed UI state or window handles while querying a disk.
+pub(crate) struct Capacities { inventory: u32, values: Vec<(String, (u64, u64))> }
+
+pub(crate) fn capacity_request() -> Option<impl FnOnce() -> Capacities + Send + 'static> {
+    let inventory = INVENTORY.get();
+    let roots: Vec<_> = DRIVES.with_borrow(|drives| drives.iter().filter(|d| d.cap.is_some()).map(|d| d.root.clone()).collect());
+    (!roots.is_empty()).then_some(move || {
+        let values = roots.into_iter().filter_map(|root| capacity(&root).map(|cap| (root, cap))).collect();
+        Capacities { inventory, values }
+    })
+}
+
+pub(crate) fn apply_capacity(batch: Capacities) -> bool {
+    // A removable disk could have been replaced under the same letter while the worker was away.
+    if batch.inventory != INVENTORY.get() { return false; }
+    let read = |root: &str| batch.values.iter().find(|(path, _)| path == root).map(|(_, cap)| *cap);
+    if !DRIVES.with_borrow_mut(|drives| update_capacity(drives, read)) { return false; }
     NAV.with_borrow_mut(|nav| {
         for it in nav.iter_mut().filter(|it| it.cap.is_some()) {
             if let Some((_, _, cap)) = it.path.to_str().and_then(drive_info) { it.cap = cap; }
@@ -187,11 +208,11 @@ pub const FAVORITES: &str = "::favorites";
 /// Rows below "Favorites"; no other row has this glyph.
 pub(crate) const FAVORITE_GLYPH: &str = "\u{E735}";
 /// A row of the pane that is no folder: nothing can be dropped on it and it has no menu.
-pub fn command_row(p: &Path) -> bool { p.as_os_str() == MAPDRIVE || p.as_os_str() == RECENT || p.as_os_str() == FAVORITES }
+pub fn command_row(p: &Path) -> bool { p.as_os_str() == MAPDRIVE || p.as_os_str() == RECENT || p.as_os_str() == REPOS || p.as_os_str() == FAVORITES }
 
 /// Whether a left-pane row can be opened in a new tab (middle click): section headings, command rows and Recycle Bin cannot.
 pub(crate) fn can_open_nav_in_tab(p: &Path) -> bool {
-    !p.as_os_str().is_empty() && !command_row(p) && !crate::is_bin(p)
+    crate::repos::is(p) || (!p.as_os_str().is_empty() && !command_row(p) && !crate::is_bin(p))
 }
 
 pub fn nav_path(i: usize) -> Option<PathBuf> {
@@ -223,6 +244,17 @@ mod share_title_tests {
 #[cfg(test)]
 mod capacity_tests {
     use super::{Drive, update_capacity};
+
+    #[test]
+    fn late_capacity_cannot_replace_the_new_drives_free_space() {
+        super::set_drives(vec![drive("X:", Some((30, 100)))]);
+        let old = super::Capacities { inventory: super::INVENTORY.get(), values: vec![("X:".into(), (55, 100))] };
+        super::set_drives(vec![drive("X:", Some((15, 100)))]);
+        assert!(!super::apply_capacity(old));
+        assert_eq!(super::drive_info("X:").unwrap().2, Some((15, 100)));
+        super::set_drives(Vec::new());
+        assert!(super::capacity_request().is_none());
+    }
 
     fn drive(root: &str, cap: Option<(u64, u64)>) -> Drive {
         Drive { root: root.into(), title: String::new(), kind: "", cap, icon: 0, sys: -1 }
@@ -263,6 +295,7 @@ mod nav_tab_tests {
             r"\\wsl.localhost\Ubuntu\",
             r"\\server\share",
             crate::THIS_PC,
+            crate::ui::REPOS,
             crate::sh::PORTABLE,
         ] {
             assert!(can_open_nav_in_tab(Path::new(p)), "expected tab-openable: {p}");

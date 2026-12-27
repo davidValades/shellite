@@ -256,6 +256,9 @@ impl App {
         let (link, rx) = Link::new(host);
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
+        if !run.hands_off && !run.trial {
+            smooth_platform::folders::share_font(&gfx.shared.text_family());
+        }
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
@@ -2232,6 +2235,9 @@ impl App {
         let mut ok = true;
         if u.config {
             ok &= st.cfg.save(&file("config.toml")).is_ok();
+            if ok && !self.run.hands_off && !self.run.trial {
+                smooth_platform::folders::share_font(&self.gfx.shared.text_family());
+            }
         }
         if u.todos {
             ok &= store::save(&file("todos.json"), &st.todos).is_ok();

@@ -19,6 +19,7 @@ pub(crate) fn window_target() -> (PathBuf, Option<String>) {
 }
 
 pub(crate) fn up_target(path: &Path) -> Option<PathBuf> {
+    if crate::repos::is(path) { return Some(crate::repos::root()); }
     if unc_server(path).is_some() { return Some(NETWORK.into()); } // \\server: up to the computers of the network
     if is_network(path) { return Some(THIS_PC.into()); }
     if let Some(server) = unc_root_server(path) { return Some(PathBuf::from(format!(r"\\{server}"))); } // \\server\share: up to the server's shares
@@ -29,6 +30,7 @@ pub(crate) fn up_target(path: &Path) -> Option<PathBuf> {
 pub(crate) fn above(dir: &Path) -> PathBuf { up_target(dir).unwrap_or_else(|| THIS_PC.into()) }
 
 pub(crate) fn label(dir: &Path) -> String {
+    if crate::repos::is(dir) { return crate::repos::title().into(); }
     if this_pc(dir) { return pc_label().into(); }
     if is_network(dir) { return ui::network_label().into(); }
     dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())

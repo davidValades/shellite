@@ -63,13 +63,13 @@ fn load_with(h: HWND, dir: PathBuf, ready: Option<Ready>) {
         apply_folder_view(view_before.0, view_before.1);
         return
     };
-    if moved && !desk() { folders::visited(&dir); }
+    if moved && !desk() && !crate::repos::is(&dir) { folders::visited(&dir); }
     load_rows(h, dir, seen, rows, false);
 }
 
 /// Shows `rows` of another folder, sorted by `sort`: the second half of `load`, for rows read on a worker.
 pub(super) fn show_folder(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTime>, rows: Vec<Row>, sort: (usize, bool)) {
-    folders::visited(&dir);
+    if !crate::repos::is(&dir) { folders::visited(&dir); }
     show(h, dir, seen, rows, sort, false);
 }
 
@@ -138,7 +138,7 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
         }
     }
     unsafe { SetWindowTextW(edit, w(&address_text(&dir)).as_ptr()) };
-    if !network_refresh { shellwin::navigated(h as isize, &dir); } // shell parsing can contact the server
+    if !network_refresh && !crate::repos::is(&dir) { shellwin::navigated(h as isize, &dir); } // shell parsing can contact the server
     if !desk() { list_view(list, this_pc(&dir)); if !thumbs { unsafe { ui::measure_columns(main_list, same) }; } ui::place_edit(tab); }
     tab_text(tab, active, &label(&dir), false);
     ui::nav_dirty(); // the pane highlights where we are
@@ -163,6 +163,8 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
         select_row(&child);
     }
     if !desk() {
+        super::git::refresh(h, &dir);
+        crate::repos::navigate(h, &dir);
         if !network_refresh { maybe_auto_calc_folder_sizes(h, &dir); }
         details::refresh(); // a new folder or a new selection: the details pane follows
         unsafe { ui::status_dirty(h) }; // and so does the item count
