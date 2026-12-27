@@ -724,6 +724,20 @@ pub fn describe(exe: &str) -> String {
     read().unwrap_or_else(|| file_stem(exe))
 }
 
+/// Check the live owner, not the taskbar cache. A PID may have been reused.
+pub fn identity(h: isize) -> Option<smooth_core::basics::Window> {
+    let pid = pid(hwnd(h));
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut created, mut exit, mut kernel, mut user) = Default::default();
+        let ok = GetProcessTimes(p, &mut created, &mut exit, &mut kernel, &mut user);
+        let _ = CloseHandle(p);
+        ok.ok()?;
+        let started = (created.dwHighDateTime as u64) << 32 | created.dwLowDateTime as u64;
+        Some(smooth_core::basics::Window { hwnd: h, pid, started })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

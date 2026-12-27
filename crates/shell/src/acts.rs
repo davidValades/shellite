@@ -110,6 +110,7 @@ impl App {
             Act::ResetIcon(id) => self.set(|c| {
                 c.bar.icons.remove(&id);
             }),
+            Act::Basics | Act::SelectProgram(_) | Act::ConfirmPrograms | Act::ShowProgram(_) => self.program_action(a),
             Act::CloseApp(id) => {
                 for h in self.windows_of(&id, at.monitor) {
                     wins::close(h);
@@ -691,5 +692,79 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+impl App {
+    pub fn clear_programs(&mut self) {
+        if self.st.basics.take().is_some() {
+            self.cancel(Tick::Programs);
+        }
+    }
+
+    fn program_action(&mut self, action: Act) {
+        if self.panel() != Some(&What::Widget(smooth_core::config::Island::Memory)) {
+            return;
+        }
+        self.dirty |= topic::STATS;
+        if matches!(action, Act::Basics) && self.st.basics.is_none() {
+            self.st.basics = Some(self.st.programs());
+            self.focus = None;
+            return;
+        }
+        let Some(b) = &mut self.st.basics else { return };
+        match action {
+            Act::SelectProgram(i) if b.before.is_none() => {
+                if let Some(p) = b.rows.get_mut(i) {
+                    p.toggle()
+                }
+            }
+            Act::ConfirmPrograms if b.before.is_none() && b.rows.iter().any(|r| r.checked && !r.elevated) => {
+                let mut saved = self.st.cfg.basics.clone();
+                smooth_core::basics::remember(&mut saved, &b.rows);
+                b.rows.retain(|r| r.checked && !r.elevated);
+                b.before = smooth_platform::stats::available();
+                if b.before.is_none() {
+                    self.clear_programs();
+                    return;
+                }
+                for w in b.rows.iter().flat_map(|r| &r.windows) {
+                    if wins::exists(w.hwnd) && !wins::elevated(w.pid) && wins::identity(w.hwnd) == Some(*w) {
+                        wins::close(w.hwnd);
+                    }
+                }
+                self.focus = None;
+                self.set(|c| c.basics = saved);
+                self.later(Tick::Programs, 5000);
+            }
+            Act::ShowProgram(i) if b.after.is_some() => {
+                if let Some(w) = b.rows.get(i).and_then(|p| p.windows.iter().find(|w| wins::identity(w.hwnd) == Some(**w))).copied() {
+                    self.close(false);
+                    wins::activate(w.hwnd);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The window watcher drives updates. One deadline exposes outstanding windows.
+    pub fn refresh_programs(&mut self, deadline: bool) {
+        let Some(b) = self.st.basics.as_mut().filter(|b| b.before.is_some()) else { return };
+        if b.rows.is_empty() {
+            return;
+        }
+        let mut changed = b.rows.iter().any(|r| r.windows.is_empty());
+        for row in &mut b.rows {
+            let n = row.windows.len();
+            row.windows.retain(|w| wins::identity(w.hwnd) == Some(*w) && self.st.wins.iter().any(|v| v.hwnd == w.hwnd && v.pid == w.pid));
+            changed |= n != row.windows.len();
+        }
+        b.rows.retain(|r| !r.windows.is_empty());
+        if deadline || b.rows.is_empty() || (changed && b.after.is_some()) {
+            b.after = Some(smooth_platform::stats::available().unwrap_or(self.st.stats.mem_total.saturating_sub(self.st.stats.mem_used)));
+            self.cancel(Tick::Programs);
+            self.later(Tick::Stats, 0);
+            self.dirty |= topic::STATS;
+        }
     }
 }

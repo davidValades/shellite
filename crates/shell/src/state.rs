@@ -168,6 +168,10 @@ pub enum Act {
     HideApp(String),
     ChooseIcon(String),
     ResetIcon(String),
+    Basics,
+    SelectProgram(usize),
+    ConfirmPrograms,
+    ShowProgram(usize),
     CloseApp(String),
     EndTask(String),
     EndProcess(u32),
@@ -392,6 +396,7 @@ pub struct State {
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
+    pub basics: Option<Basics>,
     pub top: Vec<os::stats::Process>,
     pub cooling: Option<Cooling>,
     /// Temperature of the processor and turns of the fan, for the charts.
@@ -489,6 +494,7 @@ impl State {
             stats: Default::default(),
             cpu: Default::default(),
             traffic: Default::default(),
+            basics: None,
             top: vec![],
             cooling: None,
             heat: Default::default(),
@@ -686,6 +692,30 @@ impl State {
     }
     pub fn unread(&self) -> usize {
         self.notes.len()
+    }
+}
+
+pub struct Basics {
+    pub rows: Vec<smooth_core::basics::Program>,
+    pub before: Option<u64>,
+    pub after: Option<u64>,
+}
+
+impl State {
+    /// All taskbar windows across monitors. Revisit this boundary for virtual desktops.
+    pub fn programs(&self) -> Basics {
+        use smooth_core::basics::{rows, Candidate};
+        let candidates = self.wins.iter().filter_map(|w| {
+            let window = os::wins::identity(w.hwnd)?;
+            if window.pid != w.pid || w.pid == std::process::id() || os::wins::is_shell(w.pid) {
+                return None;
+            }
+            let exe = os::util::process_path(w.pid)?;
+            let icon = self.owner.get(&w.hwnd).unwrap_or(&exe).clone();
+            Some(Candidate { window, exe, name: self.app_name(&icon), icon, elevated: os::wins::elevated(w.pid) })
+        });
+        let rows = rows(&std::env::var("SystemRoot").unwrap_or_default(), candidates, &self.cfg.basics, os::wins::listed_game);
+        Basics { rows, before: None, after: None }
     }
 }
 

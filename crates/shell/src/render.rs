@@ -138,6 +138,31 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => What::Clips,
             }
         }
+        "memory" | "basics" | "basics-result" => {
+            let result = name == "basics-result";
+            if name != "memory" {
+                let rows = ["VLC", "Notepad", "Firefox", "Steam", "WezTerm-GUI", "Admin"]
+                    .into_iter()
+                    .zip(&st.top)
+                    .enumerate()
+                    .filter(|(i, _)| !result || *i == 1)
+                    .map(|(i, (app, t))| smooth_core::basics::Program {
+                        name: app.into(),
+                        icon: t.exe.clone(),
+                        exe: format!("{}.exe", app.to_lowercase()),
+                        windows: vec![],
+                        checked: i < 2,
+                        elevated: i == 5,
+                        game: false,
+                    })
+                    .collect();
+                for (p, t) in ["vlc", "notepad", "firefox", "steam", "wezterm-gui", "admin"].iter().zip(&mut st.top) {
+                    t.exe = format!("{p}.exe");
+                }
+                st.basics = Some(Basics { rows, before: result.then_some(4_400_000_000), after: result.then_some(st.stats.mem_total - st.stats.mem_used) });
+            }
+            What::Widget(Island::Memory)
+        }
         "cooling-on" | "cooling-hot" | "cooling-none" => {
             if let Some(k) = &mut st.cooling {
                 (k.turbo.active, k.turbo.enabled) = (name == "cooling-on", name == "cooling-on");

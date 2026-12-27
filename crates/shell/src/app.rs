@@ -42,6 +42,7 @@ pub enum Tick {
     /// Something the pill shows has run out.
     Pill,
     Windows,
+    Programs,
     /// Is anything covering a screen?
     Look,
     Cover,
@@ -600,8 +601,10 @@ impl App {
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
+            Tick::Programs => self.refresh_programs(true),
             Tick::Windows => {
                 self.windows();
+                self.refresh_programs(false);
                 self.look_around();
             }
             Tick::Passing => {
@@ -832,6 +835,14 @@ impl App {
     }
 
     fn shell(&mut self, code: u32, h: isize) {
+        // HSHELL_WINDOWDESTROYED invalidates a handle even if the same process reuses it.
+        if code == 2 {
+            if let Some(b) = &mut self.st.basics {
+                for p in &mut b.rows {
+                    p.forget(h);
+                }
+            }
+        }
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
         if code == FLASH && self.pass_to(h) {
@@ -1706,6 +1717,9 @@ impl App {
             }
         }
         let fresh = self.panel() != Some(&what);
+        if fresh {
+            self.clear_programs();
+        }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
@@ -1740,6 +1754,7 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        self.clear_programs();
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
@@ -1808,6 +1823,7 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        self.clear_programs();
         if p.what == What::Switcher {
             self.clear_switch();
         }

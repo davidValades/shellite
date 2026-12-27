@@ -237,7 +237,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             }
             let now = s.sample(ask.disks, ask.disk_activity);
             let list = match ask.top {
-                Some(m) => Some(s.top(6, m)),
+                Some(m) => Some(s.top(if m { usize::MAX } else { 6 }, m)),
                 None => {
                     s.clear_top();
                     None

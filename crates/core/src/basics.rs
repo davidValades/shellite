@@ -87,6 +87,11 @@ pub fn remember(saved: &mut Vec<String>, rows: &[Program]) {
 }
 
 impl Program {
+    /// Keep the row in place until confirmation, but never target a replacement.
+    pub fn forget(&mut self, hwnd: isize) {
+        self.windows.retain(|w| w.hwnd != hwnd);
+    }
+
     pub fn toggle(&mut self) {
         if !self.elevated {
             self.checked = !self.checked;
@@ -146,6 +151,15 @@ mod tests {
         assert_eq!(list[0].windows.iter().map(|w| w.hwnd).collect::<Vec<_>>(), [1, 3]);
         assert_eq!(list[1].exe, "a.exe");
         assert_ne!(list[0].windows[0], Window { hwnd: 1, pid: 1, started: 2 });
+    }
+    #[test]
+    fn a_reused_handle_is_never_added_back() {
+        let mut list = pick(vec![app("editor.exe", 1, false), app("editor.exe", 2, false)], &[]);
+        list[0].forget(1);
+        assert_eq!(list[0].windows, [app("editor.exe", 2, false).window]);
+        list[0].forget(2);
+        assert!(list[0].windows.is_empty());
+        assert_eq!(list.len(), 1);
     }
     #[test]
     fn confirmation_changes_only_visible_choices() {
