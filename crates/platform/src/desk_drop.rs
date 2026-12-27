@@ -40,7 +40,7 @@ pub(crate) fn dragged() {
 /// From now on something can be dropped on these icons and between them.
 pub fn door(i: &Icons) -> Option<IDropTarget> {
     unsafe {
-        let desktop = SHGetDesktopFolder().ok()?.CreateViewObject(i.window).ok()?;
+        let desktop = i.folder().ok()?.CreateViewObject(i.window).ok()?;
         let door = Door {
             icons: i.clone(),
             desktop,
@@ -240,7 +240,7 @@ impl Door {
             let mut will = allowed;
             self.desktop.DragOver(k, *at, &mut will)?;
             let cut = will & DROPEFFECT_MOVE != DROPEFFECT_NONE;
-            if !k.contains(MK_RBUTTON) && (cut || will & DROPEFFECT_COPY != DROPEFFECT_NONE) && desk_files::arrive(&self.paths(), cut, || {}) {
+            if !k.contains(MK_RBUTTON) && (cut || will & DROPEFFECT_COPY != DROPEFFECT_NONE) && desk_files::arrive(&self.icons, &self.paths(), cut, || {}) {
                 // Whoever it comes from has nothing left to do.
                 return self.desktop.DragLeave();
             }

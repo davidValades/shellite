@@ -17,6 +17,8 @@ struct Host {
     window: HWND,
     folders: [String; 2],
     home: String,
+    /// Not the desktop: everything in it is shown.
+    all: bool,
 }
 fn no<T>() -> Result<T> {
     Err(E_NOTIMPL.into())
@@ -87,6 +89,9 @@ impl ICommDlgBrowser_Impl for Host_Impl {
         Ok(())
     }
     fn IncludeObject(&self, _: Ref<IShellView>, item: *const ITEMIDLIST) -> Result<()> {
+        if self.all {
+            return Ok(());
+        }
         let Ok(name) = (unsafe { SHGetNameFromIDList(item, SIGDN_DESKTOPABSOLUTEPARSING) }).map(crate::util::take) else { return Ok(()) };
         const HIDDEN: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
         let hidden = |id: &str| [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].iter().find_map(|root| crate::util::reg_u32(*root, HIDDEN, id));
@@ -133,24 +138,39 @@ unsafe fn chosen_folders(view: &IShellView) -> Result<Vec<String>> {
     }
 }
 
+unsafe fn folder(instead: Option<&std::path::Path>) -> Result<IShellFolder> {
+    unsafe {
+        match instead {
+            None => SHGetDesktopFolder(),
+            Some(d) => SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(d), None)?.BindToHandler(None, &BHID_SFObject),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Icons {
     view: IShellView,
+    /// A folder that stands in for the desktop, to try things out.
+    instead: Option<std::path::PathBuf>,
     pub window: HWND,
 }
 impl Icons {
     /// Put them into this window. `None` when they are switched off, or when Windows has no view to give.
     /// The thread must be a single-threaded apartment and go on handling messages.
     pub fn new(window: HWND) -> Option<Icons> {
+        Icons::of(window, None)
+    }
+    /// The same with a folder in place of the desktop.
+    pub fn of(window: HWND, instead: Option<&std::path::Path>) -> Option<Icons> {
         if crate::util::reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "HideIcons") == Some(1) {
             return None;
         }
         unsafe {
             let host: IShellBrowser = {
                 let at = |id| SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map(crate::util::take).unwrap_or_default();
-                Host { window, folders: [at(&FOLDERID_Desktop), at(&FOLDERID_PublicDesktop)], home: at(&FOLDERID_Profile) }.into()
+                Host { window, folders: [at(&FOLDERID_Desktop), at(&FOLDERID_PublicDesktop)], home: at(&FOLDERID_Profile), all: instead.is_some() }.into()
             };
-            let view: IShellView = SHGetDesktopFolder().ok()?.CreateViewObject(window).ok()?;
+            let view: IShellView = folder(instead).ok()?.CreateViewObject(window).ok()?;
             let mut r = RECT::default();
             GetClientRect(window, &mut r).ok()?;
             let how = FOLDERSETTINGS { ViewMode: FVM_ICON.0 as u32, fFlags: (FWF_DESKTOP.0 | FWF_TRANSPARENT.0 | FWF_NOCLIENTEDGE.0 | FWF_NOSCROLL.0) as u32 };
@@ -161,11 +181,18 @@ impl Icons {
             }
             let _ = view.UIActivate(SVUIA_ACTIVATE_NOFOCUS.0 as u32);
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-            Some(Icons { view, window: h })
+            Some(Icons { view, instead: instead.map(Into::into), window: h })
         }
     }
     pub fn view(&self) -> &IShellView {
         &self.view
+    }
+    pub(crate) fn folder(&self) -> Result<IShellFolder> {
+        unsafe { folder(self.instead.as_deref()) }
+    }
+    /// Where the files of the user lie.
+    pub(crate) fn dir(&self) -> Option<std::path::PathBuf> {
+        self.instead.clone().or_else(|| crate::apps::known_dir(&FOLDERID_Desktop))
     }
     /// Where icons may stand: the visible part of each screen, the main one first. Coordinates are those of the window.
     pub fn place(&self, areas: &[RECT]) {

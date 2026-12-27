@@ -240,8 +240,8 @@ fn which(c: clash::Clash) -> Option<(clash::Say, bool)> {
 }
 /// Copy or move these to the desktop, if a name among them is taken there. `then`: once they have arrived.
 /// `false`: there is nothing to ask, or nothing that we could decide.
-pub(crate) fn arrive(paths: &[PathBuf], cut: bool, then: impl FnOnce() + Send + 'static) -> bool {
-    let Some(dir) = crate::apps::known_dir(&FOLDERID_Desktop) else { return false };
+pub(crate) fn arrive(i: &Icons, paths: &[PathBuf], cut: bool, then: impl FnOnce() + Send + 'static) -> bool {
+    let Some(dir) = i.dir() else { return false };
     if !clash::taken(paths, &dir) {
         return false;
     }
@@ -264,7 +264,7 @@ pub(crate) unsafe fn dropped(o: &IDataObject) -> Option<Vec<PathBuf>> {
     }
 }
 /// What was copied or cut, if a name of it is taken on the desktop.
-pub(crate) fn paste() -> bool {
+pub(crate) fn paste(i: &Icons) -> bool {
     unsafe {
         let Ok(o) = OleGetClipboard() else { return false };
         let Some(paths) = dropped(&o) else { return false };
@@ -279,7 +279,7 @@ pub(crate) fn paste() -> bool {
         });
         let now = GetClipboardSequenceNumber();
         // What was cut is not where it was any more.
-        arrive(&paths, cut, move || {
+        arrive(i, &paths, cut, move || {
             if cut && GetClipboardSequenceNumber() == now {
                 let _ = OleSetClipboard(None);
             }
@@ -374,7 +374,7 @@ pub(crate) fn takes(i: &Icons, m: &MSG) -> bool {
         return false;
     }
     let is = |k: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| m.wParam.0 == k.0 as usize;
-    (is(VK_DELETE) && delete(i, held(VK_SHIFT))) || (is(VK_V) && held(VK_CONTROL) && !held(VK_SHIFT) && paste())
+    (is(VK_DELETE) && delete(i, held(VK_SHIFT))) || (is(VK_V) && held(VK_CONTROL) && !held(VK_SHIFT) && paste(i))
 }
 
 #[cfg(test)]

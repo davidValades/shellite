@@ -129,7 +129,7 @@ pub fn opened(m: HMENU, look: Look, face: &str, glyph: impl Fn(u32) -> Option<ch
             for pos in [0, u32::MAX] {
                 let l = Box::new(Line { label: vec![], glyph: None, bitmap: HBITMAP::default(), marks: [HBITMAP::default(); 2], break_: false, sub: false, strong: false, theirs: None, room: true });
                 let i = MENUITEMINFOW {
-                    cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_FTYPE | MIIM_ID | MIIM_DATA | MIIM_STATE, fType: MFT_OWNERDRAW, fState: MFS_DISABLED,
+                    cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_FTYPE | MIIM_ID | MIIM_DATA | MIIM_STATE, fType: MFT_OWNERDRAW | MFT_SEPARATOR, fState: MFS_DISABLED, // the arrow keys pass over a separator only
                     dwItemData: std::ptr::from_ref(&*l) as usize, ..Default::default()
                 };
                 if InsertMenuItemW(m, pos, true, &i).is_ok() { all.lines.push(l); }
@@ -349,6 +349,8 @@ mod tests {
             opened(m, look, "Segoe UI", |id| (id == 5).then_some('x'));
             opened(m, look, "Segoe UI", |_| None); // the same menu again changes nothing
             assert_eq!((GetMenuItemCount(Some(m)), GetMenuItemID(m, 1), GetSubMenu(m, 3)), (5, 5, sub));
+            // The first arrow down must not end on the room at the edge, where nothing is to be seen.
+            for pos in [0, 4] { assert_ne!(GetMenuState(m, pos, MF_BYPOSITION) & MF_SEPARATOR.0, 0); }
             MENUS.with_borrow(|a| {
                 let a = a.as_ref().unwrap();
                 assert_eq!((a.lines.len(), a.lines[0].glyph, a.lines[2].sub), (5, Some('x'), true));

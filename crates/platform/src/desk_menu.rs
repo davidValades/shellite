@@ -204,7 +204,7 @@ unsafe fn show(h: HWND, i: &Icons, of: _SVGIO, at: POINT) -> Result<()> {
                 return Ok(());
             }
             "delete" if desk_files::delete(i, shift) => return Ok(()),
-            "paste" if desk_files::paste() => return Ok(()),
+            "paste" if desk_files::paste(i) => return Ok(()),
             _ => {}
         }
         let mut c = CMINVOKECOMMANDINFOEX {
