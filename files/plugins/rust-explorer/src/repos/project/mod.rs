@@ -2,8 +2,9 @@
 //! reading Git and is restored with its original selection and scroll position.
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
-use data::{Item, Request};
-pub(crate) use data::Content;
+use data::Request;
+pub(crate) use data::{Content, Item};
+pub(super) use view::{commit_row, link, measure};
 mod data;
 mod graph;
 mod view;
@@ -48,7 +49,16 @@ thread_local! {
     static WINDOW: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static TAB: Cell<Tab> = const { Cell::new(Tab::Files) };
     static SERIAL: Cell<u64> = const { Cell::new(0) };
+    static WANTED: RefCell<Option<(PathBuf, String)>> = const { RefCell::new(None) };
 }
+
+/// The first page of the history, for the list of projects.
+pub(super) fn graph_of(root: &Path, stop: &dyn Fn() -> bool) -> Content { data::read(root, Request::History(0), stop).unwrap_or(Content::Failed) }
+pub(super) fn lanes(items: &[Item]) -> usize {
+    items.iter().map(|i| if let Item::Commit { graph, .. } = i { graph.lanes() } else { 1 }).max().unwrap_or(1)
+}
+/// The project that is opened next shows this commit in its history.
+pub(super) fn open_at(root: &Path, commit: String) { WANTED.set(Some((root.to_owned(), commit))); }
 
 pub(crate) fn browsing() -> bool { TAB.get() != Tab::Files }
 pub(crate) fn root_label() -> String { PROJECT.with_borrow(|p| p.root.to_string_lossy().into_owned()) }
@@ -148,6 +158,8 @@ pub(crate) fn detected(h: HWND, dir: PathBuf, repo: Option<(PathBuf, String)>) {
             layout(h);
         }
     }
+    let here = PROJECT.with_borrow(|p| WANTED.with_borrow(|w| w.as_ref().is_some_and(|w| w.0 == p.root && w.0 == p.dir)));
+    if here { switch(Tab::History); } else { WANTED.set(None); }
 }
 
 pub(crate) fn files() { if browsing() { switch(Tab::Files); } }
@@ -207,13 +219,17 @@ pub(crate) fn received(h: HWND, id: u64, content: Content) {
         p.loading = false;
         match content {
             Content::List(items) => {
-                p.lanes = items.iter().map(|i| if let Item::Commit { graph, .. } = i { graph.lanes() } else { 1 }).max().unwrap_or(1);
+                p.lanes = lanes(&items);
                 p.rows = items;
             }
             Content::Patch(patch) => p.patch = patch,
             Content::Failed => p.failed = true,
         }
     });
+    if let Some((_, wanted)) = WANTED.take() {
+        let place = PROJECT.with_borrow(|p| p.rows.iter().position(|i| matches!(i, Item::Commit { hash, .. } if *hash == wanted)));
+        if let Some(i) = place { return open(i); }
+    }
     unsafe { view::sync(WINDOW.get()); ui::status_dirty(h); }
 }
 

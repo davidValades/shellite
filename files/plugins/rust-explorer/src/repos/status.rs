@@ -12,6 +12,10 @@ pub(crate) struct Summary {
     pub behind: usize,
 }
 
+impl Summary {
+    pub fn pending(&self) -> bool { self.changed + self.conflicts + self.ahead + self.behind > 0 }
+}
+
 fn parse(data: &[u8]) -> Option<Summary> {
     let mut result = Summary::default();
     let mut head = false;

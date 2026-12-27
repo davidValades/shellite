@@ -1,7 +1,7 @@
 //! Discover local Git roots without walking build trees or following junctions.
 use winrust_common::t;
-use crate::{listing::git::repo_branch, w};
-use std::{collections::VecDeque, env, fs, os::windows::fs::MetadataExt, path::{Component, Path, PathBuf, Prefix}};
+use crate::{listing::git::{repo_branch, repo_git}, w};
+use std::{collections::VecDeque, env, fs, io::{Read, Seek, SeekFrom}, os::windows::fs::MetadataExt, path::{Component, Path, PathBuf, Prefix}};
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
 
 pub(crate) fn title() -> &'static str { t!("Репозитории", "Repositories", es: "Repositorios") }
@@ -16,7 +16,43 @@ pub(super) struct Repo {
     pub name: String,
     pub parent: String,
     pub branch: String,
+    /// When something last happened here (seconds since 1970, 0: not known), and what the last commit made here says.
+    pub when: i64,
+    pub note: String,
     search: String,
+}
+
+/// Out of Git's own diary of the branch in use: no process is needed for it.
+fn last(project: &Path) -> (i64, String) {
+    let read = || {
+        let path = repo_git(project)?.join("logs").join("HEAD");
+        let meta = fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() || meta.file_attributes() & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_REPARSE_POINT) != 0 { return None; }
+        let mut file = fs::File::open(path).ok()?;
+        file.seek(SeekFrom::Start(meta.len().saturating_sub(16 * 1024))).ok()?;
+        let mut tail = Vec::new();
+        file.take(16 * 1024).read_to_end(&mut tail).ok()?;
+        Some(diary(&String::from_utf8_lossy(&tail)))
+    };
+    read().unwrap_or_default()
+}
+
+/// `old new Name <mail> seconds zone<TAB>commit (amend): What it says`
+fn diary(text: &str) -> (i64, String) {
+    let mut when = 0;
+    for line in text.lines().rev() {
+        let Some((who, what)) = line.split_once('\t') else { continue };
+        if when == 0 { when = who.rsplit(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0); }
+        if let Some((_, note)) = what.split_once(": ").filter(|_| what.starts_with("commit")) { return (when, note.to_owned()); }
+    }
+    (when, String::new())
+}
+
+#[cfg(test)]
+impl Repo {
+    pub fn for_test(name: &str) -> Self {
+        Self { path: name.into(), name: name.into(), parent: String::new(), branch: "main".into(), when: 0, note: String::new(), search: name.into() }
+    }
 }
 
 pub(crate) struct Catalog {
@@ -92,11 +128,12 @@ pub(super) fn scan(root: PathBuf, closed: &dyn Fn() -> bool) -> Catalog {
                 let parent = dir.to_string_lossy().into_owned();
                 let relative = path.strip_prefix(&cat.root).unwrap_or(&path);
                 let search = format!("{}\n{branch}", relative.display()).to_lowercase();
-                cat.rows.push(Repo { name, parent, branch, path, search });
+                let (when, note) = last(&path);
+                cat.rows.push(Repo { name, parent, branch, path, when, note, search });
             }
         }
     }
-    cat.rows.sort_by_cached_key(|r| r.name.to_lowercase());
+    cat.rows.sort_by_cached_key(|r| (std::cmp::Reverse(r.when), r.name.to_lowercase()));
     cat
 }
 
@@ -127,6 +164,32 @@ mod tests {
         assert!(cat.filter("unrelated").is_empty());
         assert!(scan(root.clone(), &|| true).rows.is_empty());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `cargo test --release -- --ignored --nocapture the_real_folder`: only reads.
+    #[test]
+    #[ignore = "a measurement of the projects of whoever runs it"]
+    fn the_real_folder() {
+        let start = std::time::Instant::now();
+        let cat = scan(root(), &|| false);
+        println!("{} projects in {:?}", cat.rows.len(), start.elapsed());
+        let Some(git) = super::super::status::executable() else { return };
+        let start = std::time::Instant::now();
+        std::thread::scope(|s| for n in 0..4 {
+            let (cat, git) = (&cat, &git);
+            s.spawn(move || for r in cat.rows.iter().skip(n).step_by(4) { let _ = super::super::status::inspect(git, &r.path, &|| false); });
+        });
+        println!("their state in {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn the_diary_tells_the_last_commit_and_the_last_move() {
+        let line = |s: i64, what: &str| format!("{0} {0} Ada <ada@example.invalid> {s} +0100\t{what}\n", "a".repeat(40));
+        let log = line(10, "commit (initial): Start: here") + &line(20, "commit (amend): Fix: the total") + &line(30, "checkout: moving from a to b");
+        assert_eq!(diary(&log), (30, "Fix: the total".into()));
+        assert_eq!(diary(&log[200..]), (30, "Fix: the total".into())); // cut off at the front
+        assert_eq!(diary(&line(5, "clone: from https://example.invalid/x")), (5, String::new()));
+        assert_eq!(diary("nothing\n"), (0, String::new()));
     }
 
     #[test]

@@ -3,7 +3,6 @@ use super::*;
 use ui::{fill, text, mix, kept_font, ui_face};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent};
 
-fn row_h() -> i32 { sc(64) }
 fn header(w: i32) -> i32 { sc(if w < sc(440) { 98 } else { 68 }) }
 fn search_box(w: i32) -> RECT {
     let y = if w < sc(440) { sc(50) } else { sc(17) };
@@ -14,12 +13,25 @@ unsafe fn client(h: HWND) -> RECT {
     GetClientRect(h, &mut r);
     r
 }
-fn visible(r: RECT) -> usize { ((r.bottom - header(r.right)) / row_h()).max(1) as usize }
+/// What is pending says more, so it gets two lines.
+fn height(p: &Page, line: Line) -> i32 {
+    sc(match line { Line::Title(..) => 34, Line::Project(i) if p.grouped && !p.pending[p.shown[i]] => 40, Line::Project(_) => 54 })
+}
+/// How many lines there is room for from `top` on; at least one.
+fn fits(p: &Page, r: RECT, top: usize) -> usize {
+    let mut room = r.bottom - header(r.right);
+    p.lines[top.min(p.lines.len())..].iter().take_while(|&&l| { room -= height(p, l); room >= 0 }).count().max(1)
+}
+/// The last line that can be the first one in sight.
+fn last_top(p: &Page, r: RECT) -> usize {
+    let mut room = r.bottom - header(r.right);
+    p.lines.len() - p.lines.iter().rev().take_while(|&&l| { room -= height(p, l); room >= 0 }).count()
+}
 
 pub(super) unsafe fn create(h: HWND) -> HWND {
     let inst = GetModuleHandleW(ptr::null());
     let class = w("ShelliteRepositories");
-    RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: class.as_ptr(),
+    RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: class.as_ptr(),
         hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW), ..Default::default() });
     let panel = CreateWindowExW(0, class.as_ptr(), w(title()).as_ptr(), WS_CHILD | WS_CLIPCHILDREN | WS_VSCROLL,
         0, 0, 0, 0, h, ptr::null_mut(), inst, ptr::null());
@@ -38,39 +50,68 @@ pub(super) unsafe fn create(h: HWND) -> HWND {
 
 pub(super) unsafe fn sync(panel: HWND) {
     let r = client(panel);
-    let vis = visible(r);
-    let (len, top) = PAGE.with_borrow_mut(|p| {
-        p.top = p.top.min(p.shown.len().saturating_sub(vis));
-        (p.shown.len(), p.top)
+    let bar = PAGE.with_borrow_mut(|p| {
+        let last = last_top(p, r);
+        p.top = p.top.min(last);
+        let page = p.lines.len() - last;
+        SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_POS | SIF_PAGE,
+            nMax: p.lines.len().saturating_sub(1) as i32, nPage: page as u32, nPos: p.top as i32, ..Default::default() }
     });
-    let bar = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_POS | SIF_PAGE,
-        nMax: len.saturating_sub(1) as i32, nPage: vis as u32, nPos: top as i32, ..Default::default() };
     SetScrollInfo(panel, SB_VERT, &bar, 1);
     InvalidateRect(panel, ptr::null(), 0);
 }
 
 pub(super) unsafe fn step(h: HWND, vk: u32) {
-    let vis = visible(client(h));
+    let r = client(h);
     PAGE.with_borrow_mut(|p| {
         let last = p.shown.len().saturating_sub(1);
+        let page = fits(p, r, p.top).saturating_sub(1).max(1);
         p.selected = match vk {
             0x24 => 0, 0x23 => last,
-            0x21 => p.selected.saturating_sub(vis), 0x22 => (p.selected + vis).min(last),
+            0x21 => p.selected.saturating_sub(page), 0x22 => (p.selected + page).min(last),
             0x26 => p.selected.saturating_sub(1), _ => (p.selected + 1).min(last),
         };
-        p.top = p.top.clamp((p.selected + 1).saturating_sub(vis), p.selected);
+        p.touched = true;
         p.hot = None;
+        let Some(line) = p.lines.iter().position(|&l| l == Line::Project(p.selected)) else { return };
+        // Its heading comes along, so the first one can be reached again.
+        let first = if line > 0 && matches!(p.lines[line - 1], Line::Title(..)) { line - 1 } else { line };
+        p.top = p.top.min(first);
+        while p.top < line && p.top + fits(p, r, p.top) <= line { p.top += 1; }
     });
     sync(h);
+    side::soon();
 }
 
 fn hit(r: RECT, x: i32, y: i32) -> Option<usize> {
-    let y = y - header(r.right);
+    let mut y = y - header(r.right);
     if x < sc(8) || x >= r.right - sc(8) || y < 0 { return None; }
-    PAGE.with_borrow(|p| {
-        let i = p.top + (y / row_h()) as usize;
-        (i < p.shown.len()).then_some(i)
-    })
+    PAGE.with_borrow(|p| p.lines[p.top.min(p.lines.len())..].iter().find_map(|&line| {
+        let inside = y < height(p, line);
+        y -= height(p, line);
+        inside.then_some(match line { Line::Project(i) => Some(i), Line::Title(..) => None })
+    })?)
+}
+
+unsafe fn menu(h: HWND, at: Option<POINT>) {
+    let Some(path) = PAGE.with_borrow(|p| p.path(p.selected)) else { return };
+    let editor = PAGE.with_borrow(|p| p.editors.get(p.editor).map(|e| e.name.clone()));
+    let m = CreatePopupMenu();
+    use crate::menu::{item, sep, track_at};
+    item(m, 1, "\u{E838}", t!("Открыть", "Open", es: "Abrir"), false);
+    item(m, 2, "\u{E8A7}", t!("Открыть в новой вкладке", "Open in a new tab", es: "Abrir en otra pestaña"), false);
+    sep(m);
+    if let Some(name) = &editor { item(m, 3, "\u{E943}", &winrust_common::tf!("Открыть в {}", "Open in {}", es: "Abrir en {}", name), false); }
+    item(m, 4, "\u{E70F}", t!("Выбрать редактор…", "Choose the editor…", es: "Elegir editor…"), false);
+    item(m, 5, "\u{E756}", editors::terminal_name(), false);
+    match track_at(h, m, at) {
+        1 => go(h, path),
+        2 => tab_open(path),
+        3 => side::act_editor(h, false),
+        4 => side::act_editor(h, true),
+        5 => side::act_terminal(h),
+        _ => {}
+    }
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -96,13 +137,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_COMMAND if wp >> 16 == 0x0300 && PANEL.get() == h => {
             let mut input = [0u16; 512];
             let n = GetWindowTextW(lp as HWND, input.as_mut_ptr(), input.len() as i32).max(0) as usize;
-            PAGE.with_borrow_mut(|p| { p.query = String::from_utf16_lossy(&input[..n]); p.filter(true); });
+            PAGE.with_borrow_mut(|p| { p.query = String::from_utf16_lossy(&input[..n]); p.touched = true; p.filter(true); });
             sync(h);
+            side::soon();
             ui::status_dirty(GetParent(h));
         }
         WM_MOUSEWHEEL | WM_VSCROLL => {
-            let vis = visible(client(h)) as i32;
+            let r = client(h);
             PAGE.with_borrow_mut(|p| {
+                let page = fits(p, r, p.top) as i32;
                 let top = p.top as i32;
                 let next = if m == WM_MOUSEWHEEL {
                     let (steps, rest) = wheel_steps(p.wheel, (wp >> 16) as i16 as i32 * 3);
@@ -111,9 +154,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 } else {
                     match wp as u16 as i32 {
                         SB_LINEUP => top - 1, SB_LINEDOWN => top + 1,
-                        SB_PAGEUP => top - vis, SB_PAGEDOWN => top + vis,
+                        SB_PAGEUP => top - page, SB_PAGEDOWN => top + page,
                         SB_THUMBTRACK | SB_THUMBPOSITION => (wp >> 16) as i32,
-                        SB_TOP => 0, SB_BOTTOM => p.shown.len() as i32, _ => top,
+                        SB_TOP => 0, SB_BOTTOM => p.lines.len() as i32, _ => top,
                     }
                 };
                 p.top = next.max(0) as usize;
@@ -128,16 +171,30 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             } else { None };
             if PAGE.with_borrow_mut(|p| std::mem::replace(&mut p.hot, row)) != row { InvalidateRect(h, ptr::null(), 0); }
         }
-        WM_LBUTTONUP | WM_MBUTTONUP => {
+        WM_LBUTTONUP | WM_MBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONUP => {
             let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
             let r = client(h);
             if ui::inside(&search_box(r.right), x, y) { focus_search(None); return 0; }
-            if let Some(i) = hit(r, x, y) {
-                let path = PAGE.with_borrow_mut(|p| { p.selected = i; p.path(i) });
-                if let Some(path) = path {
-                    if m == WM_MBUTTONUP { tab_open(path); } else { go(GetParent(h), path); }
+            SetFocus(h);
+            let Some(i) = hit(r, x, y) else { return 0 };
+            let path = PAGE.with_borrow_mut(|p| { p.selected = i; p.touched = true; p.path(i) });
+            InvalidateRect(h, ptr::null(), 0);
+            let Some(path) = path else { return 0 };
+            match m {
+                WM_MBUTTONUP => tab_open(path),
+                WM_LBUTTONDBLCLK => go(GetParent(h), path),
+                // With the graph beside it a click shows that; without, there is nothing else to do than to go in.
+                WM_LBUTTONUP if !side::shown() => go(GetParent(h), path),
+                _ => {
+                    side::load(false);
+                    if m == WM_RBUTTONUP { menu(GetParent(h), None); }
                 }
-            } else { SetFocus(h); }
+            }
+        }
+        WM_CONTEXTMENU if lp == -1 => {
+            let mut at = POINT { x: sc(60), y: header(client(h).right) + sc(30) };
+            ClientToScreen(h, &mut at);
+            menu(GetParent(h), Some(at));
         }
         WM_CHAR if (32..0x10000).contains(&wp) => {
             let edit = EDIT.get();
@@ -163,85 +220,91 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page) {
     let search = search_box(r.right);
     let end = if r.right < sc(440) { r.right - sc(12) } else { search.left - sc(10) };
     let mid = if r.right < sc(440) { sc(25) } else { first / 2 };
-    let mut width = RECT::default();
-    DrawTextW(dc, w(title()).as_ptr(), -1, &mut width, DT_CALCRECT | DT_SINGLELINE);
-    let after = (sc(20) + width.right).min(end - sc(50));
-    text(dc, title(), rc(sc(18), 0, after, mid * 2), pal().text, DT_LEFT);
+    let after = (sc(20) + project::measure(dc, title())).min(end - sc(50));
+    text(dc, title(), rc(sc(20), 0, after + sc(4), mid * 2), pal().text, DT_LEFT);
     if let Some(cat) = &p.catalog {
-        let n = format!("{}{}", p.shown.len(), if cat.partial { "+" } else { "" });
-        SelectObject(dc, kept_font(12, 600, ui_face()) as _);
-        let tag = rc(after + sc(8), mid - sc(10), after + sc(49), mid + sc(10));
-        fill(dc, tag, pal().active, sc(10));
-        text(dc, &n, tag, pal().text, DT_CENTER);
+        SelectObject(dc, kept_font(13, 400, ui_face()) as _);
+        text(dc, &format!("{}{}", p.shown.len(), if cat.partial { "+" } else { "" }), rc(after + sc(10), sc(3), end, mid * 2), pal().dim, DT_LEFT);
     }
     fill(dc, search, pal().line, sc(8));
     fill(dc, rc(search.left + 1, search.top + 1, search.right - 1, search.bottom - 1), ui::pill(), sc(7));
     SelectObject(dc, kept_font(14, 400, winrust_common::style::icon_face()) as _);
     text(dc, ui::toolbar_glyph(ui::SEARCH, false), rc(search.left, search.top, search.left + sc(34), search.bottom), pal().dim, DT_CENTER);
-    fill(dc, rc(sc(18), first - 1, r.right - sc(18), first), pal().line, 0);
     if p.shown.is_empty() {
         SelectObject(dc, kept_font(14, 400, ui_face()) as _);
         let msg = p.catalog.as_ref().map_or_else(|| t!("Загрузка…", "Loading…", es: "Buscando repositorios…"), catalog::Catalog::empty_message);
         text(dc, msg, rc(0, first, r.right, first + sc(90)), pal().dim, DT_CENTER);
     }
     if let Some(cat) = &p.catalog {
-        for (k, &index) in p.shown.iter().skip(p.top).take(visible(r) + 1).enumerate() {
-            let y = first + k as i32 * row_h();
-            let b = rc(sc(10), y, r.right - sc(10), y + row_h());
-            let i = p.top + k;
-            if p.hot == Some(i) || i == p.selected {
-                let selected = i == p.selected;
-                fill(dc, rc(b.left, y + sc(2), b.right, b.bottom - sc(2)), if selected { mix(bg, pal().accent, 0.11) } else { pal().hover }, sc(8));
-                if selected { fill(dc, rc(b.left, y + sc(15), b.left + sc(3), b.bottom - sc(15)), pal().accent, sc(2)); }
+        let now = now();
+        let mut y = first;
+        for &line in p.lines.iter().skip(p.top) {
+            if y >= r.bottom { break; }
+            let b = rc(sc(10), y, r.right - sc(10), y + height(p, line));
+            y = b.bottom;
+            match line {
+                Line::Title(pending, n) => {
+                    SelectObject(dc, kept_font(13, 400, ui_face()) as _);
+                    let name = if pending { t!("Требует внимания", "Something pending", es: "Con algo pendiente") } else { t!("В порядке", "Up to date", es: "Al día") };
+                    text(dc, &format!("{name}   {n}"), rc(b.left + sc(12), b.top + sc(6), b.right, b.bottom), pal().dim, DT_LEFT);
+                }
+                Line::Project(i) => {
+                    if p.hot == Some(i) || i == p.selected {
+                        let color = if i == p.selected { mix(bg, pal().accent, 0.17) } else { pal().hover };
+                        fill(dc, rc(b.left, b.top + 1, b.right, b.bottom - 1), color, sc(16));
+                    }
+                    let index = p.shown[i];
+                    draw_row(dc, b, &cat.rows[index], p.checks[index], now);
+                }
             }
-            draw_row(dc, b, &cat.rows[index], p.checks[index]);
         }
     }
     SelectObject(dc, old);
 }
 
-unsafe fn draw_row(dc: HDC, r: RECT, row: &catalog::Repo, check: Check) {
-    let (y, right) = ((r.top + r.bottom) / 2, r.right - sc(12));
-    let full = right > sc(535);
+/// What there is to say about a project, and in which colour. In the list one thing, `all` beside the graph.
+pub(super) fn state(check: Check, all: bool) -> (String, u32) {
     let light = winrust_common::style::style().light();
-    let link = mix(pal().text, pal().accent, if light { 0.65 } else { 0.55 });
-    let left = r.left + sc(if full { 46 } else { 12 });
-    if full {
-        SelectObject(dc, kept_font(17, 400, winrust_common::style::icon_face()) as _);
-        text(dc, ui::REPO_GLYPH, rc(r.left, r.top, left, r.bottom), pal().dim, DT_CENTER);
-    }
-    let (label, color) = match check {
-        Check::Waiting => (t!("Проверка…", "Checking…", es: "Revisando…").to_string(), pal().dim),
-        Check::Failed => (t!("Нет данных", "Unavailable", es: "Sin datos").to_string(), pal().dim),
-        Check::Done(s) if s.conflicts > 0 => (format!("{} {}", s.conflicts, t!("конфл.", "conflicts", es: "en conflicto")), ui::error_red()),
-        Check::Done(s) if s.changed > 0 => {
-            let word = if s.changed == 1 { t!("изменение", "change", es: "cambio") } else { t!("изменений", "changes", es: "cambios") };
-            (format!("{} {word}", s.changed), if light { 0x005987 } else { 0x53BFE3 })
-        }
-        Check::Done(_) => (t!("Чисто", "Clean", es: "Sin cambios").to_string(), if light { 0x337219 } else { 0x71C051 }),
+    let (amber, green) = if light { (0x00_5987, 0x33_7219) } else { (0x53_BFE3, 0x71_C051) };
+    let s = match check {
+        Check::Waiting => return (t!("Проверка…", "Checking…", es: "Revisando…").into(), pal().dim),
+        Check::Failed => return (t!("Нет данных", "Unavailable", es: "Sin datos").into(), pal().dim),
+        Check::Done(s) => s,
     };
-    let chip = rc(right - sc(114), y - sc(12), right, y + sc(12));
-    fill(dc, chip, mix(ui::listbg(), color, 0.13), sc(12));
-    SelectObject(dc, kept_font(12, 600, ui_face()) as _);
-    text(dc, &label, chip, color, DT_CENTER);
-    let mut branch = row.branch.clone();
-    if let Check::Done(s) = check {
-        if s.ahead > 0 { branch.push_str(&format!("  ↑{}", s.ahead)); }
-        if s.behind > 0 { branch.push_str(&format!("  ↓{}", s.behind)); }
-    }
-    let end = chip.left - sc(12);
-    let x = if full { end - ((end - left) / 3).min(sc(215)) } else { end };
-    SelectObject(dc, kept_font(15, 600, ui_face()) as _);
-    text(dc, &row.name, rc(left, y - sc(22), x - sc(8), y), link, DT_LEFT);
-    SelectObject(dc, kept_font(12, 400, ui_face()) as _);
+    let mut words = Vec::new();
+    if s.conflicts > 0 { words.push(format!("{} {}", s.conflicts, t!("конфл.", "conflicts", es: "en conflicto"))); }
+    else if s.changed > 0 { words.push(format!("{} {}", s.changed, if s.changed == 1 { t!("изменение", "change", es: "cambio") } else { t!("изменений", "changes", es: "cambios") })); }
+    if s.ahead > 0 { words.push(format!("{} {}", s.ahead, t!("отправить", "to push", es: "por subir"))); }
+    if s.behind > 0 { words.push(format!("{} {}", s.behind, t!("получить", "to pull", es: "por bajar"))); }
+    if words.is_empty() { return (t!("Чисто", "Clean", es: "Sin cambios").into(), if all { green } else { pal().dim }); }
+    if !all { words.truncate(1); }
+    (words.join("  ·  "), if s.conflicts > 0 { ui::error_red() } else if s.changed > 0 { amber } else { project::link() })
+}
+
+unsafe fn draw_row(dc: HDC, r: RECT, row: &catalog::Repo, check: Check, now: i64) {
+    let y = (r.top + r.bottom) / 2;
+    let tall = r.bottom - r.top > sc(48);
+    let (left, right) = (r.left + sc(12), r.right - sc(12));
+    let when = if row.when > 0 { ago(now - row.when) } else { String::new() };
+    let clean = matches!(check, Check::Done(s) if !s.pending());
+    let (label, color) = if clean && !tall { (when.clone(), pal().dim) } else { state(check, false) };
+    let end = right - sc(108);
+    SelectObject(dc, kept_font(13, if clean || matches!(check, Check::Waiting | Check::Failed) { 400 } else { 600 }, ui_face()) as _);
+    text(dc, &label, rc(end, r.top, right, r.bottom), color, DT_RIGHT);
+    let full = right - left > sc(400);
+    let x = if full { end - ((end - left) / 3).min(sc(150)) } else { end };
     if full {
-        text(dc, &row.parent, rc(left, y, x - sc(8), y + sc(21)), pal().dim, DT_LEFT);
+        SelectObject(dc, kept_font(13, 400, ui_face()) as _);
         fork(dc, x, y, pal().dim);
-        text(dc, &branch, rc(x + sc(17), r.top, end, r.bottom), pal().text, DT_LEFT);
-    } else {
-        text(dc, &branch, rc(left, y, end, y + sc(21)), pal().dim, DT_LEFT);
+        text(dc, &row.branch, rc(x + sc(16), r.top, end - sc(6), r.bottom), if tall { pal().text } else { pal().dim }, DT_LEFT);
     }
-    fill(dc, rc(r.left + sc(8), r.bottom - 1, right, r.bottom), pal().line, 0);
+    SelectObject(dc, kept_font(14, if tall { 600 } else { 400 }, ui_face()) as _);
+    text(dc, &row.name, rc(left, if tall { y - sc(21) } else { r.top }, x - sc(10), if tall { y + sc(1) } else { r.bottom }), pal().text, DT_LEFT);
+    if tall {
+        SelectObject(dc, kept_font(12, 400, ui_face()) as _);
+        let note = [when.as_str(), row.note.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
+        text(dc, if note.is_empty() { &row.parent } else { &note }, rc(left, y, x - sc(10), y + sc(20)), pal().dim, DT_LEFT);
+    }
 }
 
 pub(super) unsafe fn fork(dc: HDC, x: i32, y: i32, ink: u32) {

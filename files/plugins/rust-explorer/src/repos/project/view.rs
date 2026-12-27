@@ -146,7 +146,7 @@ unsafe fn icon(dc: HDC, glyph: &str, r: RECT, color: u32) {
     SelectObject(dc, kept_font(15, 400, winrust_common::style::icon_face()) as _);
     text(dc, glyph, r, color, DT_CENTER);
 }
-pub(super) fn link() -> u32 { mix(pal().text, pal().accent, if winrust_common::style::style().light() { 0.7 } else { 0.5 }) }
+pub(in crate::repos) fn link() -> u32 { mix(pal().text, pal().accent, if winrust_common::style::style().light() { 0.7 } else { 0.5 }) }
 fn green() -> u32 { if winrust_common::style::style().light() { 0x337219 } else { 0x71C051 } }
 unsafe fn draw(dc: HDC, r: RECT, p: &Project) {
     let bg = ui::listbg();
@@ -224,7 +224,7 @@ unsafe fn body(dc: HDC, r: RECT, p: &Project) {
     }
 }
 
-unsafe fn measure(dc: HDC, s: &str) -> i32 {
+pub(in crate::repos) unsafe fn measure(dc: HDC, s: &str) -> i32 {
     let mut size = RECT::default();
     DrawTextW(dc, w(s).as_ptr(), -1, &mut size, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
     size.right
@@ -258,11 +258,14 @@ unsafe fn names(dc: HDC, mut x: i32, y: i32, room: i32, names: &[(graph::Kind, S
     x + if names.is_empty() { 0 } else { sc(2) }
 }
 
+/// One commit with its lines, for the list of projects. `lanes` is what all of them need.
+pub(in crate::repos) unsafe fn commit_row(dc: HDC, r: RECT, item: &Item, lanes: usize) { entry(dc, r, item, graph::shown(lanes, r.right - r.left)); }
+
 unsafe fn entry(dc: HDC, r: RECT, item: &Item, lanes: usize) {
     let y = (r.top + r.bottom) / 2;
     let left = r.left + sc(44);
     let right = r.right - sc(12);
-    let wide = right > sc(510);
+    let wide = r.right - r.left > sc(500);
     match item {
         Item::File { path, old, code, staged } => {
             let (symbol, color) = match code {
@@ -300,7 +303,7 @@ unsafe fn entry(dc: HDC, r: RECT, item: &Item, lanes: usize) {
             font(dc, 14, true);
             text(dc, subject, rc(from, y - sc(22), end, y), pal().text, DT_LEFT);
             font(dc, 12, false);
-            let meta = if wide { format!("{author}  ·  {date}") } else { format!("{}  ·  {date}  ·  {author}", &hash[..8]) };
+            let meta = if wide { format!("{author}  ·  {date}") } else { format!("{date}  ·  {author}") };
             text(dc, &meta, rc(left, y, end, y + sc(22)), pal().dim, DT_LEFT);
             if wide {
                 let badge = rc(right - sc(86), y - sc(13), right, y + sc(13));

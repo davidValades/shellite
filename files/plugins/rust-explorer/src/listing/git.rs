@@ -84,7 +84,18 @@ pub(crate) fn repo_branch(root: &Path) -> Option<String> {
     at_marker(root, marker, meta)
 }
 
+/// Git's own folder of the project at `root`.
+pub(crate) fn repo_git(root: &Path) -> Option<PathBuf> {
+    let marker = root.join(".git");
+    let meta = fs::symlink_metadata(&marker).ok()?;
+    git_folder(root, marker, meta)
+}
+
 fn at_marker(root: &Path, marker: PathBuf, meta: fs::Metadata) -> Option<String> {
+    parse_head(&small_file(&git_folder(root, marker, meta)?.join("HEAD"))?)
+}
+
+fn git_folder(root: &Path, marker: PathBuf, meta: fs::Metadata) -> Option<PathBuf> {
     if meta.file_attributes() & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_REPARSE_POINT) != 0 { return None; }
     let git = if meta.is_dir() { marker } else {
         // Linked worktrees and submodules. Never follow a gitfile to a network share or another drive.
@@ -93,7 +104,7 @@ fn at_marker(root: &Path, marker: PathBuf, meta: fs::Metadata) -> Option<String>
         if !target.is_absolute() || drive(&target)? != drive(root)? { return None; }
         target
     };
-    parse_head(&small_file(&git.join("HEAD"))?)
+    Some(git)
 }
 
 fn parse_head(head: &str) -> Option<String> {

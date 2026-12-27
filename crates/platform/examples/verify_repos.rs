@@ -46,8 +46,12 @@ fn shoot(d: HWND, picture: &std::path::Path) {
     }
 }
 fn main() {
+    // Started by the explorer in the place of an editor: note down what it was given.
+    if let (Some(out), Some(project)) = (std::env::var_os("SHELLITE_OPENED"), std::env::args().nth(1).filter(|a| std::path::Path::new(a).is_dir())) {
+        return std::fs::write(out, format!("{project}\n{}", std::env::current_dir().unwrap().display())).unwrap();
+    }
     let exe = std::env::args().nth(1).expect("path to shellite-files.exe");
-    let dir = std::env::current_dir().unwrap().join("target/repo-check");
+    let dir = std::env::current_dir().unwrap().join("target").join("repo-check");
     std::fs::create_dir_all(&dir).unwrap();
     if std::env::var_os("SHELLITE_REPOS").is_none() {
         let root = dir.join(format!("projects-{}", std::process::id()));
@@ -94,6 +98,43 @@ fn main() {
         git(&["add", "README.md"]);
         std::fs::write(project.join("src/main.rs"), "fn main() {\n    println!(\"Archivos, Cambios e Historial\");\n}\n").unwrap();
         std::fs::write(project.join("notas locales.md"), "Example\n").unwrap();
+        // Others, at rest or not, for the order of the list.
+        for (group, name, message, days, change) in [
+            ("personal", "api-pedidos", "Valida las direcciones de envío", 1, true),
+            ("personal", "recetas", "Lista de la compra", 2, false),
+            ("trabajo", "panel-clientes", "Filtro por provincia", 3, false),
+            ("trabajo", "informes", "Gráfica de ventas por semana", 6, false),
+            ("personal", "mapa-rutas", "Guarda el mapa sin conexión", 12, false),
+        ] {
+            let there = root.join(group).join(name);
+            let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - days * 86_400 - 9000;
+            let git = |args: &[&str]| {
+                let status = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&there)
+                    .args(["-c", "core.hooksPath=NUL", "-c", "commit.gpgsign=false", "-c", "user.name=Ada", "-c", "user.email=demo@example.invalid"])
+                    .args(args)
+                    .envs([("GIT_AUTHOR_DATE", format!("{when} +0100")), ("GIT_COMMITTER_DATE", format!("{when} +0100"))])
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            };
+            std::fs::create_dir_all(&there).unwrap();
+            git(&["init", "-q", "-b", "main"]);
+            std::fs::write(there.join("README.md"), format!("# {name}\n")).unwrap();
+            git(&["add", "README.md"]);
+            git(&["commit", "-qm", message]);
+            if name == "informes" {
+                git(&["config", "remote.origin.url", "https://example.invalid/informes"]);
+                git(&["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
+                git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+                git(&["branch", "-q", "--set-upstream-to=origin/main"]);
+                git(&["commit", "-q", "--allow-empty", "-m", message]);
+            }
+            if change {
+                std::fs::write(there.join("notas.md"), "x\n").unwrap();
+            }
+        }
         // A readable branch with an incomplete Git database must never appear clean.
         std::fs::create_dir_all(root.join("unavailable/.git")).unwrap();
         std::fs::write(root.join("unavailable/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -102,6 +143,9 @@ fn main() {
     std::env::set_var("APPDATA", dir.join("roaming"));
     std::env::set_var("LOCALAPPDATA", dir.join("local"));
     std::env::set_var("SMOOTH_HOME", dir.join("local/Shellite"));
+    std::env::set_var("SHELLITE_OPENED", dir.join("opened.txt"));
+    let _ = std::fs::remove_file(dir.join("roaming/WinRust/repo-editor.txt"));
+    let _ = std::fs::remove_file(dir.join("roaming/WinRust/repo-pending.txt"));
     std::thread::spawn(move || unsafe {
         let d = CreateDesktopW(&HSTRING::from(NAME), None, None, Default::default(), GENERIC_ALL.0, None).unwrap();
         SetThreadDesktop(d).unwrap();
@@ -133,6 +177,48 @@ fn main() {
             assert!(IsWindowVisible(page).as_bool() && !IsWindowVisible(list).as_bool());
             println!("repos {}", title());
             shoot(win, &dir.join("repos.png"));
+            // One click shows the graph beside the list, two go in, and a commit leads to itself.
+            let side = FindWindowExW(Some(win), None, w!("ShelliteRepositorySide"), None).expect("the graph beside the list");
+            assert!(IsWindowVisible(side).as_bool());
+            let at = |to: HWND, message: u32, x: i32, y: i32| {
+                let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(win) as i32;
+                PostMessageW(Some(to), message, WPARAM(0), LPARAM((((y * dpi / 96) << 16) | (x * dpi / 96)) as isize)).unwrap();
+                wait(700);
+            };
+            // This very program is the editor from now on.
+            let choice = dir.join("roaming/WinRust/repo-editor.txt");
+            std::fs::write(&choice, std::env::current_exe().unwrap().to_string_lossy().as_bytes()).unwrap();
+            at(page, WM_LBUTTONUP, 80, 68 + 34 + 54 + 27);
+            assert!(child().is_ok(), "one click stays in the list");
+            shoot(win, &dir.join("selected.png"));
+            at(page, WM_LBUTTONDBLCLK, 80, 68 + 34 + 27);
+            wait(400);
+            assert!(child().is_err(), "two clicks go into the project");
+            let inside = title();
+            action(4, 0);
+            wait(2500);
+            let page = child().expect("back in the list");
+            let side = FindWindowExW(Some(win), None, w!("ShelliteRepositorySide"), None).unwrap();
+            shoot(win, &dir.join("back.png"));
+            // The chosen editor gets the folder, and starts in it.
+            let opened = dir.join("opened.txt");
+            let _ = std::fs::remove_file(&opened);
+            let mut area = RECT::default();
+            GetClientRect(side, &mut area).unwrap();
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(win) as i32;
+            at(side, WM_LBUTTONUP, area.right * 96 / dpi / 2 - 20, area.bottom * 96 / dpi - 30);
+            wait(1500);
+            let told = std::fs::read_to_string(&opened).expect("the editor was started");
+            let told: Vec<_> = told.lines().collect();
+            assert_eq!(told, [inside.as_str(), inside.as_str()]);
+            at(side, WM_LBUTTONUP, 200, 72 + 26);
+            wait(900);
+            assert_eq!(title(), inside);
+            assert!(!IsWindowVisible(list).as_bool(), "the commit is shown, not the files");
+            shoot(win, &dir.join("commit-from-list.png"));
+            action(4, 0);
+            wait(1500);
+            let page = child().unwrap_or(page);
             let edit = FindWindowExW(Some(page), None, w!("EDIT"), None).unwrap();
             let q = w!("shellite");
             SendMessageW(edit, WM_SETTEXT, Some(WPARAM(0)), Some(LPARAM(q.as_ptr() as isize)));
