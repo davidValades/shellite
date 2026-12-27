@@ -52,6 +52,8 @@ pub(crate) fn enabled() -> bool {
 }
 /// The menu item and the cross. The details pane has the same place: whoever is asked for last is shown.
 pub(crate) unsafe fn toggle(h: HWND) {
+    // It is on, but the window is too narrow for both: then the history takes the place of the files.
+    if enabled() && !crate::details::enabled() && !shown() && !project::browsing() { return project::history(); }
     let on = !enabled() || crate::details::enabled();
     OFF.set(Some(!on));
     let file = marker();
@@ -91,7 +93,7 @@ fn subject(p: &Page) -> Option<Subject> {
 
 /// How much of `width` it takes; nothing when the list would get too narrow.
 pub(super) fn width(width: i32) -> i32 { if width < sc(700) { 0 } else { (width * 2 / 5).clamp(sc(310), sc(430)) } }
-pub(super) fn shown() -> bool { !WINDOW.get().is_null() && unsafe { IsWindowVisible(WINDOW.get()) != 0 } }
+pub(crate) fn shown() -> bool { !WINDOW.get().is_null() && unsafe { IsWindowVisible(WINDOW.get()) != 0 } }
 
 pub(super) unsafe fn create(h: HWND) {
     if !WINDOW.get().is_null() { return; }

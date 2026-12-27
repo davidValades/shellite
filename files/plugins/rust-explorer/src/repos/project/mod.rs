@@ -117,12 +117,12 @@ unsafe fn layout(h: HWND) {
     ui::status_dirty(h);
 }
 
-pub(crate) unsafe fn place(x: i32, y: i32, width: i32, height: i32) -> i32 {
+/// The tabs come with the changes and the history. At the files the folder looks like any other, with the graph beside it.
+pub(crate) unsafe fn place(x: i32, y: i32, width: i32, height: i32) {
     let win = WINDOW.get();
-    if win.is_null() { return 0; }
-    let size = if browsing() { height } else { view::header().min(height) };
-    SetWindowPos(win, HWND_TOP, x, y, width.max(0), size, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    size
+    if win.is_null() { return; }
+    let show = if browsing() { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+    SetWindowPos(win, HWND_TOP, x, y, width.max(0), height, SWP_NOACTIVATE | show);
 }
 
 fn cancel() {
@@ -149,7 +149,7 @@ pub(crate) fn leaving(h: HWND, next: Option<&Path>) {
         return;
     }
     if PROJECT.with_borrow(|p| Some(p.dir.as_path()) == next) { return; }
-    // A folder further in keeps the tabs: taking them away until its branch is read would make the list jump.
+    // A folder further in keeps the project: closing it until its branch is read would make the graph blink.
     let inside = next.filter(|dir| PROJECT.with_borrow(|p| dir.starts_with(&p.root)));
     let focused = unsafe { GetFocus() } == win;
     if let Some(dir) = inside {

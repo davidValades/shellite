@@ -24,7 +24,7 @@ unsafe fn overflow(h: HWND, l: &Layout) -> i32 {
     if !git {
         add(SIDE);
         if crate::repos::project::inside() {
-            menu::item(m, GIT_SIDE as usize, "\u{E81C}", tip_text(GIT_SIDE), crate::repos::side::enabled() && !crate::details::enabled());
+            menu::item(m, GIT_SIDE as usize, "\u{E81C}", tip_text(GIT_SIDE), crate::repos::side::shown());
         }
     }
     menu::item(m, REPO_MENU as usize, REPO_GLYPH, crate::repos::title(), false);

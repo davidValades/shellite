@@ -32,7 +32,7 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
         crate::repos::place(nw, top, cw - nw, h);
         return;
     }
-    let header = crate::repos::project::place(nw, top, cw - nw, h);
+    crate::repos::project::place(nw, top, cw - nw, h);
     if crate::repos::project::browsing() {
         MoveWindow(nav, 0, top, nw, h, 1);
         if !side.is_null() { MoveWindow(side, cw, top, 0, h, 1); }
@@ -41,7 +41,6 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
         ShowWindow(glist, SW_HIDE);
         return;
     }
-    let (list_y, list_h) = (top + header, (h - header).max(0));
     let dw = crate::details::pane_w((cw - sc(LIST_MARGIN)).max(0), nw);
     let git = crate::repos::side::beside_files(cw - nw);
     let new_list_w = (cw - lx - dw - git).max(0);
@@ -68,19 +67,19 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
             hdwp = DeferWindowPos(hdwp, side, ptr::null_mut(), cw - dw, top, dw, h, SWP_NOZORDER | SWP_NOACTIVATE | if live { SWP_NOCOPYBITS } else { 0 });
         }
         if !hdwp.is_null() && !main_list.is_null() {
-            hdwp = DeferWindowPos(hdwp, main_list, ptr::null_mut(), lx, list_y, new_list_w, list_h, list_flags);
+            hdwp = DeferWindowPos(hdwp, main_list, ptr::null_mut(), lx, top, new_list_w, h, list_flags);
         }
         if !hdwp.is_null() && !glist.is_null() {
-            hdwp = DeferWindowPos(hdwp, glist, ptr::null_mut(), lx, list_y, new_list_w, list_h, list_flags);
+            hdwp = DeferWindowPos(hdwp, glist, ptr::null_mut(), lx, top, new_list_w, h, list_flags);
         }
         if !hdwp.is_null() { EndDeferWindowPos(hdwp); }
     } else {
         MoveWindow(nav, 0, top, nw, h, 1);
         if !side.is_null() { MoveWindow(side, cw - dw, top, dw, h, 1); }
-        if !main_list.is_null() { MoveWindow(main_list, lx, list_y, new_list_w, list_h, 1); }
-        if !glist.is_null() { MoveWindow(glist, lx, list_y, new_list_w, list_h, 1); }
+        if !main_list.is_null() { MoveWindow(main_list, lx, top, new_list_w, h, 1); }
+        if !glist.is_null() { MoveWindow(glist, lx, top, new_list_w, h, 1); }
     }
-    crate::repos::side::place(cw - git, list_y, git, list_h);
+    crate::repos::side::place(cw - git, top, git, h);
     // A height change or a pane can add/remove the scrollbar. Refit to
     // the actual client, even if the predicted width did not change.
     if !main_list.is_null() { fit_browser_columns(main_list); }

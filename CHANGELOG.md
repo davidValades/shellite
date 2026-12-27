@@ -11,8 +11,8 @@ Not released yet.
 
 - Repositories: all your Git projects under `C:\repos` in one list. What has something pending comes first.
 - One click on a project shows its branches beside the list, two clicks go in. It opens in the editor you choose, or in a terminal.
-- Inside a project there are three tabs: Files, Changes and History. The history shows where branches part and where they meet.
-- The branches are also beside the files of any folder that belongs to a Git project, however you got there.
+- A folder of a Git project opens like any other, with its branches on the right, however you got there.
+- From there one click shows what has changed, or a commit. The history shows where branches part and where they meet.
 - Looking at a repository never changes it, and never runs a program that came with it.
 - A cleaner bar in the folders: cut, copy, paste and the rest are in the menu.
 - The folders look like the bar now. Light or dark, the colour and the transparency under Settings change them too, also those that

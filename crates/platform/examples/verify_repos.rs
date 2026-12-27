@@ -238,13 +238,20 @@ fn main() {
                 r
             };
             assert!(IsWindowVisible(list).as_bool() && edges(list).right <= edges(side).left, "the files keep their place");
+            let tabs = || FindWindowExW(Some(win), None, w!("ShelliteGitProject"), None).is_ok_and(|h| IsWindowVisible(h).as_bool());
+            assert!(!tabs() && edges(list).top == edges(side).top, "the folder looks like any other");
             action(32, 0);
             assert!(beside().is_none(), "switched off");
             action(32, 0);
             assert!(beside().is_some(), "and on again");
             let _ = MoveWindow(win, 50, 50, 700, 620, true);
             wait(400);
-            assert!(beside().is_none(), "no room for both");
+            assert!(beside().is_none() && !tabs(), "no room for both");
+            action(32, 0);
+            assert!(tabs() && !IsWindowVisible(list).as_bool(), "the history instead of the files");
+            PostMessageW(Some(list), WM_KEYDOWN, WPARAM(0x1b), LPARAM(0)).unwrap();
+            wait(400);
+            assert!(!tabs() && IsWindowVisible(list).as_bool(), "and back");
             let _ = MoveWindow(win, 50, 50, 1120, 760, true);
             wait(700);
             let side = beside().expect("there is room again");
@@ -252,9 +259,10 @@ fn main() {
             let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(win) as i32;
             at(side, WM_LBUTTONUP, 40, (area.bottom - area.top) * 96 / dpi - 30);
             assert!(!IsWindowVisible(list).as_bool() && beside().is_none(), "the first button leads to the changes");
+            assert!(tabs(), "with the tabs");
             let project = FindWindowExW(Some(win), None, w!("ShelliteGitProject"), None).expect("Git tabs");
             at(project, WM_LBUTTONUP, 55, 22);
-            assert!(IsWindowVisible(list).as_bool() && beside().is_some(), "back at the files");
+            assert!(IsWindowVisible(list).as_bool() && beside().is_some() && !tabs(), "back at the files");
             let click = |x: i32, y: i32| {
                 let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(win) as i32;
                 let point = ((y * dpi / 96) << 16) | (x * dpi / 96);
@@ -306,13 +314,13 @@ fn main() {
                 action(7, 0);
                 wait(700);
             }
-            // Into a folder of the project: the tabs stay where they are, on Files.
+            // Into a folder of the project: it stays the same project.
             click(55, 22);
             key(list, 0x24);
             key(list, 0x0d);
             wait(500);
             assert!(title().ends_with("src"), "{}", title());
-            assert_eq!(FindWindowExW(Some(win), None, w!("ShelliteGitProject"), None).ok(), Some(project), "the tabs were made again");
+            assert_eq!(FindWindowExW(Some(win), None, w!("ShelliteGitProject"), None).ok(), Some(project), "the project was opened again");
             assert!(beside().is_some(), "a folder further in belongs to it, too");
             shoot(win, &dir.join("inside.png"));
             action(4, 0);
