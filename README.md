@@ -21,7 +21,23 @@ island for temperatures and fans; turn it on under *Settings → Bar → Islands
 
 The same steps on the same computer, first with Windows as it comes, then with Shellite. Medians. Lower is better.
 
-@@TABLA@@
+| | Windows | Shellite | |
+|---|---|---|---|
+| Copy 2,000 small files (20 KB each) | 11.3 s | **0.52 s** | 22× |
+| Copy one 1 GB file | 0.28 s | **0.25 s** | 1.1× |
+| "Show in folder" from another program | 0.57 s | **0.17 s** | 3.4× |
+| Open a folder, until it is complete | 466 ms | **158 ms** | 3.0× |
+| Open a folder with thousands of files | 489 ms | **190 ms** | 2.6× |
+| Memory of the shell, at rest | 142 MB | **58 MB** | 2.5× |
+| Memory of the shell, after opening 20 folders | 437 MB | **63 MB** | 6.9× |
+| Start answers the Windows key | 102 ms | 101 ms | same |
+| Start stands still | **238 ms** | 600 ms | our animation is longer |
+| A program starts | 607 ms | 551 ms | up to the program |
+| Processor at rest, of one core | **0.4 %** | 0.7 % | |
+
+Memory is `explorer.exe` against `shellite.exe`, `shellite-files.exe` and the part of Windows that runs Store apps
+(`ShellAppRuntime.exe`). Start, Search and other parts of Windows stay loaded in both cases and are not counted. The copies were
+pasted with <kbd>Ctrl</kbd>+<kbd>V</kbd>, from and to the same disk, with the source already in memory.
 
 Ryzen 7 PRO 6850U, 32 GB, NVMe, Windows 11 build 26300, one 1440p screen, 27 December 2026.
 [`bench/bench.ps1`](bench/bench.ps1) is what measured it. Run it on yours and tell us, also when Windows wins.

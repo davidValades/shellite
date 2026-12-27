@@ -12,7 +12,23 @@
 
 Los mismos pasos en el mismo ordenador, primero con Windows tal cual y después con Shellite. Medianas. Menos es mejor.
 
-@@TABLA_ES@@
+| | Windows | Shellite | |
+|---|---|---|---|
+| Copiar 2.000 archivos pequeños (20 KB) | 11,3 s | **0,52 s** | 22× |
+| Copiar un archivo de 1 GB | 0,28 s | **0,25 s** | 1,1× |
+| «Mostrar en carpeta» desde otro programa | 0,57 s | **0,17 s** | 3,4× |
+| Abrir una carpeta, hasta verla completa | 466 ms | **158 ms** | 3,0× |
+| Abrir una carpeta con miles de archivos | 489 ms | **190 ms** | 2,6× |
+| Memoria del escritorio, en reposo | 142 MB | **58 MB** | 2,5× |
+| Memoria tras abrir 20 carpetas | 437 MB | **63 MB** | 6,9× |
+| Inicio responde a la tecla de Windows | 102 ms | 101 ms | igual |
+| Inicio se queda quieto | **238 ms** | 600 ms | nuestra animación es más larga |
+| Arranca un programa | 607 ms | 551 ms | depende del programa |
+| Procesador en reposo, de un núcleo | **0,4 %** | 0,7 % | |
+
+La memoria compara `explorer.exe` con `shellite.exe`, `shellite-files.exe` y la parte de Windows que mueve las aplicaciones de la
+Tienda (`ShellAppRuntime.exe`). Inicio, Búsqueda y otras piezas de Windows siguen cargadas en los dos casos y no se cuentan. Las
+copias se pegaron con <kbd>Ctrl</kbd>+<kbd>V</kbd>, en el mismo disco y con el original ya en memoria.
 
 Ryzen 7 PRO 6850U, 32 GB, NVMe, Windows 11 compilación 26300, una pantalla 1440p, 27 de diciembre de 2026.
 Lo mide [`bench/bench.ps1`](bench/bench.ps1). Pruébalo en el tuyo y cuéntalo, también si gana Windows.
