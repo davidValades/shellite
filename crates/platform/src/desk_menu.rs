@@ -274,7 +274,7 @@ pub fn sure(head: &str, text: &str, yes: &str, kind: ask::Kind) -> bool {
 /// Show a menu of ours at this place, with these symbols, and wait for the answer.
 pub(crate) fn track(m: HMENU, signs: Vec<(u32, char)>, at: POINT) -> u32 {
     unsafe {
-        let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), None, WS_POPUP, 0, 0, 0, 0, None, None, None, None) else { return 0 };
+        let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("ShelliteMenu"), WS_POPUP, 0, 0, 0, 0, None, None, None, None) else { return 0 };
         let signs = Box::into_raw(Box::new(signs));
         let _ = SetWindowSubclass(h, Some(owner), 1, signs as usize);
         let _ = SetForegroundWindow(h);

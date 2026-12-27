@@ -115,7 +115,7 @@ fn main() {
                 if drop {
                     let on = |n: &str| std::fs::read_to_string(desktop().join(n)).ok();
                     let menu = |down: usize| {
-                        let owner = FindWindowW(w!("STATIC"), w!("")).unwrap_or_default();
+                        let owner = FindWindowW(w!("STATIC"), w!("ShelliteMenu")).unwrap_or_default();
                         (0..down).for_each(|_| post(owner, WM_KEYDOWN, 0x28));
                         post(owner, WM_KEYDOWN, 0x0D);
                         std::thread::sleep(Duration::from_secs(2));
