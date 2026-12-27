@@ -131,7 +131,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 a.cut_top(10.0);
                 ui.card(all);
                 let mut r = all;
-                ui.p.icon(g::GAME, r.cut_left(48.0), 20.0, if m.playing { c.accent } else { c.dim });
+                ui.glyph(g::GAME, r.cut_left(48.0), 20.0, if m.playing { c.accent } else { c.dim });
                 r.cut_right(64.0);
                 r.cut_top(10.0);
                 ui.text(tr("Game mode"), r.cut_top(18.0), 13.0, 600, c.text);

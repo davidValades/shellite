@@ -430,7 +430,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.add(28.0, |ui, r| {
                     let q = r.center(28.0, 28.0);
                     ui.p.fill(q, 14.0, if g.playing { c.accent } else { c.track });
-                    ui.p.icon(
+                    ui.glyph(
                         g::GAME,
                         q,
                         15.0,
@@ -651,7 +651,7 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(11.0);
             f.add(26.0, |ui, r| match st.t3() {
                 Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(26.0, 26.0)),
-                None => ui.p.icon(g::CODE, r, 16.0, c.dim),
+                None => ui.glyph(g::CODE, r, 16.0, c.dim),
             });
             f.gap(10.0);
             let n = list.len() as u64;
@@ -706,7 +706,7 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(10.0);
             f.add(28.0, |ui, r| {
                 ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, left / t.total.max(1) as f32, c.accent, c.track);
-                ui.p.icon(if t.focus { g::FOCUS } else { g::TIMER }, r, 11.0, c.dim);
+                ui.glyph(if t.focus { g::FOCUS } else { g::TIMER }, r, 11.0, c.dim);
             });
             f.gap(10.0);
             f.sized(&countdown(left.ceil() as i64), &countdown(t.total), 15.0, 600, c.text);
@@ -830,7 +830,7 @@ pub fn code(ui: &mut Ui) {
     let mut a = ui.p.area().inset(22.0, 20.0);
     let mut head = a.cut_top(22.0);
     ui.icon_button(head.cut_right(24.0), g::CLOSE, tr("Close"), Act::Close);
-    ui.p.icon(g::KEY, head.cut_left(18.0), 14.0, c.dim);
+    ui.glyph(g::KEY, head.cut_left(18.0), 14.0, c.dim);
     head.cut_left(8.0);
     ui.text(&tr("Code from {}").replace("{}", &k.from), head, 13.0, 400, c.dim);
     a.cut_top(16.0);

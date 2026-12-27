@@ -249,7 +249,7 @@ fn timer(ui: &mut Ui, r: Rect) {
         a.cut_right(6.0);
     }
     ui.spot(a, tr("Set a timer"), 10.0, Act::Field(Field::Timer)).role = Role::Field;
-    ui.p.icon(g::TIMER, a.cut_left(20.0), 15.0, c.dim);
+    ui.glyph(g::TIMER, a.cut_left(20.0), 15.0, c.dim);
     a.cut_left(6.0);
     ui.edit(a, Field::Timer, tr("Timer: 1h 30…"), 13.0);
 }
@@ -323,7 +323,7 @@ pub fn body(ui: &mut Ui) {
                 let b = r.cut_left(20.0).center(18.0, 18.0);
                 if t.done {
                     ui.p.fill(b, 6.0, c.accent);
-                    ui.p.icon(g::CHECK, b, 11.0, c.on_accent);
+                    ui.glyph(g::CHECK, b, 11.0, c.on_accent);
                 } else {
                     ui.p.stroke(b, 6.0, 1.6, c.faint);
                 }
