@@ -3,6 +3,22 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.2.0
+
+Not released yet.
+
+### New
+
+- Repositories: all your Git projects under `C:\repos` in one list. What has something pending comes first.
+- One click on a project shows its branches beside the list, two clicks go in. It opens in the editor you choose, or in a terminal.
+- Inside a project there are three tabs: Files, Changes and History. The history shows where branches part and where they meet.
+- Looking at a repository never changes it, and never runs a program that came with it.
+- A cleaner bar in the folders: cut, copy, paste and the rest are in the menu.
+
+### Fixed
+
+- After an update, the next folder could still open in the version before.
+
 ## 0.1.1
 
 ### New

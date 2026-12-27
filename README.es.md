@@ -14,6 +14,24 @@
 
 ![Una carpeta en el gestor de Shellite](docs/images/folders.png)
 
+## Tus repositorios
+
+![La lista de proyectos, con las ramas del elegido al lado](docs/images/repositories.png)
+
+*Repositorios*, a la izquierda, enseña todos los proyectos de `C:\repos`. Primero, lo que tiene algo pendiente: cambios, commits por
+subir o por bajar. Un clic muestra las ramas de un proyecto. Con dos entras. Desde ahí se abre en tu editor o en un terminal.
+Shellite encuentra los editores que tienes, y puedes elegir cualquier otro programa.
+
+![El historial de un proyecto, con las líneas de sus ramas](docs/images/history.png)
+
+Dentro hay tres pestañas: *Archivos*, *Cambios* e *Historial*. Lee el propio Git, y solo cuando abres una pestaña. Mirar no cambia
+nada, y no ejecuta ningún hook ni filtro que venga con un repositorio.
+
+![Lo que ha cambiado en un archivo, línea a línea](docs/images/changes.png)
+
+> Nuevo en `main`. Llega con la 0.2.0; el instalador todavía trae la 0.1.1. De momento solo se mira: commit, pull y push vienen después.
+> ¿Tienes los proyectos en otro sitio? Pon su carpeta en la variable de entorno `SHELLITE_REPOS`.
+
 ## Medido
 
 Los mismos pasos en el mismo ordenador, primero con Windows tal cual y después con Shellite. Medianas. Menos es mejor.
@@ -38,6 +56,16 @@ copias se pegaron con <kbd>Ctrl</kbd>+<kbd>V</kbd>, en el mismo disco y con el o
 
 Ryzen 7 PRO 6850U, 32 GB, NVMe, Windows 11 compilación 26300, una pantalla 1440p, 27 de diciembre de 2026.
 Lo mide [`bench/bench.ps1`](bench/bench.ps1). Pruébalo en el tuyo y cuéntalo, también si gana Windows.
+
+La tabla es de la 0.1.0. Los repositorios no han hecho más lentas las carpetas: abriéndolas por turnos con la 0.1.1 el mismo día, una
+carpeta tarda 0,16 s con las dos y una con miles de archivos, 0,26 s frente a 0,27 s. El ordenador estaba más ocupado que en la tabla,
+así que esos números solo se comparan entre ellos.
+
+| Repositorios | |
+|---|---|
+| Encontrar 34 proyectos | 33 ms |
+| El estado de los 34 | 1,6 s, en segundo plano |
+| El historial de un proyecto con sus ramas | 88 ms, el más lento 332 ms |
 
 ## Instalar
 

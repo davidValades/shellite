@@ -13,6 +13,7 @@
 - **The desktop.** Wallpaper, icons, trash, `Win` shortcuts, notifications and startup programs, without `explorer.exe`.
 - **The bar.** Floating islands instead of the taskbar: apps with live previews, music, timers, clipboard, quick settings, search.
 - **Folders.** A small file manager of its own, with tabs, search and ZIP files that open like folders.
+- **Repositories.** All your Git projects in one place, each with its branches, its changes and its history.
 
 Settings, the Microsoft Store and its apps keep working. With [MiniMonitor](https://github.com/davidValades/minimonitor) there is also an
 island for temperatures and fans; turn it on under *Settings → Bar → Islands*.
@@ -22,6 +23,24 @@ island for temperatures and fans; turn it on under *Settings → Bar → Islands
 ![Start, the home panel and the quick settings over a picture of hills](docs/images/panels.jpg)
 
 ![A folder in Shellite's own file manager](docs/images/folders.png)
+
+## Your repositories
+
+![The list of projects, with the branches of the selected one beside it](docs/images/repositories.png)
+
+*Repositories* in the left pane shows every project under `C:\repos`. What has something pending comes first: changes, commits to push
+or to pull. One click shows the branches of a project. Two clicks go in, and it opens in your editor or a terminal from there.
+Shellite finds the editors you have, and you can pick any other program.
+
+![The history of a project, with the lines of its branches](docs/images/history.png)
+
+Inside a project there are three tabs: *Files*, *Changes* and *History*. Git itself does the reading, and only when you open a tab.
+Looking changes nothing, and it runs no hooks or filters that came with a repository.
+
+![What changed in a file, line by line](docs/images/changes.png)
+
+> New on `main`. It comes with 0.2.0; the installer still brings 0.1.1. So far this only looks: commit, pull and push come later.
+> Projects somewhere else? Set the environment variable `SHELLITE_REPOS` to their folder.
 
 ## Measured
 
@@ -47,6 +66,16 @@ pasted with <kbd>Ctrl</kbd>+<kbd>V</kbd>, from and to the same disk, with the so
 
 Ryzen 7 PRO 6850U, 32 GB, NVMe, Windows 11 build 26300, one 1440p screen, 27 December 2026.
 [`bench/bench.ps1`](bench/bench.ps1) is what measured it. Run it on yours and tell us, also when Windows wins.
+
+The table is from 0.1.0. Repositories did not make folders slower: opened in turns with 0.1.1 on the same day, a folder took
+0.16 s with both and one with thousands of files 0.26 s against 0.27 s. The computer was busier than for the table, so those
+numbers only compare with each other.
+
+| Repositories | |
+|---|---|
+| Find 34 projects | 33 ms |
+| The state of all 34 | 1.6 s, in the background |
+| The history of a project with its branches | 88 ms, the slowest 332 ms |
 
 ## Install
 
