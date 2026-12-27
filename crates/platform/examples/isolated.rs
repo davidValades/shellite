@@ -256,6 +256,50 @@ fn program(home: &std::path::Path) {
     println!("  ended {:?}: {}", code(&p, 15), std::fs::read_to_string(out).unwrap_or_default().trim());
 }
 
+// Compare the same process with all 24 test windows present, before and after
+// grouping them. Also time the switches themselves, including journal I/O.
+fn measure_desktops() {
+    use smooth_core::desktops::Command::*;
+    use smooth_platform::desktops::Workspaces;
+    use std::time::Instant;
+    unsafe {
+        let windows: Vec<_> =
+            (0..24).map(|_| id(CreateWindowExW(Default::default(), w!("STATIC"), w!("Sample"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 150, None, None, None, None).unwrap())).collect();
+        let (left, right) = windows.split_at(12);
+        let cold = private(std::process::id());
+        // Measure the cost of showing and hiding the same windows without
+        // grouping them first. Keep Windows' own allocations in the baseline.
+        for _ in 0..4 {
+            for flag in [SWP_HIDEWINDOW, SWP_SHOWWINDOW] {
+                for &h in &windows {
+                    SetWindowPos(hwnd(h), None, 0, 0, 0, 0, flag | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+                }
+            }
+        }
+        let before = private(std::process::id());
+        let mut spaces = Workspaces::default();
+        spaces.change(Create, left).unwrap();
+        let mut times = vec![];
+        for _ in 0..20 {
+            for (command, from, to) in [(Left, right, left), (Right, left, right)] {
+                let start = Instant::now();
+                spaces.change(command, from).unwrap();
+                times.push(start.elapsed());
+                assert!(from.iter().all(|&h| !IsWindowVisible(hwnd(h)).as_bool()));
+                assert!(to.iter().all(|&h| IsWindowVisible(hwnd(h)).as_bool()));
+            }
+        }
+        let after = private(std::process::id());
+        times.sort();
+        println!("24 windows, 40 switches: median {:?}, private MiB: cold {cold:.3}, control {before:.3}, grouped {after:.3} ({:+.2}% vs control)", times[20], 100.0 * (after / before - 1.0));
+        drop(spaces);
+        for h in windows {
+            assert!(IsWindowVisible(hwnd(h)).as_bool());
+            DestroyWindow(hwnd(h)).unwrap();
+        }
+    }
+}
+
 // A separate path: no shell process, file associations or input on the interactive desktop.
 fn virtual_desktops() {
     use smooth_core::desktops::Command::*;
@@ -308,6 +352,14 @@ fn virtual_desktops() {
         assert!(!shown(h) && !shown(other));
         drop(spaces);
         assert!(shown(h) && shown(other));
+        let mut spaces = Workspaces::default();
+        spaces.change(Create, &[a]).unwrap();
+        assert!(!shown(h));
+        std::env::set_var("SMOOTH_HOME", std::env::current_exe().unwrap());
+        assert!(spaces.change(Left, &[b]).is_err());
+        assert!(shown(h) && shown(other));
+        std::env::set_var("SMOOTH_HOME", &home);
+        recover();
         _ = ShowWindow(other, SW_HIDE);
         println!("Passed: write failure, switching, minimized window, close and normal exit");
 
@@ -337,10 +389,19 @@ fn virtual_desktops() {
         recover();
         assert!(!shown(h) && !shown(other));
         println!("Passed: abrupt process exit, recovery and stale journal");
+        _ = ShowWindow(h, SW_SHOWMAXIMIZED);
+        let mut spaces = Workspaces::default();
+        spaces.change(Create, &[a]).unwrap();
+        assert!(!shown(h));
+        std::fs::remove_file(&path).unwrap();
+        drop(spaces);
+        assert!(shown(h) && IsZoomed(h).as_bool() && !shown(other));
+        println!("Passed: missing journal and maximized window");
         DestroyWindow(other).unwrap();
         DestroyWindow(h).unwrap();
-        std::fs::remove_dir(&home).unwrap();
         CoUninitialize();
+        measure_desktops();
+        std::fs::remove_dir(&home).unwrap();
     }
 }
 

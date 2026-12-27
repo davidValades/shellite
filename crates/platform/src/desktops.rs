@@ -115,26 +115,24 @@ impl Workspaces {
     pub fn change(&mut self, command: Command, visible: &[isize]) -> std::io::Result<()> {
         self.hidden.retain(|&w| pending(w));
         let hidden: Vec<_> = self.hidden.iter().map(|w| w.0).collect();
-        let mut next = self.desktops.clone();
-        let changes = next.apply(command, visible, &hidden);
+        let changes = self.desktops.apply(command, visible, &hidden);
         if !changes.hide.is_empty() {
-            let candidates: Vec<_> = changes.hide.iter().map(|&h| (h, wins::pid(hwnd(h)))).collect();
             // Write-ahead union: at every instant, even halfway through a
             // switch, every window we might have hidden is in the file.
-            let all: Vec<_> = self.hidden.iter().chain(&candidates).copied().collect();
+            let candidates = changes.hide.iter().map(|&h| (h, wins::pid(hwnd(h))));
+            let all: Vec<_> = self.hidden.iter().copied().chain(candidates).collect();
             if let Err(error) = store::save(&journal(), &all) {
                 // Disk full must not prevent the user reaching earlier desktops.
                 self.hidden.retain(|&w| restore(w));
                 self.desktops = Desktops::default();
                 return Err(error);
             }
-            self.hidden.extend(candidates.into_iter().filter(|&w| hide(w)));
+            self.hidden.extend(all.into_iter().skip(hidden.len()).filter(|&w| hide(w)));
         }
         self.hidden.retain(|&w| !changes.show.contains(&w.0) || restore(w));
         if self.hidden.is_empty() && (!hidden.is_empty() || !changes.hide.is_empty()) {
             let _ = std::fs::remove_file(journal());
         }
-        self.desktops = next;
         Ok(())
     }
 }
