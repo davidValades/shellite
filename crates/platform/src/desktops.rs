@@ -56,8 +56,20 @@ fn hide(window @ (h, pid): Window) -> bool {
     if unsafe { SetPropW(hwnd(h), MARK, Some(HANDLE(pid as usize as _))) }.is_err() || !marked(window) {
         return false;
     }
+    close_menu(h);
     set(h, SWP_HIDEWINDOW);
     pending(window)
+}
+
+/// A menu that is open does not go away with its window, and would stay in front of the next desktop.
+fn close_menu(h: isize) {
+    let mut now = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe {
+        let open = GetGUIThreadInfo(GetWindowThreadProcessId(hwnd(h), None), &mut now).is_ok() && now.flags.contains(GUI_INMENUMODE);
+        if open && id(GetAncestor(now.hwndMenuOwner, GA_ROOT)) == h {
+            let _ = PostMessageW(Some(now.hwndMenuOwner), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 fn restore(window @ (h, _): Window) -> bool {

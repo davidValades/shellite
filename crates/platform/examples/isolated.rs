@@ -256,6 +256,111 @@ fn program(home: &std::path::Path) {
     println!("  ended {:?}: {}", code(&p, 15), std::fs::read_to_string(out).unwrap_or_default().trim());
 }
 
+/// The menus and questions of Shellite while desktops change. They belong to a thread that waits for them, as in a real program.
+fn menus_and_questions(desk: isize) {
+    use shellite_look::{ask, menu, Look};
+    use smooth_core::desktops::Command::*;
+    use smooth_platform::desktops::{recover, Workspaces};
+    use std::sync::mpsc::channel;
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    unsafe extern "system" fn owner(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+        match m {
+            WM_INITMENUPOPUP => menu::opened(HMENU(w.0 as _), Look::default(), "Segoe UI", |_| None),
+            WM_EXITMENULOOP => menu::closed(),
+            _ => {}
+        }
+        menu::message(m, w, l).unwrap_or_else(|| unsafe { DefSubclassProc(h, m, w, l) })
+    }
+    unsafe {
+        let shown = |h: isize| IsWindowVisible(hwnd(h)).as_bool();
+        let find = |class: PCWSTR| {
+            let since = std::time::Instant::now();
+            loop {
+                if let Some(h) = FindWindowW(class, None).ok().filter(|h| IsWindowVisible(*h).as_bool()) {
+                    std::thread::sleep(Duration::from_millis(300)); // until it waits for an answer
+                    return id(h);
+                }
+                assert!(since.elapsed() < Duration::from_secs(10), "it does not open");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let (say, hear) = channel();
+        SetThreadDesktop(HDESK(hwnd(desk).0)).unwrap();
+        let app = std::thread::spawn(move || {
+            SetThreadDesktop(HDESK(hwnd(desk).0)).unwrap();
+            let h = CreateWindowExW(Default::default(), w!("STATIC"), w!("App"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 400, 300, None, None, None, None).unwrap();
+            let _ = SetWindowSubclass(h, Some(owner), 1, 0);
+            say.send(id(h)).unwrap();
+            let a = ask::Ask { head: "Delete?", buttons: &[("Yes", ask::Kind::Main), ("No", ask::Kind::Normal)], ..Default::default() };
+            for _ in 0..2 {
+                say.send(ask::ask(id(h), Look::default(), "Segoe UI", &a).button.map_or(-1, |b| b as isize)).unwrap();
+            }
+            for _ in 0..2 {
+                let m = CreatePopupMenu().unwrap();
+                AppendMenuW(m, MF_STRING, 5, w!("Open")).unwrap();
+                AppendMenuW(m, MF_STRING, 6, w!("Rename")).unwrap();
+                say.send(TrackPopupMenu(m, TPM_RETURNCMD, 100, 100, None, h, None).0 as isize).unwrap();
+                DestroyMenu(m).unwrap();
+            }
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() && m.message != WM_APP {
+                DispatchMessageW(&m);
+            }
+            DestroyWindow(h).unwrap();
+        });
+        let answer = || hear.recv_timeout(Duration::from_secs(10)).expect("an answer");
+        let a = answer();
+        let press = |h: isize, k: VIRTUAL_KEY| PostMessageW(Some(hwnd(h)), WM_KEYDOWN, WPARAM(k.0 as usize), LPARAM(1)).unwrap();
+
+        let q = find(w!("ShelliteAsk"));
+        let enabled = || IsWindowEnabled(hwnd(a)).as_bool();
+        assert!(!enabled());
+        let mut spaces = Workspaces::default();
+        spaces.change(Create, &[a]).unwrap();
+        assert!(!shown(a) && !shown(q));
+        spaces.change(Left, &[]).unwrap();
+        assert!(shown(a) && shown(q) && !enabled());
+        // Shellite ends without a word while the question is away.
+        SetPropW(hwnd(a), w!("Shellite.Isolated.Test"), Some(HANDLE(1usize as _))).unwrap();
+        let child = start(std::env::current_exe().unwrap().to_str().unwrap(), &format!("--virtual-desktops {a}"));
+        assert_eq!(code(&child, 15), Some(42));
+        assert!(!shown(a) && !shown(q));
+        recover();
+        assert!(shown(a) && shown(q) && !enabled());
+        press(id(GetDlgItem(Some(hwnd(q)), 100).unwrap()), VK_RETURN);
+        assert_eq!(answer(), 0);
+        println!("Passed: a question comes back, also after a crash, and can still be answered");
+
+        let q = find(w!("ShelliteAsk"));
+        let mut spaces = Workspaces::default();
+        spaces.change(Create, &[a]).unwrap();
+        PostMessageW(Some(hwnd(q)), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+        assert_eq!(answer(), -1);
+        println!("     closed while away: its window is shown {}", shown(a));
+        spaces.change(Left, &[]).unwrap();
+        assert!(shown(a) && enabled());
+        println!("Passed: a question that ends while it is away leaves its window usable");
+
+        spaces = Workspaces::default();
+        let menu = find(w!("#32768"));
+        press(a, VK_DOWN);
+        press(a, VK_RETURN);
+        assert_eq!(answer(), 5);
+        assert!(!shown(menu));
+        // A menu cannot wait: it would stay in front of the other desktop, without its window.
+        let menu = find(w!("#32768"));
+        spaces.change(Create, &[a]).unwrap();
+        assert_eq!(answer(), 0);
+        assert!(!shown(a) && !shown(menu));
+        drop(spaces);
+        assert!(shown(a) && enabled());
+        println!("Passed: a menu closes when its window goes away");
+        PostMessageW(Some(hwnd(a)), WM_APP, WPARAM(0), LPARAM(0)).unwrap();
+        app.join().unwrap();
+    }
+}
+
 // Compare the same process with all 24 test windows present, before and after
 // grouping them. Also time the switches themselves, including journal I/O.
 fn measure_desktops() {
@@ -418,6 +523,9 @@ fn virtual_desktops() {
         DestroyWindow(h).unwrap();
         CoUninitialize();
         measure_desktops();
+        // It waits a lot, and a thread that does so counts as hung: on one of its own, after the rest.
+        let here = id(HWND(d.0));
+        std::thread::spawn(move || menus_and_questions(here)).join().unwrap();
         std::fs::remove_dir(&home).unwrap();
     }
 }
