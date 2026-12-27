@@ -67,7 +67,7 @@ pub fn draw(ui: &mut Ui) {
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
         ui.p.fill(b, 15.0, c.accent.alpha(0.18));
-        ui.p.icon(g::DOWNLOAD, b, 14.0, c.accent);
+        ui.glyph(g::DOWNLOAD, b, 14.0, c.accent);
         ui.spot(b, &tr("Update to {}").replace("{}", &r.version.to_string()), 15.0, Act::Open(What::Update));
         head.cut_right(8.0);
     }
@@ -215,7 +215,7 @@ pub(super) fn transport_keys(
     if let Some(cmd) = toggle {
         ui.p.circle(k.cx(), k.cy(), 16.0, c.text);
         let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
-        ui.p.icon(if playing { g::PAUSE } else { g::PLAY }, k, 14.0, ink);
+        ui.glyph(if playing { g::PAUSE } else { g::PLAY }, k, 14.0, ink);
         ui.spot(k, if playing { tr("Pause") } else { tr("Play") }, 16.0, Act::Media(cmd));
     }
     if let Some(cmd) = next {
@@ -298,7 +298,7 @@ pub fn body(ui: &mut Ui) {
                 r.cut_left(10.0);
                 ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Delete"), Act::StashDelete(i.id));
                 if i.pinned {
-                    ui.p.icon(g::PIN, r.cut_right(20.0), 12.0, c.accent);
+                    ui.glyph(g::PIN, r.cut_right(20.0), 12.0, c.accent);
                 }
                 ui.right(&ago(st, i.at), r.cut_right(58.0), 11.5, 400, c.faint);
                 r.cut_right(8.0);
@@ -366,7 +366,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     let w = ui.p.measure(&title, 14.0, 600) + 34.0;
     let mut t = head.cut_left(w);
     ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
-    ui.p.icon(g::DOWN, t.cut_right(20.0), 10.0, c.dim);
+    ui.glyph(g::DOWN, t.cut_right(20.0), 10.0, c.dim);
     ui.text(&title, t, 14.0, 600, c.text);
 
     let first = if st.month { smooth_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);

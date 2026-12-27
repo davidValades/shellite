@@ -875,7 +875,8 @@ impl Overlay {
     }
 
     /// Finish what was scheduled. Returns when to look again.
-    pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+    pub fn tick(&mut self, now: Instant, st: &State, motion: Motion) -> Option<Instant> {
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let mut next: Option<Instant> = None;
         let mut soon = |t: Option<Instant>| {
             if let Some(t) = t {
@@ -884,6 +885,7 @@ impl Overlay {
         };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             soon(s.tick(now));
+            soon(s.finish_glyphs(&cx, now));
         }
         self.leaving.retain_mut(|(s, c)| {
             let t = s.tick(now);
