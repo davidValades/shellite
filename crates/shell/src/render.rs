@@ -199,6 +199,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                         checked: i < 2,
                         elevated: i == 5,
                         game: false,
+                        elsewhere: false,
                     })
                     .collect();
                 let memory = st.top.iter().map(|p| Some(p.memory)).collect();

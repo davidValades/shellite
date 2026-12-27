@@ -432,6 +432,7 @@ You may lose an unfinished form = Có thể mất biểu mẫu đang điền
 Running commands will stop = Các lệnh đang chạy sẽ dừng
 Usually asks about unsaved changes = Thường hỏi có muốn lưu thay đổi
 May stay open next to the clock = Có thể vẫn mở cạnh đồng hồ
+Also on another desktop = Cũng ở màn hình khác
 Free memory barely changed = Bộ nhớ trống gần như không đổi
 {} more free = Trống thêm {}
 Previously {} free. Now {}. = Trước đó trống {}. Bây giờ là {}.

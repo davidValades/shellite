@@ -115,6 +115,20 @@ pub fn recover() {
     }
 }
 
+/// The processes with windows on the desktops that are not shown.
+pub fn elsewhere() -> std::collections::HashSet<u32> {
+    unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> BOOL {
+        let pid = unsafe { GetPropW(h, MARK) }.0 as usize as u32;
+        if pid != 0 && pending((id(h), pid)) {
+            unsafe { &mut *(data.0 as *mut std::collections::HashSet<u32>) }.insert(pid);
+        }
+        true.into()
+    }
+    let mut all = std::collections::HashSet::new();
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut all as *mut _ as isize)) };
+    all
+}
+
 /// The taskbar leaves out the dialogs of a window, but they come and go with it.
 fn with_dialogs(windows: &[isize]) -> Vec<isize> {
     unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> BOOL {

@@ -429,6 +429,7 @@ You may lose an unfinished form = Můžete přijít o rozepsaný formulář
 Running commands will stop = Spuštěné příkazy se zastaví
 Usually asks about unsaved changes = Obvykle se zeptá na uložení změn
 May stay open next to the clock = Může zůstat spuštěný vedle hodin
+Also on another desktop = Také na jiné ploše
 Free memory barely changed = Volná paměť se téměř nezměnila
 {} more free = O {} více volného místa
 Previously {} free. Now {}. = Předtím volné {}. Nyní {}.
