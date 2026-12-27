@@ -111,7 +111,7 @@ Nothing is installed by itself. *Settings → General → Look for new versions*
 
 ## Known limits
 
-- Virtual desktops: `Win`+`Tab` only shows the open windows.
+- Virtual desktops: there is no overview yet. `Win`+`Tab` only shows the windows of the desktop you are on.
 - The Control Panel and other places that are not on a disk still open in Explorer.
 - Bars of other programs that reserve space on the screen.
 - Not tried yet: games with anti-cheat, days of use without a restart, ARM64.
