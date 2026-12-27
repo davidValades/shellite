@@ -1,6 +1,7 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Field, State, What};
+use crate::ui::glyph::Animations;
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
@@ -57,6 +58,7 @@ pub enum Place {
 
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
 struct Body {
+    icons: Animations,
     clip: ContainerVisual,
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
@@ -89,7 +91,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { icons: Default::default(), clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -119,6 +121,7 @@ impl Body {
             l.paint(self.area.w, h, k, |p| {
                 p.inner(rect(0.0, -y, self.area.w, self.total), |p| {
                     let mut ui = Ui::new(p, cx.st, cx.ctx);
+                    ui.animations = (cx.st.cfg.look.animated_icons && !cx.motion.reduced).then_some(&self.icons);
                     views::body(&mut ui, w);
                     *out = ui.out;
                 })
@@ -132,6 +135,7 @@ impl Body {
                 kids.InsertAtBottom(&l.visual)?;
             }
         }
+        self.icons.reconcile(&self.scroller, &self.out.glyphs)?;
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
@@ -238,6 +242,7 @@ pub const STEP: f32 = 6.0;
 /// One content of the glass. Another panel is a new page fading in; another list under the
 /// same chrome keeps this page and cross-fades only the list.
 pub struct Page {
+    icons: Animations,
     root: ContainerVisual,
     above: ContainerVisual,
     chrome: Layer,
@@ -267,6 +272,7 @@ impl Page {
         glass.content.Children()?.InsertAtTop(&root)?;
         glass.above.Children()?.InsertAtTop(&above)?;
         Ok(Page {
+            icons: Default::default(),
             root,
             above,
             chrome,
@@ -314,13 +320,7 @@ impl Page {
                 self.drop_part(&f.visual);
             }
         }
-        let mut out = Out::default();
-        self.chrome.paint(at.w, at.h, k, |p| {
-            let mut ui = Ui::new(p, cx.st, cx.ctx);
-            views::draw(&mut ui, w);
-            out = ui.out;
-        })?;
-        self.out = out;
+        self.paint_chrome(cx, w, at)?;
         self.parts(cx)?;
         self.sprites(cx)?;
         match self.out.body {
@@ -336,6 +336,7 @@ impl Page {
                         }
                     } else if let Some(old) = was {
                         self.drop_part(&old.clip);
+                        b.icons = Animations::resting(&old.icons);
                         b.scroll = old.scroll.clamp(0.0, b.limit());
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }
@@ -360,6 +361,19 @@ impl Page {
             self.hover(cx, None)?;
             self.focus(cx, w, None)?;
         }
+        Ok(())
+    }
+
+    fn paint_chrome(&mut self, cx: &Cx, w: &What, at: Rect) -> Result<()> {
+        let mut out = Out::default();
+        self.chrome.paint(at.w, at.h, cx.scale, |p| {
+            let mut ui = Ui::new(p, cx.st, cx.ctx);
+            ui.animations = (cx.st.cfg.look.animated_icons && !cx.motion.reduced).then_some(&self.icons);
+            views::draw(&mut ui, w);
+            out = ui.out;
+        })?;
+        self.out = out;
+        self.icons.reconcile(&self.root, &self.out.glyphs)?;
         Ok(())
     }
 
@@ -849,7 +863,7 @@ impl Surface {
             let was = std::mem::replace(&mut self.page, next);
             was.leave(out)?;
             self.old.push((was, Instant::now() + out));
-        } else if sized || other || dirty & views::topics(what) != 0 {
+        } else if sized || other || dirty & views::topics(cx.st, what) != 0 {
             self.page.paint(cx, &self.glass, what, r, false)?;
         }
         self.rect = r;
@@ -869,6 +883,50 @@ impl Surface {
         std::mem::replace(&mut self.page, next).remove(&self.glass);
         Ok(())
     }
+    /// Unchanged hit regions also serve the shared status island. Only its
+    /// individual glyphs depend on the exact pointer position within a spot.
+    pub fn glyph_hover(&mut self, cx: &Cx, place: Option<Place>, x: f32) -> Result<()> {
+        if cx.motion.reduced || !cx.st.cfg.look.animated_icons {
+            return Ok(());
+        }
+        let x = x - self.rect.x;
+        let page = &mut self.page;
+        let next = match place {
+            Some(Place::Chrome(i)) => page.out.glyph_at(i, x),
+            _ => None,
+        };
+        if page.icons.enter(cx.gfx, &page.root, cx.scale, cx.motion, next)? {
+            page.paint_chrome(cx, &self.what, self.rect)?;
+        }
+        if let Some(b) = &mut page.body {
+            let next = match place {
+                Some(Place::Body(i)) => b.out.glyph_at(i, x - b.area.x),
+                _ => None,
+            };
+            if b.icons.enter(cx.gfx, &b.scroller, cx.scale, cx.motion, next)? {
+                b.paint(cx, &self.what, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The compositor runs the entire motion. Wake only to put a finished
+    /// symbol back into the regular painting and release its layer.
+    pub fn finish_glyphs(&mut self, cx: &Cx, now: Instant) -> Option<Instant> {
+        let page = &mut self.page;
+        if page.icons.finish(&page.root, now) {
+            let _ = page.paint_chrome(cx, &self.what, self.rect);
+        }
+        let mut next = page.icons.deadline();
+        if let Some(b) = &mut page.body {
+            if b.icons.finish(&b.scroller, now) {
+                let _ = b.paint(cx, &self.what, true);
+            }
+            next = next.into_iter().chain(b.icons.deadline()).min();
+        }
+        next
+    }
+
     /// A point of the overlay as a point of the page, if it is on this glass.
     pub fn local(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         self.rect.contains(x, y).then_some((x - self.rect.x, y - self.rect.y))

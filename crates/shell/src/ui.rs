@@ -6,6 +6,8 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
+pub mod glyph;
+
 pub mod g {
     //! Glyphs of Segoe Fluent Icons.
     pub const SETTINGS: char = '\u{E713}';
@@ -159,6 +161,7 @@ impl PartialEq for Drawn {
 #[derive(Default, Clone)]
 pub struct Out {
     pub spots: Vec<Spot>,
+    pub glyphs: Vec<glyph::Glyph>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
     pub caret: Option<Rect>,
@@ -173,7 +176,25 @@ pub struct Out {
     pub edits: Vec<(Field, Rect, f32)>,
 }
 
+impl Out {
+    pub fn glyph_at(&self, index: usize, x: f32) -> Option<glyph::Glyph> {
+        let r = self.spots.get(index)?.r;
+        let mut available = self.glyphs.iter().filter(|g| {
+            let at = |r: Rect| r.contains(g.r.cx(), g.r.cy());
+            at(r) && !self.spots[index + 1..].iter().any(|other| at(other.r))
+        });
+        let first = *available.next()?;
+        // Several status icons share the same click target. Crossing from
+        // Wi-Fi to sound is still a new pointer entry.
+        if available.clone().next().is_none() {
+            return Some(first);
+        }
+        std::iter::once(first).chain(available.copied()).find(|g| (g.r.cx() - x).abs() <= g.r.w / 2. + 2.)
+    }
+}
+
 pub struct Ui<'a, 'p> {
+    pub animations: Option<&'a glyph::Animations>,
     pub p: &'a mut Painter<'p>,
     pub st: &'a State,
     pub c: Palette,
@@ -200,7 +221,7 @@ pub enum Kind {
 
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
-        Ui { p, st, c: st.pal, out: Out::default(), ctx }
+        Ui { p, st, c: st.pal, out: Out::default(), ctx, animations: None }
     }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }
@@ -241,8 +262,19 @@ impl<'a, 'p> Ui<'a, 'p> {
         });
         self.out.spots.last_mut().unwrap()
     }
+    /// Only for interactive Fluent symbols. App, file and tray artwork keep their own paths.
+    pub fn glyph(&mut self, ch: char, r: Rect, size: f32, color: Color) {
+        if let Some(animations) = self.animations {
+            let g = glyph::Glyph { ch, r, size, color };
+            self.out.glyphs.push(g);
+            animations.draw(self.p, g);
+        } else {
+            self.p.icon(ch, r, size, color);
+        }
+    }
+
     pub fn icon_button(&mut self, r: Rect, glyph: char, label: &str, act: Act) -> &mut Spot {
-        self.p.icon(glyph, r, 15.0, self.c.dim);
+        self.glyph(glyph, r, 15.0, self.c.dim);
         self.spot(r, label, r.h / 2.0, act)
     }
     pub fn button(&mut self, r: Rect, glyph: Option<char>, label: &str, kind: Kind, act: Act) -> &mut Spot {
@@ -254,11 +286,11 @@ impl<'a, 'p> Ui<'a, 'p> {
         let q = (r.h / 2.0).min(14.0);
         self.p.fill(r, q, bg);
         match glyph {
-            Some(gl) if label.is_empty() => self.p.icon(gl, r, 14.0, fg),
+            Some(gl) if label.is_empty() => self.glyph(gl, r, 14.0, fg),
             Some(gl) => {
                 let w = self.p.measure(label, 13.0, 600) + 22.0;
                 let mut row = r.center(w.min(r.w - 12.0), r.h);
-                self.p.icon(gl, row.cut_left(16.0), 14.0, fg);
+                self.glyph(gl, row.cut_left(16.0), 14.0, fg);
                 row.cut_left(6.0);
                 self.text(label, row, 13.0, 600, fg);
             }
@@ -285,7 +317,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         let fill = rect(r.x, r.y, (r.h + (r.w - r.h) * v).max(r.h), r.h);
         self.p.fill(fill, q, self.c.accent);
         if let Some(gl) = glyph {
-            self.p.icon(gl, rect(r.x, r.y, r.h, r.h), (r.h * 0.44).min(17.0), self.c.on_accent);
+            self.glyph(gl, rect(r.x, r.y, r.h, r.h), (r.h * 0.44).min(17.0), self.c.on_accent);
         }
         let s = self.spot(r, label, q, Act::Slide(slide));
         s.role = Role::Slider;
@@ -309,7 +341,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.p.fill(r, (r.h / 2.0).min(14.0), if on { self.c.raised } else { self.c.well });
         let mut a = r.inset(14.0, 0.0);
         if let Some(gl) = glyph {
-            self.p.icon(gl, a.cut_left(18.0), 15.0, self.c.dim);
+            self.glyph(gl, a.cut_left(18.0), 15.0, self.c.dim);
             a.cut_left(8.0);
         }
         let s = self.spot(r, placeholder, 14.0, Act::Field(f));

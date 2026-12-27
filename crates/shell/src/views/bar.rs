@@ -51,7 +51,7 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
         self.add(w, |ui, r| ui.text(s, r, size, weight, col));
     }
     fn icon(&mut self, glyph: char, size: f32, col: Color) {
-        self.add(size + 2.0, |ui, r| ui.p.icon(glyph, r, size, col));
+        self.add(size + 2.0, |ui, r| ui.glyph(glyph, r, size, col));
     }
 }
 
@@ -212,7 +212,7 @@ fn gauge(f: &mut Flow, v: f32, glyph: char) {
     let c = f.c;
     f.add(24.0, |ui, r| {
         ui.p.ring(r.cx(), r.cy(), 11.0, 2.4, v, load_color(&c, v), c.track);
-        ui.p.icon(glyph, r, 10.0, c.dim);
+        ui.glyph(glyph, r, 10.0, c.dim);
     });
 }
 
@@ -293,7 +293,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
-        Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
+        Island::ShowDesktop => return f.add(H, |ui, r| ui.glyph(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -430,7 +430,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.add(28.0, |ui, r| {
                     let q = r.center(28.0, 28.0);
                     ui.p.fill(q, 14.0, if g.playing { c.accent } else { c.track });
-                    ui.p.icon(
+                    ui.glyph(
                         g::GAME,
                         q,
                         15.0,
@@ -591,7 +591,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     if n < tasks.len() {
         f.add(SLOT, |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
-            ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
+            ui.glyph(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
         });
     }
@@ -651,7 +651,7 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(11.0);
             f.add(26.0, |ui, r| match st.t3() {
                 Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(26.0, 26.0)),
-                None => ui.p.icon(g::CODE, r, 16.0, c.dim),
+                None => ui.glyph(g::CODE, r, 16.0, c.dim),
             });
             f.gap(10.0);
             let n = list.len() as u64;
@@ -706,7 +706,7 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(10.0);
             f.add(28.0, |ui, r| {
                 ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, left / t.total.max(1) as f32, c.accent, c.track);
-                ui.p.icon(if t.focus { g::FOCUS } else { g::TIMER }, r, 11.0, c.dim);
+                ui.glyph(if t.focus { g::FOCUS } else { g::TIMER }, r, 11.0, c.dim);
             });
             f.gap(10.0);
             f.sized(&countdown(left.ceil() as i64), &countdown(t.total), 15.0, 600, c.text);
@@ -738,7 +738,7 @@ fn pill(f: &mut Flow, st: &State) {
                 _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
                 Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
                 None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
-                None => ui.p.icon(g::BELL, r, 20.0, c.dim),
+                None => ui.glyph(g::BELL, r, 20.0, c.dim),
             });
             f.gap(13.0);
             let body = n.body.replace('\n', " · ");
@@ -830,7 +830,7 @@ pub fn code(ui: &mut Ui) {
     let mut a = ui.p.area().inset(22.0, 20.0);
     let mut head = a.cut_top(22.0);
     ui.icon_button(head.cut_right(24.0), g::CLOSE, tr("Close"), Act::Close);
-    ui.p.icon(g::KEY, head.cut_left(18.0), 14.0, c.dim);
+    ui.glyph(g::KEY, head.cut_left(18.0), 14.0, c.dim);
     head.cut_left(8.0);
     ui.text(&tr("Code from {}").replace("{}", &k.from), head, 13.0, 400, c.dim);
     a.cut_top(16.0);

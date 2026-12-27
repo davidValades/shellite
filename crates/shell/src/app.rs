@@ -42,6 +42,7 @@ pub enum Tick {
     /// Something the pill shows has run out.
     Pill,
     Windows,
+    Programs,
     /// Is anything covering a screen?
     Look,
     Cover,
@@ -258,9 +259,6 @@ impl App {
         let (link, rx) = Link::new(host);
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
-        if !run.hands_off && !run.trial {
-            smooth_platform::folders::share_look(&gfx.shared.text_family(), cfg.general.chosen_language(), None);
-        }
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
@@ -349,6 +347,7 @@ impl App {
             a.after(Tick::Save, 1000);
         }
         a.look();
+        a.tell_folders();
         a.windows();
         a.build()?;
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
@@ -449,7 +448,7 @@ impl App {
         let now = Instant::now();
         let mut next = None::<Instant>;
         for s in &mut self.screens {
-            if let Some(t) = s.tick(now) {
+            if let Some(t) = s.tick(now, &self.st, self.motion) {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         }
@@ -500,6 +499,8 @@ impl App {
     fn demand(&mut self) {
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
+            // The empty list and the result only change on user or window events.
+            Some(What::Widget(Island::Memory)) if self.st.basics.as_ref().is_some_and(|b| b.targets.is_none()) => None,
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
@@ -579,9 +580,12 @@ impl App {
                 let ask = StatsAsk {
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
-                    top: match widget {
-                        Some(Island::Memory) => Some(true),
-                        Some(Island::Cpu) => Some(false),
+                    processes: match widget {
+                        Some(Island::Memory) => match &self.st.basics {
+                            None => Some(jobs::Processes::Memory),
+                            Some(b) => b.targets.as_ref().map(|t| jobs::Processes::Programs(std::sync::Arc::downgrade(t))),
+                        },
+                        Some(Island::Cpu) => Some(jobs::Processes::Cpu),
                         _ => None,
                     },
                 };
@@ -604,8 +608,10 @@ impl App {
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
+            Tick::Programs => self.refresh_programs(true),
             Tick::Windows => {
                 self.windows();
+                self.refresh_programs(false);
                 self.look_around();
             }
             Tick::Passing => {
@@ -838,6 +844,14 @@ impl App {
     }
 
     fn shell(&mut self, code: u32, h: isize) {
+        // HSHELL_WINDOWDESTROYED invalidates a handle even if the same process reuses it.
+        if code == 2 {
+            if let Some(b) = &mut self.st.basics {
+                for p in &mut b.rows {
+                    p.forget(h);
+                }
+            }
+        }
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
         if code == FLASH && self.pass_to(h) {
@@ -1018,6 +1032,13 @@ impl App {
                 if !self.run.trial {
                     taskbar::cover();
                     self.after(Tick::Cover, 300);
+                }
+            }
+            Msg::ProgramMemory(targets, totals) => {
+                if let Some(b) = &mut st.basics {
+                    if b.update_memory(&targets, totals) {
+                        self.dirty |= topic::PROGRAMS;
+                    }
                 }
             }
             Msg::Stats(s, top) => {
@@ -1257,7 +1278,14 @@ impl App {
         let known = !look.accent.is_empty() || self.st.wallpaper.is_some();
         let colours = known.then(|| self.st.pal.folders((!self.solid()).then_some(look.tint)));
         smooth_platform::desk_menu::dress(&self.gfx.shared.text_family(), colours.as_deref());
-        smooth_platform::folders::share_look(&self.gfx.shared.text_family(), self.st.cfg.general.chosen_language(), colours.as_deref());
+        let icons = if look.animated_icons && !self.motion.reduced {
+            let style = if self.motion.style == Style::Calm { "calm" } else { "normal" };
+            let ms = |back| (self.motion.glyph(back).as_secs_f64() * 1000.).round() as u32;
+            format!("{style} {} {}", ms(false), ms(true))
+        } else {
+            "off".into()
+        };
+        smooth_platform::folders::share_look(&self.gfx.shared.text_family(), self.st.cfg.general.chosen_language(), colours.as_deref(), &icons);
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -1746,6 +1774,9 @@ impl App {
             }
         }
         let fresh = self.panel() != Some(&what);
+        if fresh {
+            self.clear_programs();
+        }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
@@ -1780,6 +1811,7 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        self.clear_programs();
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
@@ -1848,6 +1880,7 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        self.clear_programs();
         if p.what == What::Switcher {
             self.clear_switch();
         }
@@ -2216,6 +2249,9 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
+            if was.look.animated_icons != now.look.animated_icons || was.look.style != now.look.style || was.look.speed != now.look.speed {
+                self.tell_folders();
+            }
             if was.look.glass != now.look.glass {
                 self.wallpaper();
             }

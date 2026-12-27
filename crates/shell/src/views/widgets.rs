@@ -29,7 +29,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Memory => (386.0, 562.0f32.min(max)),
+            Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Cooling => (
                 340.0,
                 PAD * 2.0 + 30.0 + if st.cooling.is_some() { 84.0 + 132.0 + 48.0 + 50.0 + if st.cooling.as_ref().is_some_and(|c| c.game.is_some()) { GAME_ROW + 10.0 } else { 0.0 } } else { 90.0 },
@@ -75,11 +76,17 @@ pub fn draw(ui: &mut Ui, w: &What) {
     };
     match i {
         Island::Memory => {
+            let foot = a.cut_bottom(42.0);
+            a.cut_bottom(10.0);
+            if let Some(b) = &st.basics {
+                return basics(ui, a, foot, b);
+            }
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
             title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
             big(ui, &mut a, v, tr("in use"));
-            top(ui, a, true);
+            ui.button(foot, None, tr("Keep the basics…"), Kind::Primary, Act::Basics);
+            ui.out.body = Some((a, 34.0 + TOP as f32 * 38.0));
         }
         Island::Cpu => {
             title(ui, &mut a, tr("Processor"), "");
@@ -131,7 +138,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 a.cut_top(10.0);
                 ui.card(all);
                 let mut r = all;
-                ui.p.icon(g::GAME, r.cut_left(48.0), 20.0, if m.playing { c.accent } else { c.dim });
+                ui.glyph(g::GAME, r.cut_left(48.0), 20.0, if m.playing { c.accent } else { c.dim });
                 r.cut_right(64.0);
                 r.cut_top(10.0);
                 ui.text(tr("Game mode"), r.cut_top(18.0), 13.0, 600, c.text);
@@ -578,6 +585,12 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if *w == What::Widget(Island::Memory) {
+        return match &st.basics {
+            None => top(ui, a, true),
+            Some(b) => programs(ui, a, b),
+        };
+    }
     if *w == What::Widget(Island::Ai) {
         let all: Vec<_> = plans(st).cloned().collect();
         for p in &all {
@@ -599,6 +612,100 @@ pub fn body(ui: &mut Ui, w: &What) {
             let name = smooth_platform::util::file_stem(p);
             ui.spot(r, &name, 12.0, Act::Wallpaper(p.clone()));
         }
+    }
+}
+
+const PROGRAM: f32 = 66.0;
+const OPEN: f32 = 104.0;
+
+fn basics(ui: &mut Ui, mut a: Rect, mut foot: Rect, b: &Basics) {
+    let c = ui.c;
+    if let Some(before) = b.before {
+        let total = ui.st.stats.mem_total;
+        let used = total.saturating_sub(b.after.unwrap_or(before));
+        title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(used), bytes(total)));
+        big(ui, &mut a, used as f32 / total.max(1) as f32, tr("in use"));
+        let Some(after) = b.after else {
+            ui.center(tr("Closing programs…"), a, 14.0, 600, c.dim);
+            ui.button(foot, None, tr("Done"), Kind::Normal, Act::Close);
+            return;
+        };
+        let (gain, detail) = smooth_core::basics::result(before, after, bytes);
+        let mut r = a.cut_top(84.0);
+        ui.card(r);
+        r = r.inset(14.0, 10.0);
+        ui.text(&gain, r.cut_top(24.0), 14.0, 600, c.text);
+        ui.para(&detail, r, 12.5, c.dim);
+        a.cut_top(10.0);
+        ui.button(foot, None, tr("Done"), Kind::Primary, Act::Close).detail = format!("{gain}. {detail}");
+        if !b.rows.is_empty() {
+            ui.out.body = Some((a, OPEN * b.rows.len() as f32))
+        }
+    } else {
+        title(ui, &mut a, tr("Keep the basics"), tr("Choose what to close"));
+        let n = b.rows.iter().filter(|p| p.checked).count();
+        let cancel = foot.cut_left(110.0);
+        foot.cut_left(8.0);
+        ui.button(cancel, None, tr("Cancel"), Kind::Normal, Act::Close).detail = tr("Always kept: Windows, Shellite, antivirus, sound and icons next to the clock").into();
+        let label = plural(n as u64, "Close {} program", "Close {} programs");
+        if n > 0 {
+            ui.button(foot, None, &label, Kind::Primary, Act::ConfirmPrograms);
+        } else {
+            ui.p.fill(foot, 14.0, c.well);
+            ui.center(&label, foot, 13.0, 600, c.faint);
+        }
+        ui.out.body = Some((a, PROGRAM * b.rows.len().max(1) as f32 + 90.0));
+    }
+}
+
+fn programs(ui: &mut Ui, mut a: Rect, b: &Basics) {
+    let c = ui.c;
+    if b.rows.is_empty() {
+        ui.center(tr("No programs to close"), a.cut_top(PROGRAM), 13.0, 400, c.dim);
+    }
+    for (i, p) in b.rows.iter().enumerate() {
+        if b.after.is_some() {
+            let mut r = a.cut_top(OPEN).inset(0.0, 4.0);
+            ui.card(r);
+            r = r.inset(12.0, 10.0);
+            let mut head = r.cut_top(38.0);
+            ui.picture(&IconRef::App(p.icon.clone()), head.cut_left(34.0).center(24.0, 24.0));
+            let status = if p.windows.iter().any(|w| smooth_platform::wins::hung(w.hwnd)) { tr("{} is not responding") } else { tr("{} is still open") }.replace("{}", &p.name);
+            ui.para(&status, head, 13.0, c.text);
+            ui.button(r, None, tr("Show program"), Kind::Normal, Act::ShowProgram(i)).detail = status;
+            continue;
+        }
+        let row = a.cut_top(PROGRAM);
+        let mut r = row;
+        let mem = b.memory[i].map_or_else(|| "—".into(), bytes);
+        let note = p.note();
+        let spot = ui.spot(row, &p.name, 10.0, if p.elevated { Act::None } else { Act::SelectProgram(i) });
+        spot.role = Role::Toggle(p.checked);
+        spot.detail = format!("{note} {mem}");
+        // Off-screen rows still participate in keyboard navigation and accessibility.
+        if !ui.p.sees(row) {
+            continue;
+        }
+        let check = r.cut_left(28.0).center(18.0, 18.0);
+        if p.checked {
+            ui.p.fill(check, 5.0, c.accent);
+            ui.p.icon(g::CHECK, check, 12.0, c.on_accent);
+        } else {
+            ui.p.stroke(check, 5.0, 1.5, if p.elevated { c.line } else { c.faint });
+        }
+        ui.picture(&IconRef::App(p.icon.clone()), r.cut_left(34.0).center(24.0, 24.0));
+        let color = if p.elevated { c.faint } else { c.text };
+        ui.right(&mem, r.cut_right(76.0), 12.5, 600, color);
+        let name = if note.is_empty() { r } else { r.cut_top(24.0) };
+        ui.text(&p.name, name, 13.0, 600, color);
+        if !note.is_empty() {
+            ui.para(note, r, 11.5, c.dim);
+        }
+    }
+    if b.before.is_none() {
+        let card = a.cut_top(86.0);
+        ui.card(card);
+        ui.para(tr("Always kept: Windows, Shellite, antivirus, sound and icons next to the clock"), card.inset(14.0, 12.0), 13.0, c.dim);
     }
 }
 

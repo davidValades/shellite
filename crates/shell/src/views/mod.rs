@@ -42,6 +42,7 @@ pub mod topic {
     pub const VIEW: u32 = 1 << 22;
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
+    pub const PROGRAMS: u32 = 1 << 25;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -69,7 +70,7 @@ pub fn title(st: &State, w: &What) -> String {
     }
 }
 
-pub fn topics(w: &What) -> u32 {
+pub fn topics(st: &State, w: &What) -> u32 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
@@ -79,6 +80,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network | I::Cooling) => STATS,
+        What::Widget(I::Memory) if st.basics.is_some() => PROGRAMS | ICONS,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network | I::Cooling) => STATS | ICONS,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,

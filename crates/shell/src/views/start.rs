@@ -204,7 +204,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
         let bad = *gl == g::DELETE;
         ui.spot(r, l, 10.0, act.clone());
         r.cut_left(10.0);
-        ui.p.icon(*gl, r.cut_left(18.0), 14.0, if bad { c.bad } else { c.dim });
+        ui.glyph(*gl, r.cut_left(18.0), 14.0, if bad { c.bad } else { c.dim });
         r.cut_left(10.0);
         ui.text(l, r, 13.0, 400, if bad { c.bad } else { c.text });
     }

@@ -41,6 +41,9 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
+        if name == "icon-motion" {
+            return icon_motion(&gfx, args.get(1).map_or(".", String::as_str), scale, has("calm"));
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && smooth_core::i18n::find(a).is_none() && !a.contains('=')).collect();
@@ -76,11 +79,53 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             os::image::save_png(std::path::Path::new(&out), &Pixels { w, h, bgra: px })?;
         }
+        // Release the settings logo before the graphics device and dispatcher.
+        views::welcome::forget_mark();
         for s in gfx.shared.cut() {
             eprintln!("does not fit: {s}");
         }
         Ok(())
     }
+}
+
+/// Five instants of the actual Fluent glyph and easing, at a scale suitable
+/// for inspection without needing to capture the user's desktop.
+fn icon_motion(gfx: &Gfx, dir: &str, scale: f32, calm: bool) -> Result<()> {
+    use smooth_motion::glyphs::gesture;
+    use smooth_motion::{Motion, Style};
+    let duration = Motion { style: if calm { Style::Calm } else { Style::Springy }, ..Motion::default() }.glyph(false);
+    let themes = [demo(false, None, None), demo(true, None, None)];
+    let (w, h) = ((400. * scale) as u32, (176. * scale) as u32);
+    let _ = std::fs::create_dir_all(dir);
+    for (name, ch) in [
+        ("01-ajustes", g::SETTINGS),
+        ("02-actualizar", g::REFRESH),
+        ("03-campana", g::BELL),
+        ("04-flecha", g::RIGHT),
+        ("05-cerrar", g::CLOSE),
+        ("06-papelera", g::DELETE),
+        ("07-fijar", g::PIN),
+        ("08-volumen", g::VOLUME[3]),
+    ] {
+        let motion = gesture(ch);
+        let bgra = gfx.offscreen(w, h, scale, |p| {
+            for (row, st) in themes.iter().enumerate() {
+                let top = row as f32 * 88.;
+                let c = st.pal;
+                p.fill(rect(0., top, 400., 88.), 0., if c.dark { rgb(0x171526) } else { rgb(0xf3f2fb) });
+                for i in 0..5 {
+                    let t = i as f32 / 4.;
+                    let r = rect(18. + i as f32 * 80., top + 10., 44., 44.);
+                    p.fill(r, 14., c.accent.alpha(if c.dark { 0.22 } else { 0.12 }));
+                    let glyph = glyph::Glyph { ch, r, size: 22., color: c.text };
+                    glyph.draw(p, motion.pose(motion.sample(calm, t, 0.), glyph.size));
+                    p.text(&format!("{} ms", (duration.as_secs_f32() * t * 1000.).round() as u32), rect(r.x - 12., top + 56., 68., 23.), Ui::style(11., 500, c.dim, smooth_compose::Align::Center));
+                }
+            }
+        })?;
+        os::image::save_png(&std::path::Path::new(dir).join(format!("{name}.png")), &Pixels { w, h, bgra })?;
+    }
+    Ok(())
 }
 
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
@@ -137,6 +182,29 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 _ => What::Clips,
             }
+        }
+        "memory" | "basics" | "basics-result" => {
+            let result = name == "basics-result";
+            if name != "memory" {
+                let rows = ["VLC", "Notepad", "Firefox", "Steam", "WezTerm-GUI", "Admin"]
+                    .into_iter()
+                    .zip(&st.top)
+                    .enumerate()
+                    .filter(|(i, _)| !result || *i == 1)
+                    .map(|(i, (app, t))| smooth_core::basics::Program {
+                        name: app.into(),
+                        icon: t.exe.clone(),
+                        exe: format!("{}.exe", app.to_lowercase()),
+                        windows: vec![],
+                        checked: i < 2,
+                        elevated: i == 5,
+                        game: false,
+                    })
+                    .collect();
+                let memory = st.top.iter().map(|p| Some(p.memory)).collect();
+                st.basics = Some(Basics { rows, memory, targets: None, before: result.then_some(4_400_000_000), after: result.then_some(st.stats.mem_total - st.stats.mem_used) });
+            }
+            What::Widget(Island::Memory)
         }
         "cooling-on" | "cooling-hot" | "cooling-none" => {
             if let Some(k) = &mut st.cooling {

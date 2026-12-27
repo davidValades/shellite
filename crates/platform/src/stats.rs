@@ -1,4 +1,6 @@
 //! Processor, memory, disks, network traffic. Read only while something shows them.
+use crate::util::{image_path, query_process};
+use smooth_core::basics::Targets;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -63,6 +65,14 @@ fn cpu_times() -> (u64, u64) {
     (ft(i), ft(k) + ft(u))
 }
 
+pub fn available() -> Option<u64> {
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    unsafe {
+        GlobalMemoryStatusEx(&mut m).ok()?;
+    }
+    Some(m.ullAvailPhys)
+}
+
 impl Sampler {
     pub fn sample(&mut self, disks: bool, disk_activity: bool) -> Stats {
         let (idle, total) = cpu_times();
@@ -112,53 +122,90 @@ impl Sampler {
     /// The hungriest programs, processes of one program added together.
     pub fn top(&mut self, n: usize, by_memory: bool) -> Vec<Process> {
         let now = Instant::now();
-        // When the widget was closed (e.g. with no stats island on the bar), old deltas are stale.
-        if self.top_at.is_some_and(|t| now.saturating_duration_since(t) > Duration::from_secs(5)) {
+        // A memory view needs neither process times nor a history of CPU deltas.
+        if by_memory || self.top_at.is_some_and(|t| now.saturating_duration_since(t) > Duration::from_secs(5)) {
             self.clear_top();
         }
         let mut by_exe: HashMap<String, (f32, u64)> = HashMap::new();
         let mut seen = HashMap::with_capacity(self.per_process.len());
-        let (_, total) = cpu_times();
+        let total = if by_memory { 0 } else { cpu_times().1 };
         let dt = total.saturating_sub(self.process_total).max(1);
-        let mut buf = [0u16; 1024];
-        unsafe {
-            let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return vec![] };
-            let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-            let mut more = Process32FirstW(s, &mut e).is_ok();
-            while more {
-                let pid = e.th32ProcessID;
-                if let Some(p) = (pid > 4).then(|| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()).flatten() {
-                    let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
-                    let _ = GetProcessMemoryInfo(p, &mut c as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32);
-                    let (mut a, mut b, mut k, mut u) = Default::default();
-                    let _ = GetProcessTimes(p, &mut a, &mut b, &mut k, &mut u);
-                    let mut len = buf.len() as u32;
-                    let exe = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).map(|_| String::from_utf16_lossy(&buf[..len as usize])).unwrap_or_default();
-                    let _ = CloseHandle(p);
+        processes(None, |pid, p, exe| {
+            let entry = by_exe.entry(exe).or_default();
+            entry.1 += private_bytes(p).unwrap_or_default();
+            if !by_memory {
+                let (mut a, mut b, mut k, mut u) = Default::default();
+                if unsafe { GetProcessTimes(p, &mut a, &mut b, &mut k, &mut u) }.is_ok() {
                     let (created, used) = (ft(a), ft(k) + ft(u));
-                    let cpu = process_cpu(self.per_process.get(&pid).copied(), created, used, dt);
+                    entry.0 += process_cpu(self.per_process.get(&pid).copied(), created, used, dt);
                     seen.insert(pid, (created, used));
-                    if !exe.is_empty() {
-                        let entry = by_exe.entry(exe).or_insert((0.0, 0));
-                        entry.0 += cpu;
-                        entry.1 += c.PrivateUsage as u64;
-                    }
                 }
-                more = Process32NextW(s, &mut e).is_ok();
             }
-            let _ = CloseHandle(s);
-        }
+        });
         self.per_process = seen;
         self.process_total = total;
-        self.top_at = Some(now);
-        let mut out: Vec<Process> = by_exe.into_iter().map(|(exe, (cpu, memory))| Process { exe, cpu, memory }).collect();
+        self.top_at = (!by_memory).then_some(now);
+        let out = by_exe.into_iter().map(|(exe, (cpu, memory))| Process { exe, cpu, memory }).collect();
+        leaders(out, n, by_memory)
+    }
+}
+
+/// Partition once, then sort and keep only the handful of rows the widget shows.
+fn leaders(mut out: Vec<Process>, n: usize, by_memory: bool) -> Vec<Process> {
+    let compare = |a: &Process, b: &Process| {
         if by_memory {
-            out.sort_by_key(|p| std::cmp::Reverse(p.memory));
+            b.memory.cmp(&a.memory)
         } else {
-            out.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory)));
+            b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory))
         }
+    };
+    if out.len() > n {
+        out.select_nth_unstable_by(n, compare);
         out.truncate(n);
-        out
+        out.shrink_to_fit();
+    }
+    out.sort_unstable_by(compare);
+    out
+}
+
+fn private_bytes(p: HANDLE) -> Option<u64> {
+    let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
+    unsafe {
+        GetProcessMemoryInfo(p, &mut c as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32).ok()?;
+    }
+    Some(c.PrivateUsage as u64)
+}
+
+/// Only the visible programs, including their processes without a window.
+pub fn program_memory(targets: &Targets) -> Vec<Option<u64>> {
+    let mut totals = targets.totals();
+    processes(Some(targets), |_, p, exe| {
+        if let Some(i) = targets.index(exe) {
+            if let Some(bytes) = private_bytes(p) {
+                *totals[i].get_or_insert(0) += bytes;
+            }
+        }
+    });
+    totals
+}
+
+fn processes(targets: Option<&Targets>, mut visit: impl FnMut(u32, HANDLE, String)) {
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
+        let snapshot = Owned::new(snapshot);
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(*snapshot, &mut e).is_ok();
+        while more {
+            let pid = e.th32ProcessID;
+            if pid > 4 && targets.is_none_or(|t| t.may_match(&mut e.szExeFile)) {
+                if let Some(p) = query_process(pid) {
+                    if let Some(exe) = image_path(*p).filter(|s| !s.is_empty()) {
+                        visit(pid, *p, exe);
+                    }
+                }
+            }
+            more = Process32NextW(*snapshot, &mut e).is_ok();
+        }
     }
 }
 
@@ -235,6 +282,24 @@ pub fn disks() -> Vec<Disk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_program_sample_includes_processes_without_a_window() {
+        use smooth_core::basics::Program;
+        let exe = crate::util::process_path(std::process::id()).unwrap().to_lowercase();
+        let rows = [Program { exe, name: String::new(), icon: String::new(), windows: vec![], checked: false, elevated: false, game: false }];
+        let bytes = program_memory(&Targets::new(&rows));
+        assert!(bytes[0].is_some_and(|n| n > 0));
+    }
+
+    #[test]
+    fn only_the_requested_leaders_survive() {
+        let list: Vec<_> = (0..100).map(|i| Process { exe: i.to_string(), memory: i, cpu: (i % 3) as f32 }).collect();
+        let ranks = |n, memory| leaders(list.clone(), n, memory).into_iter().map(|p| p.memory).collect::<Vec<_>>();
+        assert_eq!(ranks(3, true), [99, 98, 97]);
+        assert_eq!(ranks(3, false), [98, 95, 92]);
+        assert!(ranks(0, true).is_empty());
+        assert_eq!(ranks(150, true).len(), 100);
+    }
     #[test]
     fn activity_is_the_time_not_idle() {
         assert_eq!(busy((0, 0), (75, 100)), 0.25);

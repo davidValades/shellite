@@ -11,11 +11,30 @@ pub(super) const LAST: usize = FIRST + 1 + ALL.len();
 fn file() -> PathBuf { icons_marker().with_file_name("folder-style.txt") }
 fn saved() -> OwnStyle { OwnStyle::parse(&fs::read_to_string(file()).unwrap_or_default()) }
 
-// Only the shared theme follows Shellite. Never read a file in a paint callback.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct IconMotion { pub calm: bool, pub enter: u64, pub leave: u64 }
+const NORMAL: IconMotion = IconMotion { calm: false, enter: 420, leave: 280 };
+
+fn folder_icons(dir: Option<&Path>) -> Option<IconMotion> {
+    let data = dir.and_then(|d| fs::read_to_string(d.join("folder-icons.txt")).ok()).unwrap_or_default();
+    if data.trim() == "off" { return None; }
+    let mut fields = data.split_whitespace();
+    let calm = match fields.next() { Some("calm") => true, Some("normal") => false, _ => return Some(NORMAL) };
+    let ms = |s: Option<&str>| s.and_then(|s| s.parse().ok()).filter(|v| (200..=500).contains(v));
+    match (ms(fields.next()), ms(fields.next()), fields.next()) {
+        (Some(enter), Some(leave), None) => Some(IconMotion { calm, enter, leave }),
+        _ => Some(NORMAL),
+    }
+}
+
+// Icon movement follows Shellite even with an independent theme. Never read a file while painting.
 thread_local! {
+    static ICONS: std::cell::Cell<Option<IconMotion>> = const { std::cell::Cell::new(Some(NORMAL)) };
     static FACE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
+pub(super) fn reload_icons(dir: Option<&Path>) { ICONS.set(folder_icons(dir)); }
+pub(crate) fn icon_motion() -> Option<IconMotion> { ICONS.get() }
 pub(crate) fn ui_face() -> &'static str { FACE.get().unwrap_or_else(style::ui_face) }
 
 pub(super) fn font_changed(m: u32) -> bool {
@@ -47,6 +66,7 @@ pub(super) fn load() -> bool {
     let other = winrust_common::follow(dir.as_deref().and_then(folder_language));
     let look = dir.as_deref().filter(|_| choice == OwnStyle::Bar).and_then(|d| fs::read_to_string(d.join("folder-look.txt")).ok());
     style::follow_look(look.as_deref());
+    reload_icons(dir.as_deref());
     FACE.set(dir.and_then(|d| folder_face(choice, &d)));
     other
 }
@@ -90,6 +110,23 @@ pub(super) fn pick(h: HWND, id: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icons_follow_changes_without_a_restart() {
+        let dir = env::temp_dir().join(format!("shellite-icons-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("folder-icons.txt");
+        let read = || { reload_icons(Some(&dir)); icon_motion() };
+        assert_eq!(read(), Some(NORMAL));
+        fs::write(&file, "off").unwrap();
+        assert_eq!(read(), None);
+        fs::write(&file, "calm 240 200").unwrap();
+        assert_eq!(read(), Some(IconMotion { calm: true, enter: 240, leave: 200 }));
+        fs::write(&file, "normal 0 999").unwrap();
+        assert_eq!(read(), Some(NORMAL));
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn shared_typeface_follows_the_bar_only_and_can_change() {

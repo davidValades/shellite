@@ -5,7 +5,7 @@
 
 ![The bar, Start, the home panel and the quick settings, dark](docs/images/dark.jpg)
 
-> **State: 0.1, an experiment.** It is one person's daily computer so far. Expect rough edges.
+> **State: 0.2, an experiment.** It is one person's daily computer so far. Expect rough edges.
 > It starts next to Explorer. Doing without Explorer is a switch, and it is off.
 > The programs are not signed yet ([code signing policy](docs/CODE-SIGNING.md)). Windows Defender has stopped one while it took the place of Explorer.
 
@@ -41,7 +41,7 @@ Git itself does the reading, in the background. Looking changes nothing, and it 
 
 ![What changed in a file, line by line](docs/images/changes.png)
 
-> New on `main`. It comes with 0.2.0; the installer still brings 0.1.1. So far this only looks: commit, pull and push come later.
+> So far this only looks: commit, pull and push come later.
 > Projects somewhere else? Set the environment variable `SHELLITE_REPOS` to their folder.
 
 ## Measured

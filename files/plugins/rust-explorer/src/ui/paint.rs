@@ -112,6 +112,7 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
     SetBkMode(dc, TRANSPARENT as i32);
     let l = layout(cr.right, labels.len());
     let hot = HOT.get();
+    let mut icons = icon_motion::Frame::begin(hot);
     let (f_txt, f_active, f_chip) = (LABEL.cached(), EMPHASIS.cached(), CAPTION.cached());
     let (f_glyph, f_small) = (kept_font(16, 400, winrust_common::style::icon_face()) as HFONT, kept_font(12, 400, winrust_common::style::icon_face()) as HFONT);
     let of = SelectObject(dc, f_txt);
@@ -141,7 +142,7 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
             let c = l.close[i];
             glow(dc, CLOSE + i as i32, c, mix(pal().bg, pal().active, ta), pal().hover, sc(6), hot == CLOSE + i as i32);
             SelectObject(dc, f_small);
-            text(dc, "\u{E711}", c, mix(pal().dim, pal().text, if hot == CLOSE + i as i32 { 1.0 } else { 0.4 }), DT_CENTER);
+            icons.draw(dc, Some(CLOSE + i as i32), "\u{E711}", c, mix(pal().dim, pal().text, if hot == CLOSE + i as i32 { 1.0 } else { 0.4 }), 12);
         }
     }
     // where a dragged tab would land: the halo in that gap (also while a tab from another explorer is over this window),
@@ -166,11 +167,11 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
     for (k, r, g, enabled) in [(TABS_PREV, l.tabs_prev, "\u{E76B}", l.can_prev()), (TABS_NEXT, l.tabs_next, "\u{E76C}", l.can_next())] {
         if r.right <= r.left { continue; }
         if enabled { glow(dc, k, r, pal().bg, pal().hover, sc(6), hot == k); }
-        text(dc, g, r, if enabled { mix(pal().dim, pal().text, if hot == k { 1.0 } else { 0.4 }) } else { off() }, DT_CENTER);
+        icons.draw(dc, enabled.then_some(k), g, r, if enabled { mix(pal().dim, pal().text, if hot == k { 1.0 } else { 0.4 }) } else { off() }, 12);
     }
     if l.plus.right > l.plus.left {
         glow(dc, PLUS, l.plus, pal().bg, pal().hover, sc(6), hot == PLUS);
-        text(dc, "\u{E710}", l.plus, pal().dim, DT_CENTER);
+        icons.draw(dc, Some(PLUS), "\u{E710}", l.plus, pal().dim, 12);
     }
 
     // toolbar buttons
@@ -181,16 +182,18 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
         if enabled { glow(dc, k, r, pal().bg, pal().hover, sc(8), hot == k); }
         let glyph = toolbar_glyph(k, thumbs);
         if k != NEW || r.right - r.left <= sc(36) {
-            text(dc, glyph, r, if enabled { pal().text } else { off() }, DT_CENTER);
+            icons.draw(dc, enabled.then_some(k), glyph, r, if enabled { pal().text } else { off() }, 16);
             continue;
         }
-        text(dc, glyph, rc(r.left + sc(10), r.top, r.left + sc(26), r.bottom), pal().text, DT_CENTER);
+        icons.draw(dc, Some(k), glyph, rc(r.left + sc(10), r.top, r.left + sc(26), r.bottom), pal().text, 16);
         SelectObject(dc, f_txt);
         text(dc, new_label(), rc(r.left + sc(30), r.top, r.right - sc(20), r.bottom), pal().text, DT_LEFT);
         SelectObject(dc, f_small);
         text(dc, "\u{E70D}", rc(r.right - sc(20), r.top, r.right - sc(6), r.bottom), pal().dim, DT_CENTER);
         SelectObject(dc, f_glyph);
     }
+
+    icons.finish();
 
     // address pill: accent outline while it is being edited
     let focused = !edit.is_null() && GetFocus() == edit;

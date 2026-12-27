@@ -134,6 +134,7 @@ impl Island {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub basics: Vec<String>,
     pub general: General,
     pub look: Look,
     pub bar: Bar,
@@ -181,6 +182,7 @@ pub struct Look {
     pub style: MotionStyle,
     pub speed: MotionSpeed,
     pub marquee: bool,
+    pub animated_icons: bool,
     pub album_colour: bool,
 }
 
@@ -347,6 +349,7 @@ impl Default for Look {
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             marquee: true,
+            animated_icons: true,
             album_colour: true,
         }
     }
@@ -441,6 +444,7 @@ impl Config {
             toml::Value::Table(good).try_into().unwrap_or_default()
         }
         let mut c = Config {
+            basics: section(&t, "basics"),
             general: section(&t, "general"),
             look: section(&t, "look"),
             bar: section(&t, "bar"),
@@ -496,6 +500,14 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn icons_move_by_default_even_in_old_settings() {
+        let old = Config::parse("[look]\nmarquee = false");
+        assert!(!old.look.marquee && old.look.animated_icons);
+        assert!(Config::default().look.animated_icons);
+        assert!(!Config::parse("[look]\nanimated_icons = false").look.animated_icons);
+    }
+
     #[test]
     fn updates_are_on_unless_someone_turned_them_off() {
         assert!(Config::default().general.updates);
