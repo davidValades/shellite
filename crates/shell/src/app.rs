@@ -257,7 +257,7 @@ impl App {
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
         if !run.hands_off && !run.trial {
-            smooth_platform::folders::share_font(&gfx.shared.text_family());
+            smooth_platform::folders::share_look(&gfx.shared.text_family(), cfg.general.chosen_language(), None);
         }
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
@@ -776,6 +776,7 @@ impl App {
                     self.st.look = look;
                     self.look();
                     self.restyle();
+                    self.tell_folders();
                     self.wallpaper();
                 }
                 self.after(Tick::Display, 400);
@@ -1196,6 +1197,7 @@ impl App {
                     self.look();
                     self.restyle();
                 }
+                self.tell_folders();
                 self.dirty |= topic::WALL;
             }
             Msg::Wallpapers(v) => {
@@ -1237,6 +1239,17 @@ impl App {
             reduced: !sys.animations,
         };
         self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+    }
+    /// The folder windows are another program: the same font, language and colours for them.
+    fn tell_folders(&self) {
+        if self.run.hands_off || self.run.trial {
+            return;
+        }
+        let look = &self.st.cfg.look;
+        // Until the wallpaper has been looked at, its colour is a guess that every open window would show for a moment.
+        let known = !look.accent.is_empty() || self.st.wallpaper.is_some();
+        let colours = known.then(|| self.st.pal.folders((!self.solid()).then_some(look.tint)));
+        smooth_platform::folders::share_look(&self.gfx.shared.text_family(), self.st.cfg.general.chosen_language(), colours.as_deref());
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -2235,8 +2248,8 @@ impl App {
         let mut ok = true;
         if u.config {
             ok &= st.cfg.save(&file("config.toml")).is_ok();
-            if ok && !self.run.hands_off && !self.run.trial {
-                smooth_platform::folders::share_font(&self.gfx.shared.text_family());
+            if ok {
+                self.tell_folders();
             }
         }
         if u.todos {

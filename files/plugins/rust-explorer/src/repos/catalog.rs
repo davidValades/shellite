@@ -4,7 +4,7 @@ use crate::{listing::git::{repo_branch, repo_git}, w};
 use std::{collections::VecDeque, env, fs, io::{Read, Seek, SeekFrom}, os::windows::fs::MetadataExt, path::{Component, Path, PathBuf, Prefix}};
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
 
-pub(crate) fn title() -> &'static str { t!("Репозитории", "Repositories", es: "Repositorios") }
+pub(crate) fn title() -> &'static str { t!("Репозитории", "Repositories", es: "Repositorios", cs: "Úložiště", ja: "リポジトリ", pt: "Repositórios", zh: "仓库", de: "Repositorys", fr: "Dépôts", tr: "Depolar", tw: "存放庫", ko: "저장소", uk: "Репозиторії", ar: "المستودعات", pl: "Repozytoria") }
 
 pub(crate) fn root() -> PathBuf {
     env::var_os("SHELLITE_REPOS").filter(|v| !v.is_empty()).map(PathBuf::from)
@@ -72,11 +72,11 @@ impl Catalog {
 
     pub fn empty_message(&self) -> &'static str {
         if !self.available {
-            t!("Папка недоступна", "Local folder unavailable", es: "Carpeta local no disponible")
+            t!("Папка недоступна", "Local folder unavailable", es: "Carpeta local no disponible", cs: "Místní složka není k dispozici", ja: "ローカル フォルダーを利用できません", pt: "Pasta local indisponível", zh: "本地文件夹不可用", de: "Lokaler Ordner nicht verfügbar", fr: "Dossier local indisponible", tr: "Yerel klasör kullanılamıyor", tw: "無法使用本機資料夾", ko: "로컬 폴더를 사용할 수 없음", uk: "Локальна тека недоступна", ar: "المجلد المحلي غير متاح", pl: "Folder lokalny niedostępny")
         } else if self.rows.is_empty() {
-            t!("Нет репозиториев Git", "No Git repositories found", es: "No se encontraron repositorios Git")
+            t!("Нет репозиториев Git", "No Git repositories found", es: "No se encontraron repositorios Git", cs: "Nenalezena žádná úložiště Git", ja: "Git リポジトリが見つかりません", pt: "Nenhum repositório Git encontrado", zh: "未找到 Git 仓库", de: "Keine Git-Repositorys gefunden", fr: "Aucun dépôt Git trouvé", tr: "Git deposu bulunamadı", tw: "找不到 Git 存放庫", ko: "Git 저장소를 찾을 수 없음", uk: "Репозиторіїв Git не знайдено", ar: "لم يُعثر على مستودعات Git", pl: "Nie znaleziono repozytoriów Git")
         } else {
-            t!("Нет совпадений", "No matches", es: "Sin coincidencias")
+            t!("Нет совпадений", "No matches", es: "Sin coincidencias", cs: "Žádné shody", ja: "一致なし", pt: "Nenhum resultado", zh: "无匹配项", de: "Keine Treffer", fr: "Aucun résultat", tr: "Eşleşme yok", tw: "沒有相符項目", ko: "일치 항목 없음", uk: "Немає збігів", ar: "لا توجد نتائج", pl: "Brak wyników")
         }
     }
 }

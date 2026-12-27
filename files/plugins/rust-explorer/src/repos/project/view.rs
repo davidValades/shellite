@@ -5,9 +5,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAVE
 const TABS: [Tab; 3] = [Tab::Files, Tab::Changes, Tab::History];
 pub(super) fn name(tab: Tab) -> &'static str {
     match tab {
-        Tab::Files => t!("Файлы", "Files", es: "Archivos"),
-        Tab::Changes => t!("Изменения", "Changes", es: "Cambios"),
-        Tab::History => t!("История", "History", es: "Historial"),
+        Tab::Files => t!("Файлы", "Files", es: "Archivos", cs: "Soubory", ja: "ファイル", pt: "Arquivos", zh: "文件", de: "Dateien", fr: "Fichiers", tr: "Dosyalar", tw: "檔案", ko: "파일", uk: "Файли", ar: "الملفات", pl: "Pliki"),
+        Tab::Changes => t!("Изменения", "Changes", es: "Cambios", cs: "Změny", ja: "変更", pt: "Alterações", zh: "更改", de: "Änderungen", fr: "Modifications", tr: "Değişiklikler", tw: "變更", ko: "변경 사항", uk: "Зміни", ar: "التغييرات", pl: "Zmiany"),
+        Tab::History => t!("История", "History", es: "Historial", cs: "Historie", ja: "履歴", pt: "Histórico", zh: "历史", de: "Verlauf", fr: "Historique", tr: "Geçmiş", tw: "歷程記錄", ko: "기록", uk: "Історія", ar: "السجل", pl: "Historia"),
     }
 }
 
@@ -199,12 +199,12 @@ unsafe fn body(dc: HDC, r: RECT, p: &Project) {
         fill(dc, rc(0, start - 1, r.right, start), pal().line, 0);
     }
     if p.len() == 0 {
-        let message = if p.loading { t!("Загрузка…", "Loading…", es: "Cargando…") }
-            else if p.failed && p.detail { t!("Нет просмотра", "Preview unavailable", es: "Vista previa no disponible") }
-            else if p.failed { t!("Ошибка Git", "Cannot read Git data", es: "No se pudo leer Git") }
-            else if p.detail { t!("Нет различий", "No differences", es: "Sin diferencias") }
-            else if TAB.get() == Tab::History { t!("Нет коммитов", "No commits yet", es: "Todavía no hay commits") }
-            else { t!("Нет изменений", "No local changes", es: "Sin cambios locales") };
+        let message = if p.loading { t!("Загрузка…", "Loading…", es: "Cargando…", cs: "Načítání…", ja: "読み込み中…", pt: "Carregando…", zh: "正在加载…", de: "Wird geladen…", fr: "Chargement…", tr: "Yükleniyor…", tw: "載入中…", ko: "불러오는 중…", uk: "Завантаження…", ar: "جارٍ التحميل…", pl: "Wczytywanie…") }
+            else if p.failed && p.detail { t!("Нет просмотра", "Preview unavailable", es: "Vista previa no disponible", cs: "Náhled není k dispozici", ja: "プレビューできません", pt: "Pré-visualização indisponível", zh: "无法预览", de: "Keine Vorschau verfügbar", fr: "Aperçu indisponible", tr: "Önizleme yok", tw: "無法預覽", ko: "미리 보기 없음", uk: "Перегляд недоступний", ar: "المعاينة غير متاحة", pl: "Podgląd niedostępny") }
+            else if p.failed { t!("Ошибка Git", "Cannot read Git data", es: "No se pudo leer Git", cs: "Data Gitu nelze načíst", ja: "Git を読み込めません", pt: "Não foi possível ler o Git", zh: "无法读取 Git 数据", de: "Git-Daten nicht lesbar", fr: "Lecture de Git impossible", tr: "Git verileri okunamadı", tw: "無法讀取 Git 資料", ko: "Git 데이터를 읽을 수 없음", uk: "Не вдалося прочитати дані Git", ar: "تعذّرت قراءة بيانات Git", pl: "Nie można odczytać danych Git") }
+            else if p.detail { t!("Нет различий", "No differences", es: "Sin diferencias", cs: "Žádné rozdíly", ja: "差分はありません", pt: "Sem diferenças", zh: "没有差异", de: "Keine Unterschiede", fr: "Aucune différence", tr: "Fark yok", tw: "沒有差異", ko: "차이 없음", uk: "Немає відмінностей", ar: "لا توجد اختلافات", pl: "Brak różnic") }
+            else if TAB.get() == Tab::History { t!("Нет коммитов", "No commits yet", es: "Todavía no hay commits", cs: "Zatím žádné commity", ja: "コミットはまだありません", pt: "Ainda não há commits", zh: "还没有提交", de: "Noch keine Commits", fr: "Aucun commit pour l’instant", tr: "Henüz commit yok", tw: "尚無提交", ko: "아직 커밋 없음", uk: "Комітів ще немає", ar: "لا توجد عمليات إيداع بعد", pl: "Nie ma jeszcze commitów") }
+            else { t!("Нет изменений", "No local changes", es: "Sin cambios locales", cs: "Žádné místní změny", ja: "ローカルの変更はありません", pt: "Sem alterações locais", zh: "没有本地更改", de: "Keine lokalen Änderungen", fr: "Aucune modification locale", tr: "Yerel değişiklik yok", tw: "沒有本機變更", ko: "로컬 변경 사항 없음", uk: "Немає локальних змін", ar: "لا توجد تغييرات محلية", pl: "Brak lokalnych zmian") };
         font(dc, 14, false);
         text(dc, message, rc(0, start, r.right, start + sc(90)), pal().dim, DT_CENTER);
     }
@@ -274,10 +274,10 @@ unsafe fn entry(dc: HDC, r: RECT, item: &Item, lanes: usize) {
                 _ => ("M", if winrust_common::style::style().light() { 0x005987 } else { 0x53BFE3 }),
             };
             let tag = match code {
-                b'?' => t!("Новый", "Untracked", es: "Sin seguimiento"),
-                b'U' => t!("Конфликт", "Conflict", es: "En conflicto"),
-                _ if *staged => t!("В индексе", "Staged", es: "Preparado"),
-                _ => t!("Изменён", "Unstaged", es: "Sin preparar"),
+                b'?' => t!("Новый", "Untracked", es: "Sin seguimiento", cs: "Nesledováno", ja: "未追跡", pt: "Não rastreado", zh: "未跟踪", de: "Nicht verfolgt", fr: "Non suivi", tr: "İzlenmiyor", tw: "未追蹤", ko: "추적 안 됨", uk: "Не відстежується", ar: "غير متتبَّع", pl: "Nieśledzone"),
+                b'U' => t!("Конфликт", "Conflict", es: "En conflicto", cs: "Konflikt", ja: "競合", pt: "Conflito", zh: "冲突", de: "Konflikt", fr: "Conflit", tr: "Çakışma", tw: "衝突", ko: "충돌", uk: "Конфлікт", ar: "تعارض", pl: "Konflikt"),
+                _ if *staged => t!("В индексе", "Staged", es: "Preparado", cs: "Připraveno", ja: "ステージ済み", pt: "Preparado", zh: "已暂存", de: "Bereitgestellt", fr: "Indexé", tr: "Hazır", tw: "已暫存", ko: "스테이지됨", uk: "Підготовлено", ar: "مُجهّز", pl: "Przygotowane"),
+                _ => t!("Изменён", "Unstaged", es: "Sin preparar", cs: "Nepřipraveno", ja: "未ステージ", pt: "Não preparado", zh: "未暂存", de: "Nicht bereitgestellt", fr: "Non indexé", tr: "Hazır değil", tw: "未暫存", ko: "스테이지 안 됨", uk: "Не підготовлено", ar: "غير مُجهّز", pl: "Nieprzygotowane"),
             };
             font(dc, 14, true);
             text(dc, symbol, rc(r.left, r.top, left, r.bottom), color, DT_CENTER);

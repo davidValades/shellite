@@ -32,7 +32,8 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             && winrust_common::style::refresh_windows_look();
         if style_changed || windows_changed {
             // the topbar switched the WinRust style or UI font: take it now (the desktop's list keeps its see-through colours)
-            if style_changed { ownstyle::load(); winrust_common::style::reload(); }
+            let other_language = style_changed && ownstyle::load();
+            if style_changed { winrust_common::style::reload(); }
             if desk() {
                 ui::dark_mode();
                 desk_alpha::clear_label_cache(); fences::refresh_look();
@@ -49,6 +50,12 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 rowicons::refresh_types(); thumbicons::clear_cache();
                 ui::restyle(h);
                 winrust_common::icons::apply_explorer(h);
+                if other_language {
+                    ui::nav_reworded();
+                    ui::reword_columns(ST.with_borrow(|st| st.main_list));
+                    crate::repos::reworded(h);
+                    PostMessageW(h, crate::wm::WM_UI, 7, 0); // the names of types and dates come with the list
+                }
             }
             return 0;
         }

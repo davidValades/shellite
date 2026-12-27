@@ -96,7 +96,7 @@ pub(super) unsafe fn terminal(h: HWND, project: &Path) {
     let started = unsafe { wt.is_some_and(|wt| start(h, &wt, "-d .", project)) || shell.is_some_and(|ps| start(h, &ps, "-NoLogo", project)) };
     if !started { openwith::cant_start(h, terminal_name()); }
 }
-pub(super) fn terminal_name() -> &'static str { t!("Терминал", "Terminal", es: "Terminal") }
+pub(super) fn terminal_name() -> &'static str { t!("Терминал", "Terminal", es: "Terminal", cs: "Terminál", ja: "ターミナル", pt: "Terminal", zh: "终端", de: "Terminal", fr: "Terminal", tr: "Terminal", tw: "終端機", ko: "터미널", uk: "Термінал", ar: "الطرفية", pl: "Terminal") }
 
 /// The menu to pick another one. It is remembered from then on.
 pub(super) unsafe fn pick(h: HWND, list: &[Editor], place: usize) -> Option<(Vec<Editor>, usize)> {
@@ -106,7 +106,7 @@ pub(super) unsafe fn pick(h: HWND, list: &[Editor], place: usize) -> Option<(Vec
         if m.is_null() { return None; }
         for (i, editor) in list.iter().enumerate() { menu::item(m, i + 1, "\u{E943}", &editor.name, i == place); }
         if !list.is_empty() { menu::sep(m); }
-        menu::item(m, OTHER, "\u{E8E5}", t!("Другая программа…", "Another program…", es: "Otro programa…"), false);
+        menu::item(m, OTHER, "\u{E8E5}", t!("Другая программа…", "Another program…", es: "Otro programa…", cs: "Jiný program…", ja: "別のプログラム…", pt: "Outro programa…", zh: "其他程序…", de: "Anderes Programm…", fr: "Autre programme…", tr: "Başka bir program…", tw: "其他程式…", ko: "다른 프로그램…", uk: "Інша програма…", ar: "برنامج آخر…", pl: "Inny program…"), false);
         let mut list = list.to_vec();
         let place = match menu::track(h, m) as usize {
             0 => return None,

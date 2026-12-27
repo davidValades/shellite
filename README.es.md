@@ -24,8 +24,9 @@ Shellite encuentra los editores que tienes, y puedes elegir cualquier otro progr
 
 ![El historial de un proyecto, con las líneas de sus ramas](docs/images/history.png)
 
-Dentro hay tres pestañas: *Archivos*, *Cambios* e *Historial*. Lee el propio Git, y solo cuando abres una pestaña. Mirar no cambia
-nada, y no ejecuta ningún hook ni filtro que venga con un repositorio.
+Dentro hay tres pestañas: *Archivos*, *Cambios* e *Historial*. Da igual cómo llegues: abre cualquier carpeta que sea de un proyecto
+de Git y verás sus ramas al lado de los archivos. La cruz las quita y *… → Panel de Git* las devuelve. Lee el propio Git, en segundo
+plano. Mirar no cambia nada, y no ejecuta ningún hook ni filtro que venga con un repositorio.
 
 ![Lo que ha cambiado en un archivo, línea a línea](docs/images/changes.png)
 

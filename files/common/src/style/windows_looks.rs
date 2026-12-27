@@ -90,6 +90,7 @@ pub(super) fn windows_is_light() -> bool {
 }
 
 pub(super) fn active() -> Option<Look> {
+    if let Some(look) = super::shellite::active() { return Some(look); }
     STATE.lock().unwrap().active()
 }
 

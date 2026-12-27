@@ -13,6 +13,21 @@ pub fn dark_title(h: HWND) {
         set(35, pal().bg as i32); // caption
         set(36, pal().text as i32); // caption text
         set(34, pal().line as i32); // border
+        see_through(h);
+    }
+}
+
+/// As clear as the glass of the bar was set to be. A window that is not does without the extra layer.
+unsafe fn see_through(h: HWND) {
+    let percent = winrust_common::style::followed().unwrap_or(100) as u32;
+    let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    let layered = ex & WS_EX_LAYERED as isize != 0;
+    if percent < 100 {
+        if !layered { SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize); }
+        SetLayeredWindowAttributes(h, 0, (percent * 255 / 100) as u8, LWA_ALPHA);
+    } else if layered {
+        SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+        RedrawWindow(h, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
 }
 

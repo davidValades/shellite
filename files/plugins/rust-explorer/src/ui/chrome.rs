@@ -21,7 +21,12 @@ unsafe fn overflow(h: HWND, l: &Layout) -> i32 {
         menu::item(m, UP as usize, "\u{E8B7}", &crate::repos::root().to_string_lossy(), false);
         return menu::track(h, m);
     }
-    if !git { add(SIDE); }
+    if !git {
+        add(SIDE);
+        if crate::repos::project::inside() {
+            menu::item(m, GIT_SIDE as usize, "\u{E81C}", tip_text(GIT_SIDE), crate::repos::side::enabled() && !crate::details::enabled());
+        }
+    }
     menu::item(m, REPO_MENU as usize, REPO_GLYPH, crate::repos::title(), false);
     if git { return menu::track(h, m); }
     if !pc {
@@ -150,7 +155,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             let k = if k == MORE { overflow(GetParent(h), &l) } else { k };
             if k == 0 { return 0; } // dismissed the overflow menu
             let (act, idx) = match k {
-                REPO_MENU => (31, 0),
+                REPO_MENU => (31, 0), GIT_SIDE => (32, 0),
                 k if (CMD..CMD_END).contains(&k) => (k as usize - CMD as usize + 10, 0), NEW => (24, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), VIEW => (8, 0), MORE => (23, 0), SCOPE => (25, 0), SIDE => (26, 0), PLUS => (3, 0),
                 k if (CLOSE..CRUMB).contains(&k) => (2, (k - CLOSE) as isize),
                 k if (TAB..CLOSE).contains(&k) => (if m == WM_MBUTTONDOWN { 2 } else { 1 }, (k - TAB) as isize), // middle click on a tab closes it

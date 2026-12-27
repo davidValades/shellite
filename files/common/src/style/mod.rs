@@ -20,6 +20,8 @@ mod screens;
 mod storage;
 mod themes;
 mod windows_looks;
+mod shellite;
+pub use shellite::{follow_look, followed};
 mod classic;
 pub use classic::finish;
 

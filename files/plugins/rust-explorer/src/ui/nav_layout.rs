@@ -36,13 +36,15 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     if crate::repos::project::browsing() {
         MoveWindow(nav, 0, top, nw, h, 1);
         if !side.is_null() { MoveWindow(side, cw, top, 0, h, 1); }
+        crate::repos::side::place(cw, top, 0, h);
         ShowWindow(main_list, SW_HIDE);
         ShowWindow(glist, SW_HIDE);
         return;
     }
     let (list_y, list_h) = (top + header, (h - header).max(0));
     let dw = crate::details::pane_w((cw - sc(LIST_MARGIN)).max(0), nw);
-    let new_list_w = (cw - lx - dw).max(0);
+    let git = crate::repos::side::beside_files(cw - nw);
+    let new_list_w = (cw - lx - dw - git).max(0);
     let new_client_w = (new_list_w - nc_w).max(0);
     let live = NAV_DRAG.get().is_some() || NAV_ANIM_ON.get() || crate::details::dragging();
     let (prev_nw, prev_dw) = (NAV_LAST_NW.get(), NAV_LAST_DW.get());
@@ -78,6 +80,7 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
         if !main_list.is_null() { MoveWindow(main_list, lx, list_y, new_list_w, list_h, 1); }
         if !glist.is_null() { MoveWindow(glist, lx, list_y, new_list_w, list_h, 1); }
     }
+    crate::repos::side::place(cw - git, list_y, git, list_h);
     // A height change or a pane can add/remove the scrollbar. Refit to
     // the actual client, even if the predicted width did not change.
     if !main_list.is_null() { fit_browser_columns(main_list); }

@@ -25,9 +25,15 @@ const KINDS: [&str; 3] = ["Directory", "Drive", "Folder"];
 
 /// A tiny per-user snapshot for the independent file manager. No TOML parser or idle polling there.
 /// See files/plugins/rust-explorer/src/ownstyle.rs.
-pub fn share_font(face: &str) {
-    let path = util::data_dir().join("folder-font.txt");
-    if std::fs::read_to_string(&path).is_ok_and(|s| s == face) || smooth_core::store::write_atomic(&path, face.as_bytes()).is_err() {
+/// `language`: the code of the one chosen in the settings, empty while it is that of Windows.
+/// `look`: see `Palette::folders`; none while the colours are not known yet.
+pub fn share_look(face: &str, language: &str, look: Option<&str>) {
+    let tell = |name: &str, text: &str| {
+        let path = util::data_dir().join(name);
+        !std::fs::read_to_string(&path).is_ok_and(|s| s == text) && smooth_core::store::write_atomic(&path, text.as_bytes()).is_ok()
+    };
+    // All of them, not only the first one that is new.
+    if !(tell("folder-font.txt", face) | tell("folder-language.txt", language) | look.is_some_and(|l| tell("folder-look.txt", l))) {
         return;
     }
     unsafe {

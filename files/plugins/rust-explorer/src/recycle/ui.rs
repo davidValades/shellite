@@ -27,6 +27,25 @@ pub fn run() {
     }
 }
 
+fn columns() -> [(&'static str, i32); 4] {
+    [
+        (t!("Имя", "Name", ar: "الاسم", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre", fr: "Nom", tr: "Ad", tw: "名稱", ko: "이름", uk: "Ім'я", de: "Name", pl: "Nazwa"), 300),
+        (t!("Откуда удалено", "Deleted from", ar: "حُذف من", ja: "元の場所", pt: "Excluído de", zh: "原位置", es: "Eliminado de", de: "Gelöscht aus", fr: "Supprimé de", tr: "Silindiği konum", tw: "原位置", uk: "Звідки видалено", pl: "Usunięto z"), 340),
+        (t!("Удалено", "Deleted", ar: "تاريخ الحذف", ja: "削除日時", pt: "Excluído em", zh: "删除时间", es: "Eliminado", de: "Gelöscht", fr: "Supprimé", tr: "Silinme tarihi", tw: "刪除日期", uk: "Видалено", pl: "Usunięto"), 170),
+        (t!("Размер", "Size", ar: "الحجم", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小", ko: "크기", uk: "Розмір", pl: "Rozmiar"), 110),
+    ]
+}
+
+/// Another language: what is painted follows by itself, these texts are kept by Windows.
+pub(super) unsafe fn reworded(h: HWND) {
+    SetWindowTextW(h, w(title()).as_ptr());
+    for (i, (text, _)) in columns().into_iter().enumerate() {
+        let mut s = w(text);
+        let c = LVCOLUMNW { mask: LVCF_TEXT, pszText: s.as_mut_ptr(), ..std::mem::zeroed() };
+        put(LIST.get(), LVM_SETCOLUMNW, i, &c as *const _ as isize);
+    }
+}
+
 pub(super) unsafe fn create(h: HWND) {
     let inst = GetModuleHandleW(ptr::null());
     let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS | LVS_OWNERDATA;
@@ -35,13 +54,7 @@ pub(super) unsafe fn create(h: HWND) {
     let mut fi: SHFILEINFOW = std::mem::zeroed();
     let il = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
     put(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, il as isize);
-    let cols = [
-        (t!("Имя", "Name", ar: "الاسم", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre", fr: "Nom", tr: "Ad", tw: "名稱", ko: "이름", uk: "Ім'я", de: "Name", pl: "Nazwa"), 300),
-        (t!("Откуда удалено", "Deleted from", ar: "حُذف من", ja: "元の場所", pt: "Excluído de", zh: "原位置", es: "Eliminado de", de: "Gelöscht aus", fr: "Supprimé de", tr: "Silindiği konum", tw: "原位置", uk: "Звідки видалено", pl: "Usunięto z"), 340),
-        (t!("Удалено", "Deleted", ar: "تاريخ الحذف", ja: "削除日時", pt: "Excluído em", zh: "删除时间", es: "Eliminado", de: "Gelöscht", fr: "Supprimé", tr: "Silinme tarihi", tw: "刪除日期", uk: "Видалено", pl: "Usunięto"), 170),
-        (t!("Размер", "Size", ar: "الحجم", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小", ko: "크기", uk: "Розмір", pl: "Rozmiar"), 110),
-    ];
-    for (i, (text, width)) in cols.into_iter().enumerate() {
+    for (i, (text, width)) in columns().into_iter().enumerate() {
         let mut s = w(text);
         let mut c: LVCOLUMNW = std::mem::zeroed();
         c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;

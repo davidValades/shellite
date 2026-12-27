@@ -32,12 +32,23 @@ fn folder_face(choice: OwnStyle, dir: &Path) -> Option<&'static str> {
     style::shared_face(&name)
 }
 
-pub(super) fn load() {
+/// The language chosen in Shellite; none while it goes with Windows, which this program can do by itself.
+fn folder_language(dir: &Path) -> Option<winrust_common::Lang> {
+    let code = fs::read_to_string(dir.join("folder-language.txt")).ok()?;
+    (!code.trim().is_empty()).then(|| winrust_common::Lang::parse(&code))
+}
+
+/// True: the texts are in another language now.
+pub(super) fn load() -> bool {
     let choice = saved();
     style::set_own_style(choice);
     let dir = env::var_os("SMOOTH_HOME").map(PathBuf::from)
         .or_else(|| env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Shellite")));
+    let other = winrust_common::follow(dir.as_deref().and_then(folder_language));
+    let look = dir.as_deref().filter(|_| choice == OwnStyle::Bar).and_then(|d| fs::read_to_string(d.join("folder-look.txt")).ok());
+    style::follow_look(look.as_deref());
     FACE.set(dir.and_then(|d| folder_face(choice, &d)));
+    other
 }
 
 fn choice(id: usize) -> OwnStyle {
@@ -98,6 +109,18 @@ mod tests {
         }
         fs::remove_file(file).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn the_language_is_that_of_the_settings_or_none() {
+        let dir = env::temp_dir().join(format!("shellite-language-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(folder_language(&dir).is_none());
+        for (text, wanted) in [("", None), ("es", Some("es")), ("pl\n", Some("pl"))] {
+            fs::write(dir.join("folder-language.txt"), text).unwrap();
+            assert_eq!(folder_language(&dir).map(|l| l as u8), wanted.map(|c| winrust_common::Lang::parse(c) as u8));
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

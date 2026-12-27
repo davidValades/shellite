@@ -252,6 +252,7 @@ pub(super) unsafe fn toggle(h: HWND) {
     } else {
         let _ = fs::remove_file(&m);
     }
+    if !desk() { crate::repos::project::details_changed(h); }
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(h, &mut cr);
     ui::layout_children(cr.right, cr.bottom);

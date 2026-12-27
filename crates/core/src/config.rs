@@ -304,6 +304,17 @@ pub struct Ai {
     pub accounts: BTreeMap<String, Seat>,
 }
 
+impl General {
+    /// The language somebody picked; empty while it is that of Windows.
+    pub fn chosen_language(&self) -> &str {
+        if self.language == crate::i18n::AUTO {
+            ""
+        } else {
+            &self.language
+        }
+    }
+}
+
 impl Default for General {
     fn default() -> Self {
         Self {

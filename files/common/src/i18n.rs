@@ -99,6 +99,14 @@ impl Lang {
 static LANG: AtomicU8 = AtomicU8::new(u8::MAX); // MAX = not read yet, else a `Lang`
 static LANG_AT: AtomicU64 = AtomicU64::new(0); // when lang.txt was last read, ms since 1970
 
+static CHOSEN: AtomicU8 = AtomicU8::new(u8::MAX); // the language of the program that goes with this one, MAX = none
+
+/// Use the language that was chosen in the bar's settings, before lang.txt and that of Windows. True: it is another one now.
+pub fn follow(l: Option<Lang>) -> bool {
+    let new = l.map_or(u8::MAX, |l| l as u8);
+    CHOSEN.swap(new, Relaxed) != new
+}
+
 pub(crate) fn file() -> Option<PathBuf> {
     // Debug builds and tests can isolate the file under WINRUST_TEST_ROOT; release builds always use Windows' ProgramData.
     if cfg!(debug_assertions) {
@@ -114,7 +122,8 @@ pub fn lang() -> Lang {
     if now_ms().saturating_sub(LANG_AT.load(Relaxed)) > 1000 {
         reload_lang(); // another WinRust program may have switched it
     }
-    match LANG.load(Relaxed) {
+    let chosen = CHOSEN.load(Relaxed);
+    match if chosen == u8::MAX { LANG.load(Relaxed) } else { chosen } {
         0 => Lang::En,
         1 => Lang::Ru,
         2 => Lang::Ja,

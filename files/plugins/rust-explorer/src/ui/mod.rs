@@ -96,7 +96,8 @@ impl Type {
 }
 // sunk surfaces: darker than the window on the dark styles, white on the light one
 // a background the user picked is used as is: darkened, a white one turned grey (#355)
-pub(crate) fn own_bg() -> bool { winrust_common::style::custom_colors().is_some_and(|c| c[0] != u32::MAX) }
+/// A background somebody picked by hand is used as it is; that of the bar gets the same steps as the built-in styles.
+pub(crate) fn own_bg() -> bool { winrust_common::style::followed().is_none() && winrust_common::style::custom_colors().is_some_and(|c| c[0] != u32::MAX) }
 pub fn listbg() -> u32 { if own_bg() { pal().bg } else if winrust_common::style::style().light() { winrust_common::style::card() } else { mix(pal().bg, 0, 0.22) } }
 pub fn pill() -> u32 { if own_bg() { mix(pal().bg, pal().text, 0.06) } else if winrust_common::style::style().light() { mix(pal().bg, pal().text, 0.06) } else { mix(pal().bg, 0, 0.35) } }
 pub fn off() -> u32 { mix(pal().dim, pal().bg, 0.45) }
@@ -121,6 +122,7 @@ pub(crate) const NEW: i32 = 9; // the New button with its drop-down
 pub(crate) const REPO_MENU: i32 = 15;
 pub(crate) const REPO_GLYPH: &str = "\u{E943}";
 pub(crate) const SIDE: i32 = 16; // the details pane on / off
+pub(crate) const GIT_SIDE: i32 = 14; // the graph beside the files on / off
 pub(crate) const TABS_PREV: i32 = 17; // scroll overflowing tabs left
 pub(crate) const TABS_NEXT: i32 = 18; // scroll overflowing tabs right
 pub(crate) const SCOPE: i32 = 20; // search scope chip inside the address pill

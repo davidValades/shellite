@@ -203,11 +203,45 @@ impl Palette {
             }
         }
     }
+    /// These colours for the folder windows, which paint everything opaque: what is glass here lies on the plain
+    /// background there. `tint` is that of the settings, none without transparency; see `folder_opacity`.
+    pub fn folders(&self, tint: Option<f32>) -> String {
+        let on = |c: Color| self.solid.mix(c.alpha(1.0), c.a);
+        let mut out = format!("light={}\nopacity={}\n", u8::from(!self.dark), tint.map_or(100, folder_opacity));
+        for (name, c) in [("bg", self.solid), ("line", on(self.line)), ("hover", on(self.glow)), ("active", on(self.track)), ("accent", self.accent), ("text", self.text), ("dim", on(self.dim))] {
+            out += &format!("{name}={}\n", c.hex().trim_start_matches('#'));
+        }
+        out
+    }
+}
+
+/// Percent. There is no blur behind those windows, so the clearest glass still leaves names that can be read.
+fn folder_opacity(tint: f32) -> u8 {
+    (80.0 + 20.0 * ((tint - 0.3) / 0.65).clamp(0.0, 1.0)).round() as u8
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_windows_get_readable_colours_in_both_themes() {
+        for (dark, accent) in [(true, 0xd76689), (true, 0x7aa2f7), (false, 0xfbbf24), (false, 0x10ff80)] {
+            let text = Palette::new(dark, rgb(accent), 0.62).folders(Some(0.62));
+            let get = |name: &str| text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix('=')).unwrap();
+            let colour = |name: &str| Color::parse(get(name)).unwrap();
+            assert_eq!(get("light"), if dark { "0" } else { "1" });
+            for bg in ["bg", "hover", "active"] {
+                assert!(colour("text").contrast(colour(bg)) >= 7.0, "{text}");
+            }
+            assert!(colour("dim").contrast(colour("bg")) >= 4.5, "{text}");
+            assert!(colour("accent").contrast(colour("bg")) >= 3.0, "{text}");
+        }
+    }
+    #[test]
+    fn folder_windows_are_never_too_clear_to_read() {
+        assert_eq!([0.0, 0.3, 0.62, 0.95, 1.0].map(folder_opacity), [80, 80, 90, 100, 100]);
+        assert!(Palette::new(true, rgb(0x7aa2f7), 0.3).folders(None).contains("opacity=100\n"));
+    }
     #[test]
     fn hsl_round_trip() {
         for c in [0x336699, 0xffcc00, 0x10ff80, 0x7f7f7f, 0xd76689] {

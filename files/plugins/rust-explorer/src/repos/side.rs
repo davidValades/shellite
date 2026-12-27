@@ -1,4 +1,5 @@
-//! Beside the list: the graph of the project that is selected, and what to open it with.
+//! Beside the list of projects, the graph of the one that is selected; beside the files of a folder, that of the project the
+//! folder belongs to. And what to open it with.
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 use project::{Content, Item, commit_row};
@@ -6,7 +7,10 @@ use ui::{fill, text, mix, kept_font, ui_face};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Spot { Commit(usize), Open, Editor, Pick, Terminal }
+enum Spot { Commit(usize), Open, Editor, Pick, Terminal, Close }
+
+/// Whose graph it is.
+struct Subject { path: PathBuf, name: String, branch: String, check: Check, folder: bool }
 
 #[derive(Default)]
 struct Side {
@@ -16,6 +20,10 @@ struct Side {
     serial: u64,
     stop: Arc<AtomicBool>,
     state: State,
+    /// Of the project whose files are shown. The list of projects has its own.
+    branch: String,
+    check: Check,
+    read: Option<std::time::Instant>,
     top: usize,
     wheel: i32,
     hot: Option<Spot>,
@@ -34,17 +42,66 @@ fn foot() -> i32 { sc(60) }
 fn row() -> i32 { sc(52) }
 fn fits(r: RECT) -> usize { ((r.bottom - head() - foot()) / row()).max(1) as usize }
 
+/// Switched off for folders with its cross, and on again from the menu. Kept for the next time, as the details pane is.
+fn marker() -> PathBuf { place_file().with_file_name("git-pane-off") }
+thread_local! { static OFF: Cell<Option<bool>> = const { Cell::new(None) }; }
+pub(crate) fn enabled() -> bool {
+    let off = OFF.get().unwrap_or_else(|| marker().exists());
+    OFF.set(Some(off));
+    !off
+}
+/// The menu item and the cross. The details pane has the same place: whoever is asked for last is shown.
+pub(crate) unsafe fn toggle(h: HWND) {
+    let on = !enabled() || crate::details::enabled();
+    OFF.set(Some(!on));
+    let file = marker();
+    if on { let _ = fs::remove_file(file); }
+    else {
+        if let Some(dir) = file.parent() { let _ = fs::create_dir_all(dir); }
+        let _ = fs::write(file, "");
+    }
+    if on && crate::details::enabled() { crate::details::toggle(h); }
+    project::beside_files(h, false);
+}
+
+/// Whether `dir` belongs to the project whose graph is here already. Then it stays while the branch is read again.
+pub(super) fn holds(dir: &Path) -> bool { SIDE.with_borrow(|s| !s.path.as_os_str().is_empty() && dir.starts_with(&s.path)) }
+
+/// How much of `width` it takes beside the files of a folder.
+pub(crate) fn beside_files(width: i32) -> i32 {
+    let here = !WINDOW.get().is_null() && PANEL.get().is_null() && enabled() && !crate::details::enabled() && !project::browsing();
+    if !here || room(width) == 0 { return 0; }
+    // Laying out can happen while the folder is being changed.
+    let dir = ST.with(|s| s.try_borrow().map(|s| s.dir.clone())).unwrap_or_default();
+    if project::root().is_some() || holds(&dir) { room(width) } else { 0 }
+}
+fn room(width: i32) -> i32 { if width < sc(760) { 0 } else { (width / 3).clamp(sc(300), sc(400)) } }
+
+fn subject(p: &Page) -> Option<Subject> {
+    if !PANEL.get().is_null() {
+        let place = *p.shown.get(p.selected)?;
+        let repo = &p.catalog.as_ref()?.rows[place];
+        return Some(Subject { path: repo.path.clone(), name: repo.name.clone(), branch: repo.branch.clone(), check: p.checks[place], folder: false });
+    }
+    // Coming from the list the folder is there before its branch is known again.
+    let (path, branch) = project::root().or_else(|| SIDE.with_borrow(|s| (!s.path.as_os_str().is_empty()).then(|| (s.path.clone(), s.branch.clone()))))?;
+    let name = path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy()).into_owned();
+    Some(Subject { name, branch, check: SIDE.with_borrow(|s| s.check), path, folder: true })
+}
+
 /// How much of `width` it takes; nothing when the list would get too narrow.
 pub(super) fn width(width: i32) -> i32 { if width < sc(700) { 0 } else { (width * 2 / 5).clamp(sc(310), sc(430)) } }
 pub(super) fn shown() -> bool { !WINDOW.get().is_null() && unsafe { IsWindowVisible(WINDOW.get()) != 0 } }
 
 pub(super) unsafe fn create(h: HWND) {
+    if !WINDOW.get().is_null() { return; }
     let inst = GetModuleHandleW(ptr::null());
     let class = w("ShelliteRepositorySide");
     RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: class.as_ptr(),
         hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW), ..Default::default() });
     WINDOW.set(CreateWindowExW(0, class.as_ptr(), w("Git").as_ptr(), WS_CHILD, 0, 0, 0, 0, h, ptr::null_mut(), inst, ptr::null()));
 }
+pub(super) fn exists() -> bool { !WINDOW.get().is_null() }
 pub(super) fn close() {
     let win = WINDOW.replace(ptr::null_mut());
     SIDE.with_borrow(|s| s.stop.store(true, Ordering::Relaxed));
@@ -52,7 +109,7 @@ pub(super) fn close() {
     SIDE.set(Side { serial, ..Default::default() });
     if !win.is_null() { unsafe { DestroyWindow(win); } }
 }
-pub(super) unsafe fn place(x: i32, y: i32, width: i32, height: i32) {
+pub(crate) unsafe fn place(x: i32, y: i32, width: i32, height: i32) {
     let win = WINDOW.get();
     if win.is_null() { return; }
     let before = shown();
@@ -66,17 +123,31 @@ pub(super) fn soon() {
     if shown() { unsafe { SetTimer(WINDOW.get(), SOON, 140, None); } }
     dirty();
 }
-/// Reads the graph of the selected project, unless it is there already.
+/// From the list into the selected project: what is known goes along.
+pub(super) fn keep_for(dir: &Path) -> bool {
+    let known = PAGE.with_borrow(subject).filter(|k| holds(dir) && dir.starts_with(&k.path));
+    let Some(known) = known else { return false };
+    SIDE.with_borrow_mut(|s| { s.branch = known.branch; s.check = known.check; s.read = None; });
+    true
+}
+/// Reads the graph of the project, unless it is there already.
 pub(super) fn load(again: bool) {
     dirty();
     if !shown() { return; }
-    let Some(path) = PAGE.with_borrow(|p| p.path(p.selected)) else { return };
+    let Some(Subject { path, branch, folder, .. }) = PAGE.with_borrow(subject) else { return };
+    let wants_editors = folder && PAGE.with_borrow(|p| p.editors.is_empty());
     let task = SIDE.with_borrow_mut(|s| {
-        if s.path == path && !again { return None; }
+        // Beside files the state has to be read as well, even when the graph has come along from the list.
+        let stale = again || folder && s.read.is_none();
+        if s.path == path && !stale { return None; }
+        // A window that is brought to the front again and again must not start Git each time.
+        if s.path == path && s.read.is_some_and(|t| t.elapsed().as_millis() < 1000) { return None; }
+        s.read = Some(std::time::Instant::now());
+        s.branch = branch;
         s.stop.store(true, Ordering::Relaxed);
         s.serial += 1;
         s.stop = Arc::default();
-        if s.path != path { s.items = Vec::new(); s.top = 0; s.state = State::Loading; }
+        if s.path != path { s.items = Vec::new(); s.top = 0; s.state = State::Loading; s.check = Check::Waiting; }
         s.path = path.clone();
         s.hot = None;
         Some((s.serial, s.stop.clone()))
@@ -84,8 +155,14 @@ pub(super) fn load(again: bool) {
     let Some((serial, stop)) = task else { return };
     let hwnd = unsafe { GetParent(WINDOW.get()) } as isize;
     if std::thread::Builder::new().name("repo-graph".into()).spawn(move || {
-        let content = project::graph_of(&path, &|| stop.load(Ordering::Relaxed));
-        if !stop.load(Ordering::Relaxed) { let _ = wm::ROWS.post(hwnd, listing::Answer::Repos(Update::Graph(serial, content))); }
+        let cancelled = || stop.load(Ordering::Relaxed);
+        let post = |update| !cancelled() && wm::ROWS.post(hwnd, listing::Answer::Repos(update)).is_ok();
+        if !post(Update::Graph(serial, project::graph_of(&path, &cancelled))) || !folder { return; }
+        let state = status::executable().and_then(|git| status::inspect(&git, &path, &cancelled));
+        if post(Update::State(serial, state)) && wants_editors { 
+            let (editors, editor) = editors::find();
+            post(Update::Editors(Found { editors, editor, pending: None }));
+         }
     }).is_err() { received(serial, Content::Failed); }
 }
 pub(super) fn received(serial: u64, content: Content) {
@@ -104,18 +181,31 @@ pub(super) fn received(serial: u64, content: Content) {
     dirty();
 }
 
+pub(super) fn state_received(serial: u64, state: Option<status::Summary>) {
+    SIDE.with_borrow_mut(|s| if s.serial == serial { s.check = state.map_or(Check::Failed, Check::Done); });
+    dirty();
+}
+
+fn cross(r: RECT) -> RECT { rc(r.right - sc(40), sc(10), r.right - sc(12), sc(38)) }
 /// Open, the editor, the arrow beside it, and the terminal.
 fn buttons(r: RECT) -> [(Spot, RECT); 4] {
     let (left, right, gap) = (sc(16), r.right - sc(14), sc(8));
     let (top, bottom) = (r.bottom - sc(48), r.bottom - sc(12));
     let room = right - left - 2 * gap;
-    let (first, last) = (room * 25 / 100, room * 28 / 100);
+    let (first, last) = if PANEL.get().is_null() {
+        // Beside files the pane is narrow, and in some languages "Changes" is a long word: each gets what its text takes.
+        let long = |s: &str| 3 + s.chars().map(|c| if c >= '\u{1100}' { 2 } else { 1 }).sum::<i32>();
+        let (a, b) = (1 + long(project::changes_name()), long(editors::terminal_name()));
+        let words = room - sc(30);
+        (words * a / (a + b + 11), words * b / (a + b + 11))
+    } else { (room * 25 / 100, room * 28 / 100) };
     let middle = (left + first + gap, right - last - gap);
     [(Spot::Open, rc(left, top, left + first, bottom)), (Spot::Editor, rc(middle.0, top, middle.1 - sc(30), bottom)),
      (Spot::Pick, rc(middle.1 - sc(30), top, middle.1, bottom)), (Spot::Terminal, rc(right - last, top, right, bottom))]
 }
 fn hit(r: RECT, x: i32, y: i32) -> Option<Spot> {
     if let Some(b) = buttons(r).iter().find(|b| ui::inside(&b.1, x, y)) { return Some(b.0); }
+    if PANEL.get().is_null() && ui::inside(&cross(r), x, y) { return Some(Spot::Close); }
     if y < head() || y >= r.bottom - foot() { return None; }
     SIDE.with_borrow(|s| {
         let i = s.top + ((y - head()) / row()) as usize;
@@ -124,7 +214,7 @@ fn hit(r: RECT, x: i32, y: i32) -> Option<Spot> {
 }
 
 pub(super) unsafe fn act_editor(h: HWND, pick: bool) {
-    let Some(path) = PAGE.with_borrow(|p| p.path(p.selected)) else { return };
+    let Some(Subject { path, .. }) = PAGE.with_borrow(subject) else { return };
     let (list, place) = PAGE.with_borrow(|p| (p.editors.clone(), p.editor));
     let (list, place) = if pick || list.is_empty() {
         let Some(new) = editors::pick(h, &list, place) else { return };
@@ -135,7 +225,7 @@ pub(super) unsafe fn act_editor(h: HWND, pick: bool) {
     dirty();
 }
 pub(super) unsafe fn act_terminal(h: HWND) {
-    if let Some(path) = PAGE.with_borrow(|p| p.path(p.selected)) { editors::terminal(h, &path); }
+    if let Some(subject) = PAGE.with_borrow(subject) { editors::terminal(h, &subject.path); }
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -163,10 +253,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             InvalidateRect(h, ptr::null(), 0);
         }
         WM_LBUTTONUP => {
-            SetFocus(PANEL.get());
+            SetFocus(focus_target(ST.with_borrow(|s| s.list)));
             let main = GetParent(h);
-            let Some(path) = PAGE.with_borrow(|p| p.path(p.selected)) else { return 0 };
+            let Some(Subject { path, folder, .. }) = PAGE.with_borrow(subject) else { return 0 };
             match hit(r, x, y) {
+                Some(Spot::Close) => toggle(main),
+                Some(Spot::Open) if folder => project::changes(),
                 Some(Spot::Open) => go(main, path),
                 Some(Spot::Editor) => act_editor(main, false),
                 Some(Spot::Pick) => act_editor(main, true),
@@ -174,7 +266,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 Some(Spot::Commit(i)) => {
                     // The graph can still be that of the project selected before.
                     let commit = SIDE.with_borrow(|s| match s.items.get(i) { Some(Item::Commit { hash, .. }) if s.path == path => Some(hash.clone()), _ => None });
-                    if let Some(hash) = commit { project::open_at(&path, hash); go(main, path); }
+                    if let Some(hash) = commit {
+                        project::open_at(&path, hash);
+                        if folder { project::history(); } else { go(main, path); }
+                    }
                 }
                 None => {}
             }
@@ -193,13 +288,17 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
     fill(dc, rc(0, 0, 1, r.bottom), pal().line, 0);
     SetBkMode(dc, TRANSPARENT as i32);
     let old = SelectObject(dc, kept_font(18, 600, ui_face()) as _);
-    let place = p.shown.get(p.selected).copied();
-    let (Some(place), Some(cat)) = (place, &p.catalog) else { SelectObject(dc, old); return };
-    let repo = &cat.rows[place];
+    let Some(repo) = subject(p) else { SelectObject(dc, old); return };
     let right = r.right - sc(14);
-    text(dc, &repo.name, rc(sc(18), sc(11), right, sc(39)), pal().text, DT_LEFT);
+    text(dc, &repo.name, rc(sc(18), sc(11), right - if repo.folder { sc(30) } else { 0 }, sc(39)), pal().text, DT_LEFT);
+    if repo.folder {
+        let b = cross(r);
+        if s.hot == Some(Spot::Close) { fill(dc, b, pal().hover, sc(10)); }
+        SelectObject(dc, kept_font(11, 400, winrust_common::style::icon_face()) as _);
+        text(dc, "\u{E711}", b, pal().dim, DT_CENTER);
+    }
     font(dc, 13, false);
-    let (words, color) = view::state(p.checks[place], true);
+    let (words, color) = view::state(repo.check, true);
     let words_w = project::measure(dc, &words);
     let room = right - sc(18);
     text(dc, &words, rc(sc(18), sc(38), right, sc(60)), color, DT_LEFT);
@@ -212,8 +311,8 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
     let end = r.bottom - foot();
     if s.items.is_empty() || s.path != repo.path {
         let message = match s.state {
-            State::Failed => t!("Нет истории", "No history to show", es: "No se pudo leer el historial"),
-            State::Ready => t!("Нет коммитов", "No commits yet", es: "Todavía no hay commits"),
+            State::Failed => t!("Нет истории", "No history to show", es: "No se pudo leer el historial", cs: "Historii nelze načíst", ja: "履歴を読み込めません", pt: "Não foi possível ler o histórico", zh: "无法读取历史", de: "Verlauf nicht lesbar", fr: "Historique illisible", tr: "Geçmiş okunamadı", tw: "無法讀取歷程記錄", ko: "기록을 읽을 수 없음", uk: "Не вдалося прочитати історію", ar: "تعذّرت قراءة السجل", pl: "Nie można odczytać historii"),
+            State::Ready => t!("Нет коммитов", "No commits yet", es: "Todavía no hay commits", cs: "Zatím žádné commity", ja: "コミットはまだありません", pt: "Ainda não há commits", zh: "还没有提交", de: "Noch keine Commits", fr: "Aucun commit pour l’instant", tr: "Henüz commit yok", tw: "尚無提交", ko: "아직 커밋 없음", uk: "Комітів ще немає", ar: "لا توجد عمليات إيداع بعد", pl: "Nie ma jeszcze commitów"),
             State::Loading => "",
         };
         font(dc, 14, false);
@@ -248,11 +347,12 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
         font(dc, 13, true);
         let short; // its whole name is in the menu
         let label = match spot {
-            Spot::Open => t!("Открыть", "Open", es: "Abrir"),
+            Spot::Open if repo.folder => project::changes_name(),
+            Spot::Open => t!("Открыть", "Open", es: "Abrir", cs: "Otevřít", ja: "開く", pt: "Abrir", zh: "打开", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기", uk: "Відкрити", ar: "فتح", pl: "Otwórz"),
             Spot::Terminal => editors::terminal_name(),
             Spot::Editor => {
                 short = p.editors.get(p.editor).map(|e| e.name.replace("Visual Studio", "VS"));
-                short.as_deref().unwrap_or(t!("Редактор…", "Editor…", es: "Editor…"))
+                short.as_deref().unwrap_or(t!("Редактор…", "Editor…", es: "Editor…", cs: "Editor…", ja: "エディター…", pt: "Editor…", zh: "编辑器…", de: "Editor…", fr: "Éditeur…", tr: "Düzenleyici…", tw: "編輯器…", ko: "편집기…", uk: "Редактор…", ar: "المحرر…", pl: "Edytor…"))
             }
             _ => {
                 SelectObject(dc, kept_font(11, 400, winrust_common::style::icon_face()) as _);
@@ -260,7 +360,7 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
             }
         };
         let ink = if main { ink_on(pal().accent) } else { pal().text };
-        text(dc, label, rc(b.left + sc(6), b.top, b.right - sc(if spot == Spot::Editor { 2 } else { 6 }), b.bottom), ink, DT_CENTER);
+        text(dc, label, rc(b.left + sc(4), b.top, b.right - sc(if spot == Spot::Editor { 0 } else { 4 }), b.bottom), ink, DT_CENTER);
     }
     SelectObject(dc, old);
 }
@@ -283,6 +383,12 @@ mod tests {
             assert!(all.windows(2).all(|p| p[0].1.right <= p[1].1.left) && all[3].1.right < w && all.iter().all(|b| b.1.right - b.1.left >= 30));
         }
         assert_eq!(super::width(500), 0);
+    }
+
+    #[test]
+    fn beside_files_the_list_keeps_most_of_the_room() {
+        assert_eq!(room(759), 0);
+        for w in [760, 880, 1200, 2400] { assert!(room(w) >= 300 && w - room(w) >= 460, "{w}"); }
     }
 
     #[test]

@@ -34,8 +34,9 @@ Shellite finds the editors you have, and you can pick any other program.
 
 ![The history of a project, with the lines of its branches](docs/images/history.png)
 
-Inside a project there are three tabs: *Files*, *Changes* and *History*. Git itself does the reading, and only when you open a tab.
-Looking changes nothing, and it runs no hooks or filters that came with a repository.
+Inside a project there are three tabs: *Files*, *Changes* and *History*. It does not matter how you got there: open any folder that
+belongs to a Git project, and its branches are beside the files. The cross puts them away, *… → Git pane* brings them back. Git itself
+does the reading, in the background. Looking changes nothing, and it runs no hooks or filters that came with a repository.
 
 ![What changed in a file, line by line](docs/images/changes.png)
 

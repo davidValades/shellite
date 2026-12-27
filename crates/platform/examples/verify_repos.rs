@@ -229,7 +229,32 @@ fn main() {
             println!("opened {}", title());
             assert!(title().to_lowercase().ends_with("shellite") && child().is_err());
             shoot(win, &dir.join("opened.png"));
+            // Beside the files of a project is its graph, without the list of projects being open.
+            let beside = || FindWindowExW(Some(win), None, w!("ShelliteRepositorySide"), None).ok().filter(|h| IsWindowVisible(*h).as_bool());
+            let side = beside().expect("the graph beside the files");
+            let edges = |h: HWND| {
+                let mut r = RECT::default();
+                GetWindowRect(h, &mut r).unwrap();
+                r
+            };
+            assert!(IsWindowVisible(list).as_bool() && edges(list).right <= edges(side).left, "the files keep their place");
+            action(32, 0);
+            assert!(beside().is_none(), "switched off");
+            action(32, 0);
+            assert!(beside().is_some(), "and on again");
+            let _ = MoveWindow(win, 50, 50, 700, 620, true);
+            wait(400);
+            assert!(beside().is_none(), "no room for both");
+            let _ = MoveWindow(win, 50, 50, 1120, 760, true);
+            wait(700);
+            let side = beside().expect("there is room again");
+            let area = edges(side);
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(win) as i32;
+            at(side, WM_LBUTTONUP, 40, (area.bottom - area.top) * 96 / dpi - 30);
+            assert!(!IsWindowVisible(list).as_bool() && beside().is_none(), "the first button leads to the changes");
             let project = FindWindowExW(Some(win), None, w!("ShelliteGitProject"), None).expect("Git tabs");
+            at(project, WM_LBUTTONUP, 55, 22);
+            assert!(IsWindowVisible(list).as_bool() && beside().is_some(), "back at the files");
             let click = |x: i32, y: i32| {
                 let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(win) as i32;
                 let point = ((y * dpi / 96) << 16) | (x * dpi / 96);
@@ -288,6 +313,7 @@ fn main() {
             wait(500);
             assert!(title().ends_with("src"), "{}", title());
             assert_eq!(FindWindowExW(Some(win), None, w!("ShelliteGitProject"), None).ok(), Some(project), "the tabs were made again");
+            assert!(beside().is_some(), "a folder further in belongs to it, too");
             shoot(win, &dir.join("inside.png"));
             action(4, 0);
             click(165, 22);

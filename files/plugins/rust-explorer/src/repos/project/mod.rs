@@ -15,6 +15,8 @@ enum Tab { #[default] Files, Changes, History }
 #[derive(Default)]
 struct Project {
     dir: PathBuf,
+    /// Another folder of the project is on its way: that alone is no reason to read Git again.
+    moved: bool,
     root: PathBuf,
     branch: String,
     stop: Arc<AtomicBool>,
@@ -57,8 +59,35 @@ pub(super) fn graph_of(root: &Path, stop: &dyn Fn() -> bool) -> Content { data::
 pub(super) fn lanes(items: &[Item]) -> usize {
     items.iter().map(|i| if let Item::Commit { graph, .. } = i { graph.lanes() } else { 1 }).max().unwrap_or(1)
 }
+/// The project of the folder that is shown, and its branch.
+pub(super) fn root() -> Option<(PathBuf, String)> {
+    if WINDOW.get().is_null() { return None; }
+    PROJECT.with_borrow(|p| Some((p.root.clone(), p.branch.clone())))
+}
+pub(super) fn changes() { switch(Tab::Changes); }
+pub(super) fn history() { switch(Tab::History); }
+pub(super) fn changes_name() -> &'static str { view::name(Tab::Changes) }
+
+/// The details pane was switched on or off: it takes the place of the graph.
+pub(crate) fn details_changed(h: HWND) { if inside() && !browsing() { beside_files(h, false); } }
+
+/// Puts the graph beside the files, or takes it away. `again`: what is there may be out of date.
+pub(super) fn beside_files(h: HWND, again: bool) {
+    if !PANEL.get().is_null() { return; }
+    let wanted = !WINDOW.get().is_null() && side::enabled() && !crate::details::enabled();
+    unsafe {
+        if wanted { side::create(h); } else { side::close(); }
+        layout(h);
+    }
+    if wanted { side::load(again); }
+}
+
 /// The project that is opened next shows this commit in its history.
 pub(super) fn open_at(root: &Path, commit: String) { WANTED.set(Some((root.to_owned(), commit))); }
+
+pub(super) fn window() -> HWND { WINDOW.get() }
+/// Whether the folder that is shown belongs to a project.
+pub(crate) fn inside() -> bool { !WINDOW.get().is_null() }
 
 pub(crate) fn browsing() -> bool { TAB.get() != Tab::Files }
 pub(crate) fn root_label() -> String { PROJECT.with_borrow(|p| p.root.to_string_lossy().into_owned()) }
@@ -68,8 +97,8 @@ pub(crate) fn footer() -> Option<String> {
     Some(PROJECT.with_borrow(|p| {
         if p.loading || p.failed { return String::new(); }
         if p.detail {
-            return if p.patch.clipped { t!("Часть изменений", "Partial preview", es: "Vista previa parcial").into() }
-                else { format!("{} {}", p.len(), t!("стр.", "lines", es: "líneas")) };
+            return if p.patch.clipped { t!("Часть изменений", "Partial preview", es: "Vista previa parcial", cs: "Částečný náhled", ja: "一部のみ表示", pt: "Pré-visualização parcial", zh: "部分预览", de: "Teilweise Vorschau", fr: "Aperçu partiel", tr: "Kısmi önizleme", tw: "部分預覽", ko: "일부만 표시", uk: "Частковий перегляд", ar: "معاينة جزئية", pl: "Podgląd częściowy").into() }
+                else { format!("{} {}", p.len(), t!("стр.", "lines", es: "líneas", cs: "řádků", ja: "行", pt: "linhas", zh: "行", de: "Zeilen", fr: "lignes", tr: "satır", tw: "行", ko: "줄", uk: "рядків", ar: "أسطر", pl: "wierszy")) };
         }
         let count = p.rows.iter().filter(|i| !matches!(i, Item::Previous | Item::Next)).count();
         if TAB.get() == Tab::History && count > 0 { format!("Commits  {} – {}", p.offset + 1, p.offset + count) }
@@ -114,14 +143,18 @@ fn show(tab: Tab) {
 
 pub(crate) fn leaving(h: HWND, next: Option<&Path>) {
     let win = WINDOW.get();
-    if win.is_null() || PROJECT.with_borrow(|p| Some(p.dir.as_path()) == next) { return; }
+    if win.is_null() {
+        // The graph can have come along from the list, for a project that turns out to be none.
+        if PANEL.get().is_null() && side::exists() && !next.is_some_and(side::holds) { side::close(); unsafe { layout(h); } }
+        return;
+    }
+    if PROJECT.with_borrow(|p| Some(p.dir.as_path()) == next) { return; }
     // A folder further in keeps the tabs: taking them away until its branch is read would make the list jump.
     let inside = next.filter(|dir| PROJECT.with_borrow(|p| dir.starts_with(&p.root)));
     let focused = unsafe { GetFocus() } == win;
     if let Some(dir) = inside {
-        PROJECT.with_borrow_mut(|p| p.dir = dir.to_owned());
-        if !browsing() { return; }
-        show(Tab::Files);
+        if browsing() { show(Tab::Files); PROJECT.with_borrow_mut(|p| (p.dir, p.moved) = (dir.to_owned(), true)); }
+        else { return PROJECT.with_borrow_mut(|p| (p.dir, p.moved) = (dir.to_owned(), true)); }
         unsafe {
             layout(h);
             view::sync(win);
@@ -133,6 +166,7 @@ pub(crate) fn leaving(h: HWND, next: Option<&Path>) {
     WINDOW.set(ptr::null_mut());
     TAB.set(Tab::Files);
     PROJECT.set(Project::default());
+    if PANEL.get().is_null() { side::close(); }
     unsafe {
         DestroyWindow(win);
         layout(h);
@@ -143,7 +177,10 @@ pub(crate) fn leaving(h: HWND, next: Option<&Path>) {
 pub(crate) fn detected(h: HWND, dir: PathBuf, repo: Option<(PathBuf, String)>) {
     let Some((root, branch)) = repo else { leaving(h, None); return };
     let (same, switched) = PROJECT.with_borrow(|p| (p.root == root, p.root == root && p.branch != branch));
-    if !same { leaving(h, None); }
+    // The same folder once more is F5, a change in it, or the window coming to the front.
+    let moved = PROJECT.with_borrow_mut(|p| std::mem::take(&mut p.moved));
+    let again = PROJECT.with_borrow(|p| p.dir == dir) && !moved || switched;
+    if !same && !WINDOW.get().is_null() { leaving(h, None); }
     PROJECT.with_borrow_mut(|p| { p.dir = dir; p.root = root; p.branch = branch; });
     if switched && !WINDOW.get().is_null() {
         // Another branch was checked out meanwhile: what the tab shows belongs to the one before.
@@ -155,9 +192,18 @@ pub(crate) fn detected(h: HWND, dir: PathBuf, repo: Option<(PathBuf, String)>) {
             let win = view::create(h);
             if win.is_null() { return; }
             WINDOW.set(win);
-            layout(h);
+        } else if side::exists() == (side::enabled() && !crate::details::enabled()) {
+            // Nothing moves.
+            side::load(again);
+            return wanted();
         }
     }
+    beside_files(h, again);
+    wanted();
+}
+
+/// Shows the commit that was picked in the list of projects.
+fn wanted() {
     let here = PROJECT.with_borrow(|p| WANTED.with_borrow(|w| w.as_ref().is_some_and(|w| w.0 == p.root && w.0 == p.dir)));
     if here { switch(Tab::History); } else { WANTED.set(None); }
 }

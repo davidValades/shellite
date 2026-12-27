@@ -17,8 +17,8 @@ impl Item {
         match self {
             Self::File { path, .. } => path,
             Self::Commit { subject, .. } => subject,
-            Self::Previous => t!("Назад", "Newer commits", es: "Más recientes"),
-            Self::Next => t!("Далее", "Older commits", es: "Más antiguos"),
+            Self::Previous => t!("Назад", "Newer commits", es: "Más recientes", cs: "Novější commity", ja: "新しいコミット", pt: "Commits mais recentes", zh: "更新的提交", de: "Neuere Commits", fr: "Commits plus récents", tr: "Daha yeni commitler", tw: "較新的提交", ko: "최근 커밋", uk: "Новіші коміти", ar: "عمليات إيداع أحدث", pl: "Nowsze commity"),
+            Self::Next => t!("Далее", "Older commits", es: "Más antiguos", cs: "Starší commity", ja: "古いコミット", pt: "Commits mais antigos", zh: "更早的提交", de: "Ältere Commits", fr: "Commits plus anciens", tr: "Daha eski commitler", tw: "較早的提交", ko: "이전 커밋", uk: "Старіші коміти", ar: "عمليات إيداع أقدم", pl: "Starsze commity"),
         }
     }
 }
@@ -115,8 +115,8 @@ fn patch(bytes: &[u8], clipped: bool, commit: bool) -> Patch {
                 out.added += usize::from(sign == Some(&b'+'));
                 out.removed += usize::from(sign == Some(&b'-'));
             } else if header && ["diff --cc ", "index ", "--- ", "+++ "].iter().any(|s| line.starts_with(s)) { continue; }
-            if header && line.starts_with("new file mode ") { t!("Новый файл", "New file", es: "Archivo nuevo").into() }
-            else if header && line.starts_with("deleted file mode ") { t!("Удалённый файл", "Deleted file", es: "Archivo eliminado").into() }
+            if header && line.starts_with("new file mode ") { t!("Новый файл", "New file", es: "Archivo nuevo", cs: "Nový soubor", ja: "新しいファイル", pt: "Arquivo novo", zh: "新文件", de: "Neue Datei", fr: "Nouveau fichier", tr: "Yeni dosya", tw: "新檔案", ko: "새 파일", uk: "Новий файл", ar: "ملف جديد", pl: "Nowy plik").into() }
+            else if header && line.starts_with("deleted file mode ") { t!("Удалённый файл", "Deleted file", es: "Archivo eliminado", cs: "Smazaný soubor", ja: "削除されたファイル", pt: "Arquivo excluído", zh: "已删除的文件", de: "Gelöschte Datei", fr: "Fichier supprimé", tr: "Silinen dosya", tw: "已刪除的檔案", ko: "삭제된 파일", uk: "Видалений файл", ar: "ملف محذوف", pl: "Usunięty plik").into() }
             else { line.replace('\t', "    ") }
         };
         if line.len() > 4096 {

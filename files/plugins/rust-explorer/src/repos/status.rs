@@ -56,11 +56,11 @@ fn command(git: &Path, path: &Path) -> Option<Command> {
     let ceiling = env::join_paths([path.parent()?]).ok()?;
     let mut run = Command::new(git);
     run.arg("-C").arg(path)
-        .args(["--no-optional-locks", "--no-lazy-fetch", "--literal-pathspecs", "--no-pager",
+        .args(["--no-optional-locks", "--literal-pathspecs", "--no-pager",
                "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL", "-c", "log.showSignature=false",
                "-c", "core.quotepath=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false"])
         .env("GIT_CEILING_DIRECTORIES", ceiling)
-        .env("GIT_TERMINAL_PROMPT", "0").env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
+        .env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_LAZY_FETCH", "1").env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .stdin(Stdio::null()).stderr(Stdio::null());
     Some(run)

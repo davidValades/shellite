@@ -41,11 +41,16 @@ pub(super) unsafe fn create(h: HWND) -> HWND {
     let edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
         0, 0, 0, 0, panel, ptr::null_mut(), inst, ptr::null());
     EDIT.set(edit);
-    let hint = t!("Поиск по проекту или ветке", "Find a project or branch", es: "Buscar proyecto o rama");
-    SendMessageW(edit, 0x1501, 1, w(hint).as_ptr() as isize);
+    hint();
     let query = PAGE.with_borrow(|p| p.query.clone());
     if !query.is_empty() { SetWindowTextW(edit, w(&query).as_ptr()); }
     panel
+}
+
+pub(super) fn hint() {
+    let edit = EDIT.get();
+    let hint = t!("Поиск по проекту или ветке", "Find a project or branch", es: "Buscar proyecto o rama", cs: "Najít projekt nebo větev", ja: "プロジェクトまたはブランチを検索", pt: "Buscar projeto ou branch", zh: "查找项目或分支", de: "Projekt oder Branch suchen", fr: "Chercher un projet ou une branche", tr: "Proje veya dal ara", tw: "尋找專案或分支", ko: "프로젝트 또는 브랜치 찾기", uk: "Знайти проєкт або гілку", ar: "البحث عن مشروع أو فرع", pl: "Znajdź projekt lub gałąź");
+    if !edit.is_null() { unsafe { SendMessageW(edit, 0x1501, 1, w(hint).as_ptr() as isize); } }
 }
 
 pub(super) unsafe fn sync(panel: HWND) {
@@ -98,11 +103,11 @@ unsafe fn menu(h: HWND, at: Option<POINT>) {
     let editor = PAGE.with_borrow(|p| p.editors.get(p.editor).map(|e| e.name.clone()));
     let m = CreatePopupMenu();
     use crate::menu::{item, sep, track_at};
-    item(m, 1, "\u{E838}", t!("Открыть", "Open", es: "Abrir"), false);
-    item(m, 2, "\u{E8A7}", t!("Открыть в новой вкладке", "Open in a new tab", es: "Abrir en otra pestaña"), false);
+    item(m, 1, "\u{E838}", t!("Открыть", "Open", es: "Abrir", cs: "Otevřít", ja: "開く", pt: "Abrir", zh: "打开", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기", uk: "Відкрити", ar: "فتح", pl: "Otwórz"), false);
+    item(m, 2, "\u{E8A7}", t!("Открыть в новой вкладке", "Open in a new tab", es: "Abrir en otra pestaña", cs: "Otevřít na nové kartě", ja: "新しいタブで開く", pt: "Abrir em nova guia", zh: "在新标签页中打开", de: "In neuem Tab öffnen", fr: "Ouvrir dans un nouvel onglet", tr: "Yeni sekmede aç", tw: "在新分頁中開啟", ko: "새 탭에서 열기", uk: "Відкрити в новій вкладці", ar: "فتح في علامة تبويب جديدة", pl: "Otwórz w nowej karcie"), false);
     sep(m);
-    if let Some(name) = &editor { item(m, 3, "\u{E943}", &winrust_common::tf!("Открыть в {}", "Open in {}", es: "Abrir en {}", name), false); }
-    item(m, 4, "\u{E70F}", t!("Выбрать редактор…", "Choose the editor…", es: "Elegir editor…"), false);
+    if let Some(name) = &editor { item(m, 3, "\u{E943}", &winrust_common::tf!("Открыть в {}", "Open in {}", es: "Abrir en {}", cs: "Otevřít v {}", ja: "{} で開く", pt: "Abrir no {}", zh: "在 {} 中打开", de: "In {} öffnen", fr: "Ouvrir dans {}", tr: "{} ile aç", tw: "在 {} 中開啟", ko: "{}에서 열기", uk: "Відкрити в {}", ar: "فتح في {}", pl: "Otwórz w {}", name), false); }
+    item(m, 4, "\u{E70F}", t!("Выбрать редактор…", "Choose the editor…", es: "Elegir editor…", cs: "Vybrat editor…", ja: "エディターを選択…", pt: "Escolher o editor…", zh: "选择编辑器…", de: "Editor auswählen…", fr: "Choisir l’éditeur…", tr: "Düzenleyici seç…", tw: "選擇編輯器…", ko: "편집기 선택…", uk: "Вибрати редактор…", ar: "اختيار المحرر…", pl: "Wybierz edytor…"), false);
     item(m, 5, "\u{E756}", editors::terminal_name(), false);
     match track_at(h, m, at) {
         1 => go(h, path),
@@ -232,7 +237,7 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page) {
     text(dc, ui::toolbar_glyph(ui::SEARCH, false), rc(search.left, search.top, search.left + sc(34), search.bottom), pal().dim, DT_CENTER);
     if p.shown.is_empty() {
         SelectObject(dc, kept_font(14, 400, ui_face()) as _);
-        let msg = p.catalog.as_ref().map_or_else(|| t!("Загрузка…", "Loading…", es: "Buscando repositorios…"), catalog::Catalog::empty_message);
+        let msg = p.catalog.as_ref().map_or_else(|| t!("Загрузка…", "Loading…", es: "Buscando repositorios…", cs: "Načítání…", ja: "読み込み中…", pt: "Carregando…", zh: "正在加载…", de: "Wird geladen…", fr: "Chargement…", tr: "Yükleniyor…", tw: "載入中…", ko: "불러오는 중…", uk: "Завантаження…", ar: "جارٍ التحميل…", pl: "Wczytywanie…"), catalog::Catalog::empty_message);
         text(dc, msg, rc(0, first, r.right, first + sc(90)), pal().dim, DT_CENTER);
     }
     if let Some(cat) = &p.catalog {
@@ -245,7 +250,7 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page) {
             match line {
                 Line::Title(pending, n) => {
                     SelectObject(dc, kept_font(13, 400, ui_face()) as _);
-                    let name = if pending { t!("Требует внимания", "Something pending", es: "Con algo pendiente") } else { t!("В порядке", "Up to date", es: "Al día") };
+                    let name = if pending { t!("Требует внимания", "Something pending", es: "Con algo pendiente", cs: "Čeká na vyřízení", ja: "未処理あり", pt: "Com pendências", zh: "有待处理", de: "Etwas offen", fr: "En attente", tr: "Bekleyenler", tw: "有待處理", ko: "처리할 항목", uk: "Потребують уваги", ar: "بانتظار الإجراء", pl: "Do zrobienia") } else { t!("В порядке", "Up to date", es: "Al día", cs: "Aktuální", ja: "最新", pt: "Em dia", zh: "已是最新", de: "Aktuell", fr: "À jour", tr: "Güncel", tw: "已是最新", ko: "최신 상태", uk: "Актуальні", ar: "محدّث", pl: "Aktualne") };
                     text(dc, &format!("{name}   {n}"), rc(b.left + sc(12), b.top + sc(6), b.right, b.bottom), pal().dim, DT_LEFT);
                 }
                 Line::Project(i) => {
@@ -267,16 +272,16 @@ pub(super) fn state(check: Check, all: bool) -> (String, u32) {
     let light = winrust_common::style::style().light();
     let (amber, green) = if light { (0x00_5987, 0x33_7219) } else { (0x53_BFE3, 0x71_C051) };
     let s = match check {
-        Check::Waiting => return (t!("Проверка…", "Checking…", es: "Revisando…").into(), pal().dim),
-        Check::Failed => return (t!("Нет данных", "Unavailable", es: "Sin datos").into(), pal().dim),
+        Check::Waiting => return (t!("Проверка…", "Checking…", es: "Revisando…", cs: "Kontroluje se…", ja: "確認中…", pt: "Verificando…", zh: "正在检查…", de: "Wird geprüft…", fr: "Vérification…", tr: "Denetleniyor…", tw: "檢查中…", ko: "확인 중…", uk: "Перевірка…", ar: "جارٍ الفحص…", pl: "Sprawdzanie…").into(), pal().dim),
+        Check::Failed => return (t!("Нет данных", "Unavailable", es: "Sin datos", cs: "Nedostupné", ja: "データなし", pt: "Indisponível", zh: "不可用", de: "Nicht verfügbar", fr: "Indisponible", tr: "Kullanılamıyor", tw: "無法取得", ko: "데이터 없음", uk: "Немає даних", ar: "غير متاح", pl: "Brak danych").into(), pal().dim),
         Check::Done(s) => s,
     };
     let mut words = Vec::new();
-    if s.conflicts > 0 { words.push(format!("{} {}", s.conflicts, t!("конфл.", "conflicts", es: "en conflicto"))); }
-    else if s.changed > 0 { words.push(format!("{} {}", s.changed, if s.changed == 1 { t!("изменение", "change", es: "cambio") } else { t!("изменений", "changes", es: "cambios") })); }
-    if s.ahead > 0 { words.push(format!("{} {}", s.ahead, t!("отправить", "to push", es: "por subir"))); }
-    if s.behind > 0 { words.push(format!("{} {}", s.behind, t!("получить", "to pull", es: "por bajar"))); }
-    if words.is_empty() { return (t!("Чисто", "Clean", es: "Sin cambios").into(), if all { green } else { pal().dim }); }
+    if s.conflicts > 0 { words.push(format!("{} {}", s.conflicts, t!("конфл.", "conflicts", es: "en conflicto", cs: "konfliktů", ja: "件の競合", pt: "conflitos", zh: "处冲突", de: "Konflikte", fr: "conflits", tr: "çakışma", tw: "項衝突", ko: "개 충돌", uk: "конфліктів", ar: "تعارضات", pl: "konfliktów"))); }
+    else if s.changed > 0 { words.push(format!("{} {}", s.changed, if s.changed == 1 { t!("изменение", "change", es: "cambio", cs: "změna", ja: "件の変更", pt: "alteração", zh: "处更改", de: "Änderung", fr: "modification", tr: "değişiklik", tw: "項變更", ko: "개 변경", uk: "зміна", ar: "تغيير", pl: "zmiana") } else { t!("изменений", "changes", es: "cambios", cs: "změn", ja: "件の変更", pt: "alterações", zh: "处更改", de: "Änderungen", fr: "modifications", tr: "değişiklik", tw: "項變更", ko: "개 변경", uk: "змін", ar: "تغييرات", pl: "zmian") })); }
+    if s.ahead > 0 { words.push(format!("{} {}", s.ahead, t!("отправить", "to push", es: "por subir", cs: "k odeslání", ja: "件プッシュ待ち", pt: "a enviar", zh: "待推送", de: "zu pushen", fr: "à envoyer", tr: "gönderilecek", tw: "待推送", ko: "개 푸시 대기", uk: "надіслати", ar: "للرفع", pl: "do wysłania"))); }
+    if s.behind > 0 { words.push(format!("{} {}", s.behind, t!("получить", "to pull", es: "por bajar", cs: "ke stažení", ja: "件プル待ち", pt: "a receber", zh: "待拉取", de: "zu pullen", fr: "à récupérer", tr: "alınacak", tw: "待提取", ko: "개 풀 대기", uk: "отримати", ar: "للجلب", pl: "do pobrania"))); }
+    if words.is_empty() { return (t!("Чисто", "Clean", es: "Sin cambios", cs: "Beze změn", ja: "変更なし", pt: "Sem alterações", zh: "无更改", de: "Keine Änderungen", fr: "Aucune modification", tr: "Değişiklik yok", tw: "沒有變更", ko: "변경 없음", uk: "Без змін", ar: "بلا تغييرات", pl: "Bez zmian").into(), if all { green } else { pal().dim }); }
     if !all { words.truncate(1); }
     (words.join("  ·  "), if s.conflicts > 0 { ui::error_red() } else if s.changed > 0 { amber } else { project::link() })
 }

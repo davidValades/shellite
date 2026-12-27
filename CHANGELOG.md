@@ -12,12 +12,18 @@ Not released yet.
 - Repositories: all your Git projects under `C:\repos` in one list. What has something pending comes first.
 - One click on a project shows its branches beside the list, two clicks go in. It opens in the editor you choose, or in a terminal.
 - Inside a project there are three tabs: Files, Changes and History. The history shows where branches part and where they meet.
+- The branches are also beside the files of any folder that belongs to a Git project, however you got there.
 - Looking at a repository never changes it, and never runs a program that came with it.
 - A cleaner bar in the folders: cut, copy, paste and the rest are in the menu.
+- The folders look like the bar now. Light or dark, the colour and the transparency under Settings change them too, also those that
+  are open. Whoever has picked a theme of their own in a folder keeps it.
+- They also speak the language you pick in Settings, and everything about Git is in it. Italian, Hungarian and Vietnamese are still
+  missing in the folders, which stay in English there.
 
 ### Fixed
 
 - After an update, the next folder could still open in the version before.
+- Projects showed nothing with a Git older than 2.45.
 
 ## 0.1.1
 

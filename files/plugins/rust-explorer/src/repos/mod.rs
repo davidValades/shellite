@@ -8,7 +8,7 @@ use ui::{pal, sc, rc};
 mod catalog;
 mod editors;
 pub(crate) mod project;
-mod side;
+pub(crate) mod side;
 mod status;
 mod view;
 pub(crate) use catalog::{root, title};
@@ -19,6 +19,9 @@ pub(crate) enum Update {
     Listed(u64, catalog::Catalog, Found),
     Checked(u64, usize, Option<status::Summary>),
     Graph(u64, project::Content),
+    /// Of the project whose files are shown.
+    State(u64, Option<status::Summary>),
+    Editors(Found),
 }
 /// What the worker looks up besides the projects.
 #[derive(Default)]
@@ -43,13 +46,13 @@ fn ago(seconds: i64) -> String {
     use winrust_common::tf;
     let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
     match () {
-        _ if minutes < 1 => t!("сейчас", "now", es: "ahora").into(),
-        _ if hours < 1 => tf!("{} мин назад", "{} min ago", es: "hace {} min", minutes),
-        _ if days < 1 => tf!("{} ч назад", "{} h ago", es: "hace {} h", hours),
-        _ if days == 1 => t!("вчера", "yesterday", es: "ayer").into(),
-        _ if days < 60 => tf!("{} дн. назад", "{} days ago", es: "hace {} días", days),
-        _ if days < 730 => tf!("{} мес. назад", "{} months ago", es: "hace {} meses", days / 30),
-        _ => tf!("{} г. назад", "{} years ago", es: "hace {} años", days / 365),
+        _ if minutes < 1 => t!("сейчас", "now", es: "ahora", cs: "teď", ja: "今", pt: "agora", zh: "刚刚", de: "jetzt", fr: "maintenant", tr: "şimdi", tw: "剛剛", ko: "지금", uk: "щойно", ar: "الآن", pl: "teraz").into(),
+        _ if hours < 1 => tf!("{} мин назад", "{} min ago", es: "hace {} min", cs: "před {} min", ja: "{} 分前", pt: "há {} min", zh: "{} 分钟前", de: "vor {} Min.", fr: "il y a {} min", tr: "{} dk önce", tw: "{} 分鐘前", ko: "{}분 전", uk: "{} хв тому", ar: "قبل {} د", pl: "{} min temu", minutes),
+        _ if days < 1 => tf!("{} ч назад", "{} h ago", es: "hace {} h", cs: "před {} h", ja: "{} 時間前", pt: "há {} h", zh: "{} 小时前", de: "vor {} Std.", fr: "il y a {} h", tr: "{} sa önce", tw: "{} 小時前", ko: "{}시간 전", uk: "{} год тому", ar: "قبل {} س", pl: "{} godz. temu", hours),
+        _ if days == 1 => t!("вчера", "yesterday", es: "ayer", cs: "včera", ja: "昨日", pt: "ontem", zh: "昨天", de: "gestern", fr: "hier", tr: "dün", tw: "昨天", ko: "어제", uk: "учора", ar: "أمس", pl: "wczoraj").into(),
+        _ if days < 60 => tf!("{} дн. назад", "{} days ago", es: "hace {} días", cs: "před {} dny", ja: "{} 日前", pt: "há {} dias", zh: "{} 天前", de: "vor {} Tagen", fr: "il y a {} jours", tr: "{} gün önce", tw: "{} 天前", ko: "{}일 전", uk: "{} дн. тому", ar: "قبل {} يوم", pl: "{} dni temu", days),
+        _ if days < 730 => tf!("{} мес. назад", "{} months ago", es: "hace {} meses", cs: "před {} měs.", ja: "{} か月前", pt: "há {} meses", zh: "{} 个月前", de: "vor {} Monaten", fr: "il y a {} mois", tr: "{} ay önce", tw: "{} 個月前", ko: "{}개월 전", uk: "{} міс. тому", ar: "قبل {} شهر", pl: "{} mies. temu", days / 30),
+        _ => tf!("{} г. назад", "{} years ago", es: "hace {} años", cs: "před {} lety", ja: "{} 年前", pt: "há {} anos", zh: "{} 年前", de: "vor {} Jahren", fr: "il y a {} ans", tr: "{} yıl önce", tw: "{} 年前", ko: "{}년 전", uk: "{} р. тому", ar: "قبل {} سنة", pl: "{} lat temu", days / 365),
     }
 }
 
@@ -185,12 +188,17 @@ fn scan(hwnd: isize, generation: u64, stop: Arc<AtomicBool>) {
 }
 
 pub(crate) fn received(h: HWND, update: Update) {
-    let panel = PANEL.get();
-    if panel.is_null() { return; }
     let update = match update {
         Update::Graph(id, content) => return side::received(id, content),
+        Update::State(id, state) => return side::state_received(id, state),
+        Update::Editors(found) => {
+            PAGE.with_borrow_mut(|p| (p.editors, p.editor) = (found.editors, found.editor));
+            return side::dirty();
+        }
         other => other,
     };
+    let panel = PANEL.get();
+    if panel.is_null() { return; }
     // Whether the list is another one now.
     let moved = PAGE.with_borrow_mut(|page| match update {
         Update::Listed(id, catalog, found) if page.generation == id => {
@@ -232,6 +240,8 @@ pub(crate) fn navigate(h: HWND, dir: &Path) {
             if !panel.is_null() {
                 let focus = GetFocus();
                 let restore = focus == panel || focus == EDIT.get();
+                // Into the selected project its graph stays where it is.
+                let along = side::keep_for(dir);
                 PANEL.set(ptr::null_mut());
                 EDIT.set(ptr::null_mut());
                 PAGE.with_borrow_mut(|p| {
@@ -240,7 +250,7 @@ pub(crate) fn navigate(h: HWND, dir: &Path) {
                     p.catalog = None;
                     (p.checks, p.pending, p.shown, p.lines) = Default::default();
                 });
-                side::close();
+                if !along { side::close(); }
                 DestroyWindow(panel);
                 if restore || GetFocus().is_null() { SetFocus(ST.with_borrow(|s| s.list)); }
             }
@@ -270,6 +280,17 @@ pub(crate) fn navigate(h: HWND, dir: &Path) {
         side::load(true);
         InvalidateRect(panel, ptr::null(), 0);
     }
+}
+
+/// Another language: what is painted follows by itself, these texts are kept by Windows.
+pub(crate) fn reworded(h: HWND) {
+    view::hint();
+    unsafe {
+        SetWindowTextW(h, w(&address_text(&cur_dir())).as_ptr());
+        for child in [PANEL.get(), project::window()] { if !child.is_null() { InvalidateRect(child, ptr::null(), 0); } }
+        if !PANEL.get().is_null() { SetWindowTextW(ST.with_borrow(|s| s.edit), w(&address_text(&cur_dir())).as_ptr()); }
+    }
+    side::dirty();
 }
 
 pub(crate) fn focus_target(list: HWND) -> HWND {
@@ -363,6 +384,22 @@ mod tests {
         assert_eq!(p.path(p.selected), Some("b".into()));
         p.group(vec![false, false]);
         assert_eq!((p.path(p.selected), p.lines.len()), (Some("a".into()), 3));
+    }
+
+    /// Whoever changes the language sees all of this in it, not only the parts that were there before.
+    #[test]
+    fn every_text_is_in_every_language() {
+        let sources = [include_str!("mod.rs"), include_str!("side.rs"), include_str!("view.rs"), include_str!("catalog.rs"), include_str!("editors.rs"),
+            include_str!("project/mod.rs"), include_str!("project/view.rs"), include_str!("project/data.rs")];
+        let mut found = 0;
+        for text in sources.iter().flat_map(|s| s.split(concat!("t", "!(\"")).skip(1).chain(s.split(concat!("tf", "!(\"")).skip(1))) {
+            // Up to where the call ends; other macros that end in a t have no such arms.
+            let call = text.split("\")").next().unwrap_or(text);
+            if !call.contains("es: \"") { continue; }
+            found += 1;
+            for arm in ["cs", "ja", "pt", "zh", "de", "fr", "tr", "tw", "ko", "uk", "ar", "pl"] { assert!(call.contains(&format!("{arm}: \"")), "{arm}: {call}"); }
+        }
+        assert!(found > 40, "{found}");
     }
 
     #[test]

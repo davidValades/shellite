@@ -33,7 +33,7 @@ thread_local! {
     pub(crate) static NAVHOT: Cell<i32> = const { Cell::new(-1) };
     pub(crate) static NAVPINHOT: Cell<bool> = const { Cell::new(false) }; // a folder is dragged over the pane: light "Quick access"
     pub(crate) static NAVSCROLL: Cell<i32> = const { Cell::new(0) }; // px the pane is scrolled down (many drives, #326)
-    pub(crate) static KNOWN_FOLDERS: std::cell::OnceCell<Vec<pins::KnownFolder>> = const { std::cell::OnceCell::new() };
+    pub(crate) static KNOWN_FOLDERS: RefCell<std::cell::OnceCell<Vec<pins::KnownFolder>>> = const { RefCell::new(std::cell::OnceCell::new()) };
     pub(crate) static PIN_COUNT: Cell<usize> = const { Cell::new(0) };
     pub(crate) static NAVDRAG: Cell<Option<(usize, i32, bool)>> = const { Cell::new(None) }; // a pin pressed: (its row, y at the press, being dragged)
     pub(crate) static NAVGAP: Cell<Option<usize>> = const { Cell::new(None) }; // the gap between pins a dragged one would land in
@@ -154,7 +154,7 @@ pub(crate) fn drag_gap(y: i32, range: std::ops::Range<usize>) -> usize {
 }
 
 pub(crate) fn pin_rows() -> Vec<NavItem> {
-    KNOWN_FOLDERS.with(|cell| {
+    KNOWN_FOLDERS.with_borrow(|cell| {
         let folders = cell.get_or_init(pins::known_folders);
         pins::load(folders).into_iter().map(|path| {
             let glyph = match folders.iter().find(|f| pins::same_path(&f.path, &path)) {
@@ -167,18 +167,18 @@ pub(crate) fn pin_rows() -> Vec<NavItem> {
 }
 
 pub fn pin_action(path: &Path) -> Option<pins::Action> {
-    KNOWN_FOLDERS.with(|cell| {
+    KNOWN_FOLDERS.with_borrow(|cell| {
         let folders = cell.get_or_init(pins::known_folders);
         pins::Action::for_path(path, &pins::load(folders))
     })
 }
 
 pub fn save_pin(path: &Path, action: pins::Action) -> std::io::Result<()> {
-    KNOWN_FOLDERS.with(|cell| pins::edit(path, action, cell.get_or_init(pins::known_folders)))
+    KNOWN_FOLDERS.with_borrow(|cell| pins::edit(path, action, cell.get_or_init(pins::known_folders)))
 }
 
 pub fn save_pin_place(path: &Path, to: usize) -> std::io::Result<()> {
-    KNOWN_FOLDERS.with(|cell| pins::move_to(path, to, cell.get_or_init(pins::known_folders)))
+    KNOWN_FOLDERS.with_borrow(|cell| pins::move_to(path, to, cell.get_or_init(pins::known_folders)))
 }
 
 /// The OneDrive folder, when OneDrive is set up for this user.
@@ -239,6 +239,12 @@ pub fn nav_refresh_pins() {
 pub fn nav_refresh() {
     let h = NAVWND.get() as HWND;
     if !h.is_null() { cancel_nav_drag(); nav_init(h); nav_dirty(); }
+}
+
+/// Another language: the folders of Windows are called something else too.
+pub fn nav_reworded() {
+    KNOWN_FOLDERS.with_borrow_mut(|cell| { cell.take(); });
+    nav_refresh();
 }
 
 pub fn nav_window() -> isize { NAVWND.get() }
