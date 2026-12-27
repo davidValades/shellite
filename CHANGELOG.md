@@ -28,6 +28,7 @@ Not released yet.
 - When a name is taken you decide before anything is copied: leave it out, replace it or keep both, for one file or for all of them.
 - The same goes for what is too large for the recycle bin, for a new name that is taken, for dragging with the right button, for the
   checksum of a file, for shutting down and for removing Shellite.
+- Icons move a little when the pointer is over them, in the bar, its panels and the folders. *Settings → Appearance → Motion* turns that off.
 
 ### Changed
 
