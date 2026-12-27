@@ -7,7 +7,7 @@
 
 > **State: 0.1, an experiment.** It is one person's daily computer so far. Expect rough edges.
 > It starts next to Explorer. Doing without Explorer is a switch, and it is off.
-> The programs are not signed yet. Windows Defender has stopped one while it took the place of Explorer.
+> The programs are not signed yet ([code signing policy](docs/CODE-SIGNING.md)). Windows Defender has stopped one while it took the place of Explorer.
 
 ## What it is
 

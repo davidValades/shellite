@@ -29,3 +29,6 @@
 125 ICON "../../assets/icons/explorer/c5.ico"
 126 ICON "../../assets/icons/explorer/c6.ico"
 127 ICON "../../assets/icons/explorer/c7.ico"
+
+// what Windows shows under Properties and in the task manager; build.rs writes it
+#include "version.rc"
