@@ -4,6 +4,7 @@ use crate::util::take;
 use windows::core::*;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::UI::Shell::*;
 
 fn desktop() -> Result<IDesktopWallpaper> {
@@ -48,7 +49,24 @@ pub fn current(x: i32, y: i32) -> Picture {
             Ok(Picture::Colour(c as u8, (c >> 8) as u8, (c >> 16) as u8))
         }
     };
-    read().unwrap_or(Picture::Colour(20, 22, 30))
+    read().unwrap_or_else(|_| written())
+}
+
+/// The same without Explorer, which is the one who answers otherwise: what the settings say, the same for every screen.
+fn written() -> Picture {
+    let of = |key, name| crate::util::reg_text(HKEY_CURRENT_USER, key, name).unwrap_or_default();
+    let path = of(r"Control Panel\Desktop", "WallPaper");
+    // The picture may be gone, but Windows keeps a copy.
+    let copy = std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join(r"Microsoft\Windows\Themes\TranscodedWallpaper").to_string_lossy().into_owned());
+    if let Some(p) = [Some(path.clone()), copy].into_iter().flatten().find(|p| !path.is_empty() && std::path::Path::new(p).is_file()) {
+        return Picture::File(p);
+    }
+    let c: Vec<u8> = of(r"Control Panel\Colors", "Background").split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    if let [r, g, b] = c[..] {
+        Picture::Colour(r, g, b)
+    } else {
+        Picture::Colour(20, 22, 30)
+    }
 }
 
 /// The desktop at `w`×`h`, cropped the way Windows fills the screen.
@@ -79,7 +97,11 @@ fn crop(i: &Pixels, w: u32, h: u32) -> Pixels {
 }
 
 pub fn set(path: &str) -> bool {
-    unsafe { desktop().and_then(|d| d.SetWallpaper(PCWSTR::null(), &HSTRING::from(path))).is_ok() }
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let name = HSTRING::from(path);
+    let how = SPIF_UPDATEINIFILE | SPIF_SENDCHANGE;
+    // The second way does without Explorer.
+    unsafe { desktop().and_then(|d| d.SetWallpaper(PCWSTR::null(), &name)).is_ok() || SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(name.as_ptr() as _), how).is_ok() }
 }
 
 /// Pictures to choose from: next to the current one, in Pictures\Wallpapers, and the ones that come with Windows.

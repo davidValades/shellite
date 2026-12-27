@@ -4,7 +4,10 @@ use crate::guard;
 use smooth_core::session::{Next, Rescue};
 use smooth_platform::{desktop, folders};
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How the process that watches starts the other one.
@@ -14,6 +17,54 @@ pub const TAKEN: i32 = 3;
 
 fn windows(file: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(file)
+}
+
+/// Runs `ShellAppRuntime.exe`, which hosts apps of the Store in place of Explorer from Windows 11 24H2 on. Without it,
+/// neither they nor the settings of Windows open.
+struct Host {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+impl Host {
+    /// It is there when this returns, unless it does not want to be: it has to come before the desktop.
+    fn start() -> Host {
+        desktop::startup_is_ours();
+        let stop = Arc::new(AtomicBool::new(false));
+        let over = stop.clone();
+        let thread = std::thread::spawn(move || {
+            for _ in 0..5 {
+                let Ok(mut p) = Command::new(windows(r"System32\ShellAppRuntime.exe")).spawn() else { return };
+                while !matches!(p.try_wait(), Ok(Some(_)) | Err(_)) {
+                    if over.load(SeqCst) {
+                        let _ = p.kill();
+                        let _ = p.wait();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                // Somebody ended it.
+                std::thread::sleep(Duration::from_secs(1));
+                if over.load(SeqCst) || desktop::taken() {
+                    return;
+                }
+            }
+        });
+        for _ in 0..50 {
+            if desktop::hosted() || thread.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Host { stop, thread: Some(thread) }
+    }
+}
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.stop.store(true, SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 /// The desktop.
@@ -33,8 +84,7 @@ pub fn watch() -> i32 {
     }
     // Checks must not start anything that is not ours.
     let test = std::env::var_os("SMOOTH_TEST").is_some();
-    // Hosts apps of the Store in place of Explorer, from Windows 11 24H2 on.
-    let mut host: Option<Child> = (!test).then(|| Command::new(windows(r"System32\ShellAppRuntime.exe")).spawn().ok()).flatten();
+    let host = (!test).then(Host::start);
     if !test {
         smooth_platform::util::thread("startup", || {
             // They want to find the notification area.
@@ -54,7 +104,7 @@ pub fn watch() -> i32 {
             Err(_) => guard::PANIC,
         };
         if code == TAKEN as u32 {
-            // Explorer was faster.
+            // Explorer was faster. The other one leaves by itself then.
             files.inspect(|exe| folders::give_back(exe));
             return TAKEN;
         }
@@ -64,9 +114,8 @@ pub fn watch() -> i32 {
         }
     }
     files.inspect(|exe| folders::give_back(exe));
-    if let Some(h) = &mut host {
-        let _ = h.kill();
-    }
+    // Or Explorer would find a shell and not become one.
+    drop(host);
     if test {
         eprintln!("Explorer would start now.");
         return 0;

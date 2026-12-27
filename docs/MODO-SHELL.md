@@ -1,6 +1,6 @@
 # Smooth sin Explorer: estado del prototipo
 
-`smooth --shell` convierte a Smooth en el shell de Windows cuando `explorer.exe` no está en ejecución. Es un experimento
+`smooth --shell` pone a Smooth en el lugar de `explorer.exe` cuando este no está en ejecución. Para Windows, el shell pasa a ser `ShellAppRuntime.exe`: sin él no abren Ajustes ni las aplicaciones de la Tienda. El escritorio, la barra y los iconos son de Smooth. Es un experimento
 de esta rama local. Si ya hay un shell activo, el programa no cambia nada y termina con el código 3.
 
 ## Cómo está hecho
@@ -10,7 +10,7 @@ de esta rama local. Si ya hay un shell activo, el programa no cambia nada y term
 | Vigilante | `crates/shell/src/alone.rs` | Arranca el escritorio, lo reinicia si falla y abre Explorer tras tres fallos en un minuto o al salir |
 | Escritorio | `crates/platform/src/desktop.rs` | Ventana de escritorio, fondo por pantalla o extendido, área de trabajo y programas de inicio |
 | Iconos | `crates/platform/src/desk_icons.rs` | Aloja la vista de iconos de Windows, con sus menús, arrastre y papelera. Guarda las posiciones en `desktop.json`, una disposición por cada configuración de pantallas |
-| Carpetas | `smooth-files.exe`, junto a `smooth.exe` | Gestor de archivos `rust-explorer` de [WinRust](https://github.com/HuhDept/WinRust) (MIT o Apache-2.0), compilado sin cambios desde `c0e43e7`. Si falta, se usa Explorer |
+| Carpetas | `smooth-files.exe`, junto a `smooth.exe` | Gestor de archivos `rust-explorer` de [WinRust](https://github.com/HuhDept/WinRust) (MIT o Apache-2.0), compilado sin cambios desde `c0e43e7`. Si [rustyfiles](https://github.com/gelenmedya/rustyfiles) (MIT) está instalado o descomprimido en `rustyfiles\`, se usa ese. Si no hay ninguno, se usa Explorer |
 | Decisiones | `crates/core/src/session.rs` | Reglas de reinicio, líneas de comando, iconos visibles y medidas, con pruebas unitarias |
 | Carpetas que abren otros programas | `crates/platform/src/folders.rs` | Asocia las carpetas a `smooth-files.exe` mientras dura la sesión. Si aun así aparece una ventana de Explorer, la cierra y abre la misma carpeta con `smooth-files.exe` |
 | Teclas | `crates/platform/src/keys.rs` | `Win` con `E`, `R`, `D`, `I`, `X`, `P`, `Tab`, `Mayús+S`, flechas y `Mayús` con flechas, solo sin Explorer |
@@ -32,17 +32,25 @@ de esta rama local. Si ya hay un shell activo, el programa no cambia nada y term
 
 La lista de programas de inicio coincide con lo que Windows lanzó en el último inicio de sesión.
 
+## Comprobado en la sesión real
+
+`prueba-sin-explorer\probar.ps1` cierra Explorer durante unos minutos, deja a Smooth solo y lo devuelve. No cambia el inicio de sesión.
+
+- Explorer vuelve en uno o dos segundos, con el Smooth instalado.
+- Otro programa abre una carpeta, «Mostrar en carpeta» selecciona el archivo en 0,2 s y `explorer.exe /select` acaba en `smooth-files.exe` en unos 2 s, sin que quede ningún Explorer.
+- Ajustes y Microsoft Store abren en 2 s.
+- `Win+D`, `Win+X`, `Win+Tab`, `Win+P` y los avisos de otros programas.
+- Fondo de pantalla e iconos.
+
+Explorer puede quedarse colgado al cerrarse si llevaba pocos minutos abierto. En ese caso, el script lo termina.
+
 ## Sin comprobar
 
-- Teclas, ratón y menús en una pantalla visible. Incluye el menú de `Win+X`, la vista de `Win+Tab` y la ventana de `Win+P`.
-- «Mostrar en carpeta» desde otros programas. En el escritorio aislado abre la carpeta, pero sin seleccionar el archivo y con 20 segundos de espera para quien lo pide. Allí Windows consulta al Explorer de la sesión, así que no sirve como prueba.
-- Programas que ejecutan `explorer.exe` directamente: comprobadas las reglas y la lectura de la ventana, no el cambio completo. Explorer arranca un momento y se cierra.
-- Parpadeo de los iconos: algunas capturas aisladas recogen el fondo ya pintado y los iconos todavía no.
-- Reserva de espacio para la barra: en las pruebas aisladas no se aplica.
-- Ajustes y aplicaciones de la Tienda mediante `ShellAppRuntime.exe`.
-- Notificaciones y bandeja del sistema sin Explorer.
-- Vuelta a Explorer cuando el registro ya no lo tenga como shell.
-- Ahorro real de memoria. El fondo ocupa unos 27 MB fuera de la memoria privada del proceso.
+- Juegos, en especial los que llevan antitrampas.
+- Inicio de sesión directo con Smooth, sin que Explorer haya arrancado antes.
+- Uso durante horas y suspensión del equipo.
+- Uso con dos pantallas a la vez en la sesión real.
+- rustyfiles como gestor de carpetas.
 
 ## Pendiente
 

@@ -367,7 +367,7 @@ pub fn hung(h: isize) -> bool {
 pub fn is_shell(pid: u32) -> bool {
     let mut p = 0;
     unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut p)) };
-    pid == 0 || pid == p
+    pid == 0 || pid == p || crate::desktop::alone() && pid == std::process::id()
 }
 /// End a program, but never the desktop.
 pub fn end_task(pid: u32) -> bool {

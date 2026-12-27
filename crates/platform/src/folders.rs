@@ -191,7 +191,7 @@ fn end_host(pid: u32) {
         let mut shell = 0;
         GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell));
         // Never the one that is the shell, should there be one after all.
-        if shell != std::process::id() || pid == shell {
+        if !crate::desktop::alone() || pid == shell {
             return;
         }
         let Ok(p) = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };

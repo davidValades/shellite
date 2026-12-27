@@ -32,7 +32,29 @@ pub fn alone() -> bool {
 }
 /// Some other program is.
 pub fn taken() -> bool {
-    !unsafe { GetShellWindow() }.is_invalid()
+    !unsafe { GetShellWindow() }.is_invalid() && !hosted()
+}
+/// What runs apps of the Store when Explorer does not. Windows takes it for the shell, and it gives up when somebody else is
+/// that already. It has no desktop, no bar and no icons, so all of those are still ours.
+pub fn hosted() -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid)) };
+    pid != 0 && util::process_path(pid).is_some_and(|p| util::file_stem(&p).eq_ignore_ascii_case("ShellAppRuntime"))
+}
+/// It would start the startup programs, too, and also those that are switched off.
+pub fn startup_is_ours() {
+    let mut session = 0;
+    unsafe {
+        let _ = windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut session);
+        for mark in ["RunStuffHasBeenRun", "StartupHasBeenRun"] {
+            let mut k = HKEY::default();
+            let path = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{session}\{mark}");
+            // Gone when the user signs out, like those of Explorer.
+            if RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(path), None, None, REG_OPTION_VOLATILE, KEY_WRITE, None, &mut k, None).is_ok() {
+                let _ = RegCloseKey(k);
+            }
+        }
+    }
 }
 /// Checks change nothing that reaches beyond their own desktop.
 pub fn testing() -> bool {
@@ -230,6 +252,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_TIMER if w.0 == ICONS_KEPT => {
+                tidy();
                 keep_icons();
                 LRESULT(0)
             }
@@ -259,6 +282,38 @@ unsafe fn set_shell_window(h: HWND) -> bool {
     }
 }
 
+/// What others put back now and then, so it is looked after for as long as the desktop is there.
+fn tidy() {
+    if testing() {
+        return;
+    }
+    unsafe {
+        // The host of the Store apps has a desktop as well, of one colour and across all screens.
+        if hosted() && IsWindowVisible(GetShellWindow()).as_bool() {
+            let _ = ShowWindowAsync(GetShellWindow(), SW_HIDE);
+        }
+        // Without this, minimised windows lie about as little title bars, and nobody reports new ones.
+        let mut m = MINIMIZEDMETRICS { cbSize: size_of::<MINIMIZEDMETRICS>() as u32, ..Default::default() };
+        let size = m.cbSize;
+        let known = SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, size, Some(&mut m as *mut _ as _), Default::default()).is_ok();
+        if known && m.iArrange.0 & ARW_HIDE != ARW_HIDE {
+            m.iArrange = MINIMIZEDMETRICS_ARRANGE(m.iArrange.0 | ARW_HIDE);
+            let _ = SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, size, Some(&mut m as *mut _ as _), Default::default());
+        }
+        // Those that lie there already stay there, unless they are put away.
+        unsafe extern "system" fn away(h: HWND, _: LPARAM) -> BOOL {
+            unsafe {
+                let mut r = RECT::default();
+                if IsWindowVisible(h).as_bool() && IsIconic(h).as_bool() && GetWindowRect(h, &mut r).is_ok() && r.left > -30000 {
+                    let _ = SetWindowPos(h, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                }
+                true.into()
+            }
+        }
+        let _ = EnumWindows(Some(away), LPARAM(0));
+    }
+}
+
 /// Become the shell. `false` if there is one already, or Windows does not agree.
 pub fn begin() -> bool {
     if taken() {
@@ -275,22 +330,13 @@ pub fn begin() -> bool {
         RegisterClassW(&wc);
         let r = everything();
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, class, w!("Program Manager"), WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, Some(hi.into()), None) else { return };
-        if !set_shell_window(h) {
+        if !hosted() && !set_shell_window(h) {
             let _ = DestroyWindow(h);
             return;
         }
         WINDOW.store(id(h), SeqCst);
         ALONE.store(true, SeqCst);
-        if !testing() {
-            // Or minimised windows would lie about as little title bars, and nobody would report new ones.
-            let mut m = MINIMIZEDMETRICS { cbSize: size_of::<MINIMIZEDMETRICS>() as u32, ..Default::default() };
-            let size = m.cbSize;
-            let p = Some(&mut m as *mut _ as *mut core::ffi::c_void);
-            if SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, size, p, Default::default()).is_ok() {
-                m.iArrange = MINIMIZEDMETRICS_ARRANGE(m.iArrange.0 | ARW_HIDE);
-                let _ = SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, size, Some(&mut m as *mut _ as _), Default::default());
-            }
-        }
+        tidy();
         let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
         let _ = tx.send(());
         arrange(h);
@@ -301,9 +347,7 @@ pub fn begin() -> bool {
         if file_manager().is_some() {
             crate::folders::watch(h);
         }
-        if icons.is_some() {
-            SetTimer(Some(h), ICONS_KEPT, EVERY_MS, None);
-        }
+        SetTimer(Some(h), ICONS_KEPT, EVERY_MS, None);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             if icons.as_ref().is_some_and(|i| i.takes(&m)) {
@@ -348,9 +392,19 @@ pub fn reserve(m: &util::Monitor, top: bool, height: i32) {
     }
 }
 
-/// The program that shows folders when Explorer does not: a copy of the file manager of WinRust beside this program.
+/// The program that shows folders when Explorer does not: rustyfiles if the user has it, or else the file manager of WinRust.
+/// Both take a folder, `/select,"file"` and `shell:` places, as Explorer does.
 pub fn file_manager() -> Option<std::path::PathBuf> {
-    Some(std::env::current_exe().ok()?.with_file_name("smooth-files.exe")).filter(|p| p.is_file())
+    let exe = std::env::current_exe().ok()?;
+    let mut all = vec![];
+    // Checks are about what comes with us.
+    if !testing() {
+        // Unpacked beside this program, or installed. Its folder `current` stays where it is when it is brought up to date.
+        all.push(exe.with_file_name("rustyfiles").join(r"current\rustyfiles.exe"));
+        all.extend(std::env::var_os("LOCALAPPDATA").map(|d| std::path::Path::new(&d).join(r"rustyfiles\current\rustyfiles.exe")));
+    }
+    all.push(exe.with_file_name("smooth-files.exe"));
+    all.into_iter().find(|p| p.is_file())
 }
 /// What the shell calls this computer, the page that Explorer starts with, and the recycle bin.
 pub const HOME: &str = "::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}";
@@ -358,13 +412,15 @@ pub const COMPUTER: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 pub const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 /// Show a folder. `false` when there is nothing of ours to do it.
 pub fn folder(path: &str) -> bool {
+    let Some(exe) = file_manager() else { return false };
     let args = match path {
         COMPUTER | HOME => "shell:MyComputerFolder".into(),
-        BIN => "--bin".into(),
+        BIN if exe.ends_with("smooth-files.exe") => "--bin".into(),
+        BIN => "shell:RecycleBinFolder".into(),
         // A quotation mark after a backslash would belong to the path.
         p => format!("\"{}{}\"", p, if p.ends_with('\\') { "\\" } else { "" }),
     };
-    file_manager().is_some_and(|exe| util::run(&exe.to_string_lossy(), &args, false))
+    util::run(&exe.to_string_lossy(), &args, false)
 }
 /// Win+E.
 pub fn files() {
@@ -435,7 +491,8 @@ pub fn tools(names: [String; TOOLS]) {
         let _ = GetCursorPos(&mut p);
         let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut i);
-        let _ = SetForegroundWindow(h);
+        // Without the keyboard, neither Esc nor a click elsewhere would close it.
+        crate::wins::front(id(h));
         let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN, i.rcWork.left + 12, i.rcWork.bottom - 8, None, h, None).0 as usize;
         let _ = DestroyMenu(m);
         let _ = DestroyWindow(h);
