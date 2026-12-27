@@ -1,14 +1,16 @@
 //! Smooth as the shell itself. One process watches, the other one is the desktop. If that one fails too often, or is
 //! told to leave, Explorer starts, so there always is a way back.
-use crate::{entry, guard};
+use crate::{entry, guard, win};
 use smooth_core::session::{Next, Rescue};
 use smooth_platform::{desktop, folders};
-use std::path::PathBuf;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 
 /// How the process that watches starts the other one.
 pub const SHELL: &str = "--shell-run";
@@ -86,6 +88,61 @@ pub fn shell() {
     if REPLACED.load(SeqCst) {
         std::process::exit(UPDATED);
     }
+}
+
+/// What has become of the wish to do without Explorer.
+#[derive(Debug, PartialEq)]
+pub enum Place {
+    Now,
+    /// From the next sign-in on.
+    Later,
+}
+/// How long the desktop has to be there before it counts.
+const LASTS: Duration = Duration::from_secs(3);
+/// Take the place of Explorer, now and whenever this user signs in. `exe` is the copy that stays. Whatever goes wrong,
+/// Explorer is the desktop again afterwards.
+pub fn take_over(exe: &Path) -> Result<Place, String> {
+    entry::enable(exe)?;
+    // Everything the desktop starts would be an administrator, too, without anybody having asked for it.
+    if desktop::testing() || smooth_platform::wins::elevated(std::process::id()) {
+        return Ok(Place::Later);
+    }
+    if !desktop::explorer_is_shell() {
+        // Ours, or that of somebody else.
+        return Ok(if win::there() { Place::Now } else { Place::Later });
+    }
+    if let Some(pid) = win::call(win::Call::Quit) {
+        if !guard::ended(pid, Duration::from_secs(10)) {
+            smooth_platform::wins::end(pid);
+        }
+        // The one who looks after the taskbar gives it back first.
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let _ = desktop::startup_is_due();
+    let start = || Command::new(exe).arg("--shell").creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
+    let up = desktop::end_explorer()
+        && start().is_ok_and(|mut p| {
+            let since = Instant::now();
+            let mut there: Option<Instant> = None;
+            while since.elapsed() < Duration::from_secs(25) && matches!(p.try_wait(), Ok(None)) {
+                // One that fails right after it has shown itself has not made it.
+                there = there.or(Some(Instant::now())).filter(|_| win::there());
+                if there.is_some_and(|t| t.elapsed() >= LASTS) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = p.kill();
+            false
+        });
+    if up {
+        return Ok(Place::Now);
+    }
+    entry::disable();
+    if !desktop::explorer_is_shell() {
+        entry::give_to_explorer();
+    }
+    Err("the desktop did not start, so Explorer is back".into())
 }
 
 /// The one who watches. Returns the exit code. `sign_in`: Windows has started us in place of Explorer.

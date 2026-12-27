@@ -20,6 +20,11 @@ Not released yet.
 - They also speak the language you pick in Settings, and everything about Git is in it. Italian, Hungarian and Vietnamese are still
   missing in the folders, which stay in English there.
 
+### Changed
+
+- The installer goes all the way now: Explorer and the taskbar leave at once, and Shellite is your desktop, also after signing in. Nothing
+  of Windows is deleted. Settings → General brings Explorer back, and an update leaves the choice you have made as it is.
+
 ### Fixed
 
 - After an update, the next folder could still open in the version before.

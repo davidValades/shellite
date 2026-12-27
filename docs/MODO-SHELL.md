@@ -25,6 +25,10 @@
 - Una tarea de Windows revisa la sesión a los 30 segundos. Si no están ni Shellite ni Explorer, borra el valor y abre Explorer.
 - Tres fallos en un minuto, o salir de Shellite: Explorer en la misma sesión.
 
+### Desde el instalador
+
+`install.ps1` llama a `shellite --install --desktop`: copia los archivos, escribe el valor `Shell`, cierra Explorer igual que su orden «Salir de Explorer» y arranca `--shell`. Con `-KeepExplorer` solo pone la barra. Desde una consola de administrador no cambia el escritorio al momento, porque todo lo que se abriese después sería administrador: queda para el siguiente inicio de sesión. Si el escritorio no aparece en 25 segundos, apaga el ajuste y devuelve Explorer.
+
 ## Comprobado en un escritorio aislado
 
 - Registro como shell, barra en dos pantallas y rechazo de una segunda copia.

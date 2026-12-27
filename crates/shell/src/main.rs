@@ -35,7 +35,7 @@ const HELP: &str = "shellite [option]
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
   --restore     bring the Windows taskbar back
-  --install     copy to your programs, with a shortcut
+  --install [--desktop]   copy to your programs, with a shortcut; also take the place of Explorer, now and when signing in
   --uninstall   remove that copy
   --shell       be the desktop yourself, where Explorer is not running (an experiment)
   --desktop on|off   sign in to that instead of Explorer; Shift while signing in brings Explorer
@@ -48,7 +48,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
-    if matches!(first, "--render" | "--shell" | "--desktop" | "--help" | "-h" | "/?" | "--version") {
+    if matches!(first, "--render" | "--shell" | "--desktop" | "--install" | "--help" | "-h" | "/?" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -93,7 +93,7 @@ fn main() {
                 guard::ended(pid, Duration::from_secs(10));
             }
         }
-        "--install" => end(install::install()),
+        "--install" => end(install::install(if arg(1) == install::DESKTOP { install::Then::Desktop } else { install::Then::Bar })),
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),

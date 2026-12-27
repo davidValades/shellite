@@ -65,7 +65,8 @@ fn shortcut() -> PathBuf {
 /// Ask the running copy to leave, and wait until its file is free.
 fn stop(file: &Path) -> Done {
     call(Call::Quit);
-    for _ in 0..60 {
+    // As the desktop it brings Explorer first, which takes a while.
+    for _ in 0..250 {
         if !file.exists() || std::fs::OpenOptions::new().write(true).open(file).is_ok() {
             return Ok(());
         }
@@ -95,8 +96,21 @@ fn bring_along(from: &Path) {
     }
 }
 
+/// Behind `--install`: Explorer goes at once.
+pub const DESKTOP: &str = "--desktop";
+/// How it ends when everything is installed and the bar runs, but Explorer has stayed.
+const EXPLORER_STAYS: i32 = 5;
+/// What follows once the files are in place.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Then {
+    /// The bar, next to Explorer.
+    Bar,
+    /// The whole desktop, without Explorer.
+    Desktop,
+}
+
 /// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
-pub fn install() -> Done {
+pub fn install(then: Then) -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let (from, to) = (exe(), home().join("shellite.exe"));
@@ -133,7 +147,25 @@ pub fn install() -> Done {
         if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
             util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
         }
+    }
+    let mut stays = false;
+    if then == Then::Desktop {
+        match crate::alone::take_over(&to) {
+            Ok(crate::alone::Place::Now) => return Ok(()),
+            Ok(crate::alone::Place::Later) => {}
+            // The bar works without it, so the installation is still good.
+            Err(e) => {
+                eprintln!("{e}");
+                stays = true;
+            }
+        }
+    }
+    // Not a second one, which would only open the settings of the first.
+    if from != to || !crate::win::there() {
         Command::new(&to).spawn().map_err(wrong)?;
+    }
+    if stays {
+        std::process::exit(EXPLORER_STAYS);
     }
     Ok(())
 }

@@ -62,6 +62,33 @@ pub fn explorer_is_shell() -> bool {
     unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid)) };
     pid != 0 && util::process_path(pid).is_some_and(|p| util::file_stem(&p).eq_ignore_ascii_case("explorer"))
 }
+/// Close the Explorer that is the shell, with the folders it shows. Other programs go on. `false`: it is still there.
+pub fn end_explorer() -> bool {
+    if testing() || !explorer_is_shell() {
+        return !taken();
+    }
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid));
+        let Ok(p) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) else { return false };
+        // What "Exit Explorer" does, which hides behind Ctrl, Shift and a right click on the taskbar. Windows does not start it again then.
+        let mut bar = HWND::default();
+        while let Ok(h) = FindWindowExW(None, Some(bar), w!("Shell_TrayWnd"), None) {
+            bar = h;
+            if crate::wins::pid(h) == pid {
+                let _ = PostMessageW(Some(h), WM_USER + 436, WPARAM(0), LPARAM(0));
+                break;
+            }
+        }
+        // One that has only just started may never get done with leaving.
+        if WaitForSingleObject(p, 8000) != WAIT_OBJECT_0 {
+            let _ = TerminateProcess(p, 1);
+            WaitForSingleObject(p, 3000);
+        }
+        let _ = CloseHandle(p);
+    }
+    !explorer_is_shell()
+}
 /// It would start the startup programs, too, and also those that are switched off.
 pub fn startup_is_ours() {
     let mut session = 0;
@@ -587,19 +614,23 @@ pub fn startup_list() -> Vec<(String, String)> {
     }
     out
 }
-/// Start them, but only once each time somebody signs in.
-pub fn startup() {
+/// `true` the first time since the user has signed in. Explorer has started them already when it was the shell until now.
+pub fn startup_is_due() -> bool {
     unsafe {
         let (mut k, mut how) = (HKEY::default(), REG_CREATE_KEY_DISPOSITION::default());
         // This key is gone by itself when the user signs out.
         let made = RegCreateKeyExW(HKEY_CURRENT_USER, w!(r"Software\Shellite Session"), None, None, REG_OPTION_VOLATILE, KEY_WRITE, None, &mut k, Some(&mut how));
         if made.is_err() {
-            return;
+            return false;
         }
         let _ = RegCloseKey(k);
-        if how != REG_CREATED_NEW_KEY {
-            return;
-        }
+        how == REG_CREATED_NEW_KEY
+    }
+}
+/// Start them, but only once each time somebody signs in.
+pub fn startup() {
+    if !startup_is_due() {
+        return;
     }
     let start = |line: &str| {
         let (program, args) = session::split(line);
