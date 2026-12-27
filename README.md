@@ -44,8 +44,6 @@ Ryzen 7 PRO 6850U, 32 GB, NVMe, Windows 11 build 26300, one 1440p screen, 27 Dec
 
 ## Install
 
-> The first release is not out yet. Until then, [build it](#build-it).
-
 In PowerShell, without administrator rights:
 
 ```powershell

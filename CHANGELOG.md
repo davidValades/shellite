@@ -5,13 +5,15 @@ those who use Shellite: what they will notice, in plain words.
 
 ## 0.1.0
 
-The first version of Shellite, on top of Smooth 0.6.0.
+The first version of Shellite, on top of Smooth 0.6.0. **It is an experiment**: so far it has run on one computer. It starts next to
+Explorer, and doing without Explorer is a switch that is off. The programs are not signed, so Windows may warn about them.
 
 ### New
 
 - Signing in without Explorer: a desktop with wallpaper, icons, trash, startup programs, notifications and the usual keys.
 - Several ways back to Explorer, some of which do not need Shellite at all.
-- A file manager of its own, and rustyfiles in its place for those who want it.
+- A file manager of its own, and rustyfiles in its place for those who want it. Its next window is ready before you ask for it, and
+  many small files are copied much faster.
 - An island for temperatures and fans.
 
 What follows is the history of Smooth.

@@ -35,8 +35,6 @@ Lo mide [`bench/bench.ps1`](bench/bench.ps1). Pruébalo en el tuyo y cuéntalo, 
 
 ## Instalar
 
-> Aún no hay una versión publicada.
-
 En PowerShell, sin permisos de administrador:
 
 ```powershell
