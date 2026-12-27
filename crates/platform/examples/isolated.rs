@@ -256,7 +256,29 @@ fn program(home: &std::path::Path) {
     println!("  ended {:?}: {}", code(&p, 15), std::fs::read_to_string(out).unwrap_or_default().trim());
 }
 
+// A separate path: no shell process, file associations or input on the interactive desktop.
+fn virtual_desktops() {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
+    unsafe {
+        let d = CreateDesktopW(&HSTRING::from(NAME), None, None, Default::default(), GENERIC_ALL.0, None).expect("desktop");
+        SetThreadDesktop(d).expect("isolated thread");
+        assert!(GetShellWindow().is_invalid());
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let h = CreateWindowExW(Default::default(), w!("STATIC"), w!("Shellite test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 200, None, None, None, None).unwrap();
+        match CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER) {
+            Ok(manager) => println!("No shell. Current: {:?}, desktop: {:?}", manager.IsWindowOnCurrentVirtualDesktop(h), manager.GetWindowDesktopId(h)),
+            Err(error) => println!("No shell. VirtualDesktopManager: {error:?}"),
+        }
+        DestroyWindow(h).unwrap();
+        CoUninitialize();
+    }
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--virtual-desktops") {
+        return std::thread::spawn(virtual_desktops).join().unwrap();
+    }
     if std::env::args().nth(1).as_deref() == Some("--open") {
         return other(&std::env::args().nth(2).unwrap_or_default());
     }
