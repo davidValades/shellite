@@ -95,10 +95,6 @@ fn main() {
             }
             true.into()
         }
-        for h in [Some(h), Some(icons.window), FindWindowExW(Some(icons.window), None, w!("SysListView32"), None).ok()].into_iter().flatten() {
-            println!("window {h:?}");
-            EnumPropsExW(h, Some(prop), LPARAM(0));
-        }
         desk_menu::begin(&icons);
         if let (Some(dir), Some(desk)) = (pictures, desk) {
             let (view, main) = (id(icons.window), id(h));
@@ -213,6 +209,11 @@ fn main() {
                     Ok(e)
                 };
                 println!("dropped {:?}", run());
+                for h in [Some(h), Some(icons.window), FindWindowExW(Some(icons.window), None, w!("SysListView32"), None).ok()].into_iter().flatten() {
+                    println!("window {h:?}");
+                    EnumPropsExW(h, Some(prop), LPARAM(0));
+                }
+
                 continue;
             }
             if m.message == NAME {

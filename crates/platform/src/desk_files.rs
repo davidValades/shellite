@@ -536,52 +536,19 @@ mod tests {
         assert!(file.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
-    /// A file larger than any bin takes no room on the disk while nothing is in it.
+    /// A file larger than any bin takes no room on the disk while nothing is in it. To the shell it must not get: it would ask, but
+    /// in its own words, and without `FOF_WANTNUKEWARNING` it would delete the file without a word.
     #[test]
     #[ignore = "needs a drive with NTFS and a bin"]
-    fn what_the_bin_does_not_take_is_never_lost_without_a_question() {
-        use windows::Win32::System::StationsAndDesktops::*;
+    fn what_the_bin_does_not_take_is_known_before() {
         let dir = folder("large");
         let file = dir.join("large.bin");
         let fsutil = |a: &[&str], end: &str| std::process::Command::new("fsutil").args(a).arg(&file).args((!end.is_empty()).then_some(end)).status().unwrap().success();
         assert!(fsutil(&["file", "createnew"], "1") && fsutil(&["sparse", "setflag"], ""));
         std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(4 << 40).unwrap();
-        let ours = bin::takes(&file);
-        // And without us, Windows asks: on a desktop that nobody sees, where that question is only looked for.
-        let desk = unsafe { CreateDesktopW(w!("ShelliteBinTest"), None, None, Default::default(), 0x01FF, None) }.unwrap();
-        let (p, on) = (file.clone(), desk.0 as isize);
-        let work = std::thread::spawn(move || unsafe {
-            SetThreadDesktop(HDESK(on as _)).unwrap();
-            let _ = OleInitialize(None);
-            delete_all(&[p], false)
-        });
-        unsafe extern "system" fn close(h: HWND, l: LPARAM) -> BOOL {
-            unsafe {
-                let mut class = [0u16; 32];
-                GetClassNameW(h, &mut class);
-                let class = util::text(&class);
-                if IsWindowVisible(h).as_bool() && !class.starts_with("UAC") {
-                    let asked = &mut *(l.0 as *mut Vec<String>);
-                    if !asked.contains(&class) {
-                        asked.push(class);
-                    }
-                    let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
-                }
-            }
-            true.into()
-        }
-        let mut asked: Vec<String> = vec![];
-        for _ in 0..40 {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            if work.is_finished() {
-                break;
-            }
-            let _ = unsafe { EnumDesktopWindows(Some(desk), Some(close), LPARAM(&raw mut asked as isize)) };
-        }
-        let end = work.is_finished().then(|| work.join().unwrap());
-        let there = file.exists();
+        let takes = [bin::takes(&dir.join("b.txt")), bin::takes(&dir.join("folder")), bin::takes(&file)];
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(!ours && there && !asked.is_empty(), "ours {ours}, there {there}, asked {asked:?}, {end:?}");
+        assert_eq!(takes, [true, true, false]);
     }
     #[test]
     fn only_some_names_are_asked_about() {
