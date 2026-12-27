@@ -222,7 +222,9 @@ impl Door {
             let mut k = k;
             if self.right.get() {
                 k = LEFT;
-                match self.choose(at) {
+                let c = self.choose(at);
+                eprintln!("DBG choice {c}");
+                match c {
                     COPY => k |= MK_CONTROL,
                     MOVE if held.is_some() => {}
                     MOVE => k |= MK_SHIFT,
@@ -239,6 +241,7 @@ impl Door {
             let k = if k.contains(MK_RBUTTON) { k } else { k | LEFT };
             let mut will = allowed;
             self.desktop.DragOver(k, *at, &mut will)?;
+            eprintln!("DBG k {k:?} will {will:?}");
             let cut = will & DROPEFFECT_MOVE != DROPEFFECT_NONE;
             if !k.contains(MK_RBUTTON) && (cut || will & DROPEFFECT_COPY != DROPEFFECT_NONE) && desk_files::arrive(&self.paths(), cut, || {}) {
                 // Whoever it comes from has nothing left to do.

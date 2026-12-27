@@ -136,6 +136,11 @@ fn main() {
                     println!("in the folder: {:?}", std::fs::read_to_string(folder.join(&tries()[0])));
                     let _ = std::fs::remove_dir_all(&folder);
                     std::thread::sleep(Duration::from_secs(1));
+                    post(hwnd(main), DROP, 2);
+                    std::thread::sleep(Duration::from_secs(2));
+                    println!("with the left button: {:?}", on(&tries()[0]));
+                    drop_file(&desktop().join(&tries()[0]));
+                    std::thread::sleep(Duration::from_secs(1));
                     post(hwnd(main), DROP, 0);
                     look("dropped");
                     menu(1);
@@ -219,6 +224,9 @@ fn main() {
                         }
                         let _ = ClientToScreen(icons.window, &mut p);
                         (at, keys) = (POINTL { x: p.x + 24, y: p.y + 24 }, MK_LBUTTON | MK_CONTROL);
+                    }
+                    if m.wParam.0 == 2 {
+                        keys = MK_LBUTTON | MK_CONTROL;
                     }
                     t.DragEnter(&o, keys, at, &mut e)?;
                     t.DragOver(keys, at, &mut e)?;
