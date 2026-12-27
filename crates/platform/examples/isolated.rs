@@ -2,6 +2,9 @@
 //! touched: windows, keys and messages of one desktop do not reach another.
 //!
 //!     cargo run -p smooth-platform --example isolated -- target\fast\smooth.exe
+//!
+//! With `--folders` after it, other programs open folders there as well. For that, folders belong to `smooth-files.exe` in
+//! all of the user's session until the check is over.
 use smooth_platform::util::{hwnd, id, text};
 use smooth_platform::wins::{snap, throw, Arrow};
 use std::time::Duration;
@@ -139,12 +142,56 @@ fn icons(home: &std::path::Path) {
                 let _ = PostMessageW(Some(list), m, WPARAM(0x0D), LPARAM(1));
             }
             std::thread::sleep(Duration::from_secs(4));
-            files(picture);
+            files_shown(picture);
         }
     }
 }
+/// What Windows starts for a folder.
+fn opens(kind: PCWSTR) -> String {
+    use windows::Win32::UI::Shell::*;
+    let (mut b, mut n) = ([0u16; 600], 600);
+    let _ = unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_COMMAND, kind, w!("open"), Some(PWSTR(b.as_mut_ptr())), &mut n) };
+    text(&b)
+}
+/// Another program, which is this one again, opens folders. "Show in folder" cannot be seen here: whoever asks for it looks
+/// at the windows that the Explorer of the session knows, and it knows none of this desktop.
+fn others(exe: &str) {
+    use smooth_platform::folders;
+    let files = std::path::Path::new(exe).with_file_name("smooth-files.exe");
+    println!("  taken over: {}", folders::take_over(&files));
+    let all = [w!("Directory"), w!("Drive"), w!("Folder")].map(opens);
+    println!("  {all:?}");
+    // Otherwise a window would open on the desktop in use.
+    if all.iter().all(|c| c.contains("smooth-files.exe")) {
+        let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        for what in [r"C:\Windows\Web", r"C:\"] {
+            let p = start(&me, &format!("--open {what}"));
+            std::thread::sleep(Duration::from_secs(4));
+            files_shown("isolated-open.png");
+            println!("  it ended with {:?}", code(&p, 5));
+        }
+    }
+    folders::give_back(&files);
+    println!("  given back: {}", opens(w!("Directory")));
+}
+fn other(what: &str) {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::*;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let what = HSTRING::from(what);
+        let mut i = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpFile: PCWSTR(what.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        std::process::exit(ShellExecuteExW(&mut i).map_or_else(|e| e.code().0, |_| 0));
+    }
+}
 /// The window with a folder in it, which is closed afterwards.
-fn files(picture: &str) {
+fn files_shown(picture: &str) {
     unsafe {
         match FindWindowW(w!("RustExplorer"), None).or_else(|_| FindWindowW(w!("RxBin"), None)) {
             Ok(h) => {
@@ -210,6 +257,10 @@ fn program(home: &std::path::Path) {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--open") {
+        return other(&std::env::args().nth(2).unwrap_or_default());
+    }
+    let folders = std::env::args().nth(2).as_deref() == Some("--folders");
     let exe = std::env::args().nth(1).expect("path of smooth.exe");
     let exe = std::fs::canonicalize(exe).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string();
     let home = std::env::temp_dir().join("smooth-isolated");
@@ -232,6 +283,10 @@ fn main() {
         desktop(std::path::Path::new("isolated.png"));
         println!("icons and folders");
         icons(&home);
+        if folders {
+            println!("folders that others open");
+            others(&exe);
+        }
         println!("a program");
         program(&home);
         println!("  now {:.1} MB private", private(first));

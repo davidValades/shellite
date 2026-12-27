@@ -223,6 +223,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 SetTimer(Some(h), ARRANGE, 300, None);
                 LRESULT(0)
             }
+            WM_TIMER if w.0 == crate::folders::TIMER => {
+                if !crate::folders::follow() {
+                    let _ = KillTimer(Some(h), crate::folders::TIMER);
+                }
+                LRESULT(0)
+            }
             WM_TIMER if w.0 == ICONS_KEPT => {
                 keep_icons();
                 LRESULT(0)
@@ -292,6 +298,9 @@ pub fn begin() -> bool {
         ICONS.store(icons.as_ref().map_or(0, |i| id(i.window)), SeqCst);
         DESK.with_borrow_mut(|d| d.icons = icons.clone());
         arrange(h);
+        if file_manager().is_some() {
+            crate::folders::watch(h);
+        }
         if icons.is_some() {
             SetTimer(Some(h), ICONS_KEPT, EVERY_MS, None);
         }
@@ -340,16 +349,17 @@ pub fn reserve(m: &util::Monitor, top: bool, height: i32) {
 }
 
 /// The program that shows folders when Explorer does not: a copy of the file manager of WinRust beside this program.
-fn file_manager() -> Option<std::path::PathBuf> {
+pub fn file_manager() -> Option<std::path::PathBuf> {
     Some(std::env::current_exe().ok()?.with_file_name("smooth-files.exe")).filter(|p| p.is_file())
 }
-/// What the shell calls this computer and the recycle bin.
+/// What the shell calls this computer, the page that Explorer starts with, and the recycle bin.
+pub const HOME: &str = "::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}";
 pub const COMPUTER: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 pub const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 /// Show a folder. `false` when there is nothing of ours to do it.
 pub fn folder(path: &str) -> bool {
     let args = match path {
-        COMPUTER => "shell:MyComputerFolder".into(),
+        COMPUTER | HOME => "shell:MyComputerFolder".into(),
         BIN => "--bin".into(),
         // A quotation mark after a backslash would belong to the path.
         p => format!("\"{}{}\"", p, if p.ends_with('\\') { "\\" } else { "" }),
@@ -364,10 +374,13 @@ pub fn files() {
     // Not `explorer.exe` by itself: without another shell around it would want to be one.
     util::open("shell:MyComputerFolder");
 }
+/// The same with a file in it that is selected.
+pub fn select(path: &str) -> bool {
+    file_manager().is_some_and(|exe| util::run(&exe.to_string_lossy(), &format!("/select,\"{path}\""), false))
+}
 /// Show a file selected in its folder.
 pub fn reveal(path: &str) {
-    if let Some(exe) = file_manager() {
-        util::run(&exe.to_string_lossy(), &format!("/select,\"{path}\""), false);
+    if select(path) {
         return;
     }
     unsafe {

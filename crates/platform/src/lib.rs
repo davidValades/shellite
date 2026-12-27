@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod desk_icons;
 pub mod desktop;
 pub mod files;
+pub mod folders;
 pub mod image;
 pub mod keys;
 pub mod media;

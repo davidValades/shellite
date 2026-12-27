@@ -1,0 +1,231 @@
+//! Folders that other programs open, without Explorer.
+//!
+//! They have three ways. Most ask Windows to open the folder: `take_over` answers that for as long as the user is signed in.
+//! "Show in folder" looks for a window that shows the folder and opens one if there is none: the file manager makes itself
+//! known for that. Some start `explorer.exe` themselves: `Guests` closes the window that comes of it, and ours opens instead.
+//!
+//! How to catch those windows is learned from WinRust (<https://github.com/HuhDept/WinRust>, MIT or Apache-2.0).
+use crate::util::{self, hwnd, id, text};
+use smooth_core::session::{self, Guest, Shown};
+use std::cell::RefCell;
+use std::path::Path;
+use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
+use std::time::{Duration, Instant};
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const KINDS: [&str; 3] = ["Directory", "Drive", "Folder"];
+
+fn verb(kind: &str) -> String {
+    format!(r"Software\Classes\{kind}\shell")
+}
+fn make(path: &str, how: REG_OPEN_CREATE_OPTIONS) -> bool {
+    unsafe {
+        let mut k = HKEY::default();
+        let r = RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(path), None, None, how, KEY_WRITE, None, &mut k, None);
+        r.is_ok() && RegCloseKey(k).is_ok()
+    }
+}
+fn changed() {
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}
+/// Open folders with this program. The entries are gone by themselves when the user signs out, whatever happens to us, and
+/// those of another file manager stay as they are. Returns for how many kinds of folders it is so.
+pub fn take_over(exe: &Path) -> usize {
+    let exe = exe.to_string_lossy();
+    let mut n = 0;
+    for kind in KINDS {
+        let shell = verb(kind);
+        let command = format!(r"{shell}\open\command");
+        if util::reg_keys(HKEY_CURRENT_USER, &shell).iter().any(|k| k.eq_ignore_ascii_case("open")) {
+            if !util::reg_text(HKEY_CURRENT_USER, &command, "").is_some_and(|c| session::same_program(&c, &exe)) {
+                continue;
+            }
+        } else if !make(&shell, REG_OPTION_NON_VOLATILE) || !make(&command, REG_OPTION_VOLATILE) {
+            continue;
+        }
+        // While there is a `DelegateExecute`, also the one for all users, Windows does not look at the command.
+        let set = |name, value: &str| util::reg_set_text(HKEY_CURRENT_USER, &command, name, value).is_ok();
+        n += usize::from(set("", &format!("\"{exe}\" \"%1\"")) && set("DelegateExecute", ""));
+    }
+    changed();
+    n
+}
+/// As it was.
+pub fn give_back(exe: &Path) {
+    for kind in KINDS {
+        let open = format!(r"{}\open", verb(kind));
+        if util::reg_text(HKEY_CURRENT_USER, &format!(r"{open}\command"), "").is_some_and(|c| session::same_program(&c, &exe.to_string_lossy())) {
+            util::reg_delete_tree(HKEY_CURRENT_USER, &open);
+        }
+    }
+    changed();
+}
+
+/// The timer of the desktop that follows the windows of Explorer.
+pub const TIMER: usize = 3;
+static OWNER: AtomicIsize = AtomicIsize::new(0);
+thread_local! {
+    static GUESTS: RefCell<Vec<(isize, Instant)>> = const { RefCell::new(vec![]) };
+    /// Shown again, which is no reason to look at them once more.
+    static KEPT: RefCell<Vec<isize>> = const { RefCell::new(vec![]) };
+}
+
+fn is_explorers(h: HWND) -> bool {
+    let mut c = [0u16; 32];
+    unsafe { GetClassNameW(h, &mut c) };
+    text(&c) == "CabinetWClass"
+}
+unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, h: HWND, what: i32, child: i32, _: u32, _: u32) {
+    if what != OBJID_WINDOW.0 || child != 0 || !is_explorers(h) {
+        return;
+    }
+    let known = KEPT.with_borrow_mut(|k| {
+        k.retain(|w| unsafe { IsWindow(Some(hwnd(*w))) }.as_bool());
+        k.contains(&id(h))
+    });
+    if known {
+        return;
+    }
+    unsafe {
+        let _ = ShowWindow(h, SW_HIDE);
+        GUESTS.with_borrow_mut(|g| {
+            if !g.iter().any(|(w, _)| *w == id(h)) {
+                g.push((id(h), Instant::now()));
+            }
+        });
+        SetTimer(Some(hwnd(OWNER.load(SeqCst))), TIMER, 50, None);
+    }
+}
+/// Look out for windows of Explorer. The thread must go on handling messages, and `owner` hands on its `TIMER` to `follow`.
+pub fn watch(owner: HWND) {
+    OWNER.store(id(owner), SeqCst);
+    unsafe { SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(shown), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+}
+
+/// What that window shows so far.
+fn look(h: isize) -> Option<Shown> {
+    unsafe {
+        let all: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
+        for i in 0..all.Count().ok()? {
+            let Some(b) = all.Item(&VARIANT::from(i)).ok().and_then(|d| d.cast::<IWebBrowser2>().ok()) else { continue };
+            if b.HWND().ok().map(|w| w.0) != Some(h) {
+                continue;
+            }
+            let view: IShellFolderViewDual = b.Document().ok()?.cast().ok()?;
+            let folder = view.Folder().ok()?.cast::<Folder2>().ok()?.Self_().ok()?.Path().ok()?.to_string();
+            let chosen = view.SelectedItems().ok().and_then(|s| s.Item(&VARIANT::from(0)).ok()?.Path().ok()).map(|p| p.to_string());
+            return Some(Shown { real: Path::new(&folder).is_dir(), folder, chosen });
+        }
+    }
+    None
+}
+/// One turn of the timer. `false` when there is nothing left to follow.
+pub fn follow() -> bool {
+    let mut left = vec![];
+    for (h, since) in GUESTS.take() {
+        if !unsafe { IsWindow(Some(hwnd(h))) }.as_bool() {
+            continue;
+        }
+        let ours = match session::guest(look(h).as_ref(), since.elapsed().as_millis() as u64) {
+            Guest::Wait => {
+                left.push((h, since));
+                continue;
+            }
+            Guest::Folder(f) => crate::desktop::folder(&f),
+            Guest::Reveal(f) => crate::desktop::select(&f),
+            Guest::Keep => false,
+        };
+        if ours {
+            end(h);
+        } else {
+            KEPT.with_borrow_mut(|k| k.push(h));
+            unsafe {
+                let _ = ShowWindow(hwnd(h), SW_SHOW);
+            }
+        }
+    }
+    GUESTS.with_borrow_mut(|g| {
+        g.extend(left);
+        !g.is_empty()
+    })
+}
+
+/// Close it, and the Explorer that was started just for it: it would stay for nothing.
+fn end(h: isize) {
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd(h), Some(&mut pid));
+        let _ = PostMessageW(Some(hwnd(h)), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+    util::thread("guest", move || {
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_millis(50));
+            if !unsafe { IsWindow(Some(hwnd(h))) }.as_bool() {
+                // It may be about to show another one.
+                std::thread::sleep(Duration::from_millis(500));
+                return end_host(pid);
+            }
+        }
+    });
+}
+unsafe extern "system" fn busy(h: HWND, l: LPARAM) -> BOOL {
+    unsafe {
+        let (pid, found) = &mut *(l.0 as *mut (u32, bool));
+        let mut p = 0;
+        GetWindowThreadProcessId(h, Some(&mut p));
+        // A copy under way has a window, too.
+        *found |= p == *pid && (IsWindowVisible(h).as_bool() || is_explorers(h));
+        BOOL::from(!*found)
+    }
+}
+fn end_host(pid: u32) {
+    unsafe {
+        let mut shell = 0;
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell));
+        // Never the one that is the shell, should there be one after all.
+        if shell != std::process::id() || pid == shell {
+            return;
+        }
+        let Ok(p) = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };
+        let explorer = format!(r"{}\explorer.exe", std::env::var("SystemRoot").unwrap_or_default());
+        let mut state = (pid, false);
+        let _ = EnumWindows(Some(busy), LPARAM(&mut state as *mut _ as isize));
+        if !state.1 && util::process_path(pid).is_some_and(|p| p.eq_ignore_ascii_case(&explorer)) {
+            let _ = TerminateProcess(p, 0);
+        }
+        let _ = CloseHandle(p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// `cargo test -p smooth-platform guests -- --ignored --nocapture`: what is read from the folders open in Explorer now.
+    #[test]
+    #[ignore]
+    fn guests() {
+        unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
+            if is_explorers(h) {
+                unsafe { (*(l.0 as *mut Vec<isize>)).push(id(h)) };
+            }
+            true.into()
+        }
+        let mut v: Vec<isize> = vec![];
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let _ = EnumWindows(Some(add), LPARAM(&mut v as *mut _ as isize));
+        }
+        for h in v {
+            let s = look(h);
+            println!("{h:x}: {s:?} -> {:?}", session::guest(s.as_ref(), 1500));
+        }
+    }
+}

@@ -2,7 +2,7 @@
 //! told to leave, Explorer starts, so there always is a way back.
 use crate::guard;
 use smooth_core::session::{Next, Rescue};
-use smooth_platform::desktop;
+use smooth_platform::{desktop, folders};
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -42,6 +42,11 @@ pub fn watch() -> i32 {
             desktop::startup();
         });
     }
+    // Only while there is no Explorer.
+    let files = desktop::file_manager().filter(|_| !test);
+    if let Some(exe) = &files {
+        folders::take_over(exe);
+    }
     let (mut rescue, since) = (Rescue::default(), Instant::now());
     loop {
         let code = match std::env::current_exe().and_then(|exe| Command::new(exe).arg(SHELL).status()) {
@@ -50,6 +55,7 @@ pub fn watch() -> i32 {
         };
         if code == TAKEN as u32 {
             // Explorer was faster.
+            files.inspect(|exe| folders::give_back(exe));
             return TAKEN;
         }
         match rescue.ended(code, since.elapsed().as_millis() as u64) {
@@ -57,6 +63,7 @@ pub fn watch() -> i32 {
             Next::Explorer => break,
         }
     }
+    files.inspect(|exe| folders::give_back(exe));
     if let Some(h) = &mut host {
         let _ = h.kill();
     }

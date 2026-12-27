@@ -82,6 +82,46 @@ pub fn on_desktop(name: &str, folders: &[String], home: &str, hidden: impl Fn(&s
     name.rsplit_once('\\').is_some_and(|(folder, _)| folders.iter().any(|f| same(folder, f)))
 }
 
+/// Whether a command line starts that program.
+pub fn same_program(line: &str, exe: &str) -> bool {
+    split(line).0.eq_ignore_ascii_case(exe)
+}
+
+/// What a window of Explorer shows. `real` is a folder on a disk, not one like the control panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub folder: String,
+    pub chosen: Option<String>,
+    pub real: bool,
+}
+/// What to do about it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Guest {
+    Wait,
+    /// Show this folder instead.
+    Folder(String),
+    /// Or this file in its folder.
+    Reveal(String),
+    /// Only Explorer can show that.
+    Keep,
+}
+/// Something is selected only a moment after the window is there.
+const CHOICE_MS: u64 = 1500;
+/// Whatever does not say what it shows by then hangs, or is something else.
+const SILENT_MS: u64 = 5000;
+/// A window of Explorer came up `ms` ago although Explorer is not the shell.
+pub fn guest(s: Option<&Shown>, ms: u64) -> Guest {
+    const OURS: [&str; 3] = ["::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "::{645FF040-5081-101B-9F08-00AA002F954E}"];
+    match s {
+        None if ms < SILENT_MS => Guest::Wait,
+        None => Guest::Keep,
+        Some(Shown { real: true, chosen: Some(f), .. }) => Guest::Reveal(f.clone()),
+        Some(Shown { real: true, .. }) if ms < CHOICE_MS => Guest::Wait,
+        Some(Shown { real: true, folder, .. }) => Guest::Folder(folder.clone()),
+        Some(Shown { folder, .. }) => OURS.iter().find(|o| o.eq_ignore_ascii_case(folder)).map_or(Guest::Keep, |o| Guest::Folder(o.to_string())),
+    }
+}
+
 /// Where each icon stands, by name.
 pub type Places = BTreeMap<String, (i32, i32)>;
 /// One arrangement for every way the screens have been set up, so that a screen that is away for a while disturbs nothing.
@@ -167,6 +207,23 @@ mod tests {
         assert_eq!(put_back(&now, &kept, (2560, 1440)), [(0, (500, 40))]);
         assert_eq!(put_back(&now, &kept, (6000, 1440)).len(), 2);
         assert!(put_back(&now, &Places::new(), (2560, 1440)).is_empty());
+    }
+    #[test]
+    fn windows_of_explorer() {
+        let see = |folder: &str, chosen: Option<&str>, real| Shown { folder: folder.into(), chosen: chosen.map(String::from), real };
+        let plain = see("C:\\x", None, true);
+        assert_eq!([guest(None, 0), guest(None, 5000), guest(Some(&plain), 100)], [Guest::Wait, Guest::Keep, Guest::Wait]);
+        assert_eq!(guest(Some(&plain), 1500), Guest::Folder("C:\\x".into()));
+        assert_eq!(guest(Some(&see("C:\\x", Some("C:\\x\\a.txt"), true)), 0), Guest::Reveal("C:\\x\\a.txt".into()));
+        assert_eq!(guest(Some(&see("::{20d04fe0-3aea-1069-a2d8-08002b30309d}", None, false)), 0), Guest::Folder("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".into()));
+        // The control panel, with something selected or not.
+        assert_eq!(guest(Some(&see("::{26EE0668-A00A-44D7-9371-BEB064C98683}", Some("x"), false)), 0), Guest::Keep);
+    }
+    #[test]
+    fn whose_command() {
+        let exe = r"C:\Program Files\Smooth\smooth-files.exe";
+        assert!(same_program(&format!("\"{}\" \"%1\"", exe.to_uppercase()), exe));
+        assert!(!same_program("\"C:\\dopus.exe\" \"%1\"", exe) && !same_program("", exe));
     }
     #[test]
     fn the_next_screen() {
