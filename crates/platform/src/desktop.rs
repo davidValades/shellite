@@ -62,6 +62,11 @@ pub fn explorer_is_shell() -> bool {
     unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid)) };
     pid != 0 && util::process_path(pid).is_some_and(|p| util::file_stem(&p).eq_ignore_ascii_case("explorer"))
 }
+/// TaskbarCreated may also be our own bar. Only relinquish the shell's keys
+/// when Explorer really owns the desktop.
+pub fn explorer_returned() -> bool {
+    alone() && explorer_is_shell() && ALONE.swap(false, SeqCst)
+}
 /// Close the Explorer that is the shell, with the folders it shows. Other programs go on. `false`: it is still there.
 pub fn end_explorer() -> bool {
     if testing() || !explorer_is_shell() {
@@ -552,7 +557,7 @@ pub fn show_desktop(open: Vec<isize>) {
         // The one that was in front comes last.
         for h in away.drain(..).rev() {
             unsafe {
-                if IsIconic(hwnd(h)).as_bool() {
+                if IsWindowVisible(hwnd(h)).as_bool() && IsIconic(hwnd(h)).as_bool() {
                     let _ = ShowWindowAsync(hwnd(h), SW_RESTORE);
                 }
             }
