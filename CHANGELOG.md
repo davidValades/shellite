@@ -22,8 +22,8 @@ Not released yet.
 
 ### Changed
 
-- The installer goes all the way now: Explorer and the taskbar leave at once, and Shellite is your desktop, also after signing in. Nothing
-  of Windows is deleted. Settings → General brings Explorer back, and an update leaves the choice you have made as it is.
+- `install.ps1 -ReplaceExplorer` goes all the way: Explorer and the taskbar leave at once, and Shellite is your desktop, also after signing
+  in. Without it everything stays as it was: Shellite starts next to Explorer.
 
 ### Fixed
 

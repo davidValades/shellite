@@ -6,7 +6,8 @@
 ![La barra, Inicio, el panel y los ajustes rápidos, en oscuro](docs/images/dark.jpg)
 
 > **Estado: 0.1, un experimento.** De momento lo usa una sola persona a diario.
-> Al instalarlo ocupa el sitio de Explorer. No borra nada de Windows, y un ajuste devuelve Explorer.
+> Arranca junto a Explorer. Prescindir de Explorer es un ajuste, y viene apagado.
+> Los programas aún no están firmados. Windows Defender ha parado uno mientras ocupaba el sitio de Explorer.
 
 ## De cerca
 
@@ -76,10 +77,7 @@ En PowerShell, sin permisos de administrador:
 irm https://raw.githubusercontent.com/davidValades/shellite/main/install.ps1 | iex
 ```
 
-No pregunta nada. Explorer y su barra se van al momento, y desde el siguiente inicio de sesión ya entras con Shellite. Se cierran las
-carpetas, Configuración y las aplicaciones de la Tienda; los demás programas siguen. Para volver a Explorer: *Ajustes → General → Iniciar sesión sin Explorer*, apagado.
-
-Unas veces al día mira en GitHub si hay una versión nueva y te avisa; llega con un clic. Se apaga en *Ajustes → General*.
+No pregunta nada. Unas veces al día mira en GitHub si hay una versión nueva y te avisa; llega con un clic. Se apaga en *Ajustes → General*.
 
 ## Explorer siempre vuelve
 

@@ -6,7 +6,8 @@
 ![The bar, Start, the home panel and the quick settings, dark](docs/images/dark.jpg)
 
 > **State: 0.1, an experiment.** It is one person's daily computer so far. Expect rough edges.
-> Installing it puts it in the place of Explorer. Nothing of Windows is deleted, and one switch brings Explorer back.
+> It starts next to Explorer. Doing without Explorer is a switch, and it is off.
+> The programs are not signed yet. Windows Defender has stopped one while it took the place of Explorer.
 
 ## What it is
 
@@ -86,14 +87,10 @@ In PowerShell, without administrator rights:
 irm https://raw.githubusercontent.com/davidValades/shellite/main/install.ps1 | iex
 ```
 
-It checks every file it downloads and asks nothing. Explorer and the taskbar go at once, and Shellite is there from the next sign-in on, too.
-Open folders, Windows Settings and Store apps close; your other programs stay. If you use Smooth, your settings come along and Smooth starts again if you remove Shellite.
+It checks every file it downloads and asks nothing. If you use Smooth, your settings come along and
+Smooth starts again if you remove Shellite.
 
-Explorer again: *Settings → General → Sign in without Explorer*, off. Only the bar from the beginning, next to Explorer:
-
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/davidValades/shellite/main/install.ps1))) -KeepExplorer
-```
+To sign in without Explorer: *Settings → General → Sign in without Explorer*, or `shellite --desktop on`.
 
 ## Explorer always comes back
 
