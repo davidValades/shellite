@@ -1,7 +1,7 @@
 //! Actual window on a private, never switched-to desktop. Only a test fixture is ever opened.
 use std::{env,fs,ptr::{null,null_mut},thread,time::{Instant,Duration}};
 use windows_sys::{core::w, Win32::{Foundation::*,System::{ProcessStatus::*,StationsAndDesktops::*,Threading::*},UI::WindowsAndMessaging::*}};
-use winrust_picker::{Choice,open};
+use winrust_picker::{Ask,Choice,open};
 
 #[link(name="user32")]
 unsafe extern "system" { fn GetGuiResources(h: HANDLE, kind:u32)->u32; }
@@ -42,7 +42,7 @@ fn native_open() {
                 assert_ne!(SetThreadDesktop(desktop as _),0);
                 let t=rx.recv().unwrap();
                 let h=loop {
-                    let h=FindWindowW(w!("WinRust.OpenPicker"),null());
+                    let h=FindWindowW(w!("Shellite.OpenPicker"),null());
                     if !h.is_null() && IsWindowVisible(h)!=0 { break h; }
                     if t.elapsed().as_secs()>=5 { return None; }
                     thread::sleep(Duration::from_millis(1));
@@ -72,10 +72,10 @@ fn native_open() {
             });
             let t=Instant::now();
             tx.send(t).unwrap();
-            let result=open(owner,Some(&root),spec,false);
+            let result=open(&Ask{owner,title:"",folder:Some(&root),spec,kind:std::cell::Cell::new(0),external:false},|_|{});
             let elapsed=t.elapsed();
             let (ready,listed)=test.join().unwrap().expect("dialog ready and filtered");
-            assert_eq!(result,match i%4 {0=>Choice::Cancel,1=>Choice::Windows,_=>Choice::File(target.clone())});
+            assert_eq!(result,match i%4 {0=>Choice::Cancel,1=>Choice::Windows,_=>Choice::Files(vec![target.clone()])});
             let p=GetCurrentProcess();
             let mut handles=0;
             GetProcessHandleCount(p,&mut handles);

@@ -214,6 +214,9 @@ fn rows(l: &mut List, p: Page) {
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.switch(tr("Sign in without Explorer"), tr("An experiment. Hold Shift while signing in to get Explorer back."), st.desktop, Act::Desktop(!st.desktop));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
+            l.toggle(tr("Our window for choosing files"), tr("When a website or a program asks for one. The Windows dialog is one click away"), cfg.general.file_dialogs, |c| {
+                c.general.file_dialogs ^= true
+            });
             l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
         }
         Page::Look => {

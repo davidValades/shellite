@@ -4,7 +4,7 @@ pub mod ask;
 pub mod bin;
 pub mod clash;
 pub mod menu;
-mod paint;
+pub mod paint;
 
 use windows::{Win32::{Foundation::*, UI::Shell::*}, core::*};
 

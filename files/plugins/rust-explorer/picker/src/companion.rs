@@ -1,0 +1,456 @@
+//! Answers the dialogs with which other programs ask for a file. `shellite-files.exe --picker`, started and ended by Shellite.
+//!
+//! Nothing is put into those programs and nothing is registered. Windows tells every program that wants to know when a window
+//! opens (<https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwineventhook>). If it is a dialog for opening
+//! files with everything where it belongs, it is hidden, ours is shown, the answer is written into the hidden one and its own
+//! button is pressed. So the program gets what it expects from the dialog it opened, and may still refuse it.
+//!
+//! Every other dialog stays as it is: for saving, for choosing a folder, with something added to it, of a program that runs as
+//! administrator or in a sandbox, or in a place without a path.
+use crate::{Ask, Choice, names, several::Several};
+use std::{io::{Read, Write}, os::windows::{ffi::OsStrExt, process::CommandExt}, path::{Path, PathBuf}, process::{ChildStdin, Command, Stdio}, ptr::{null, null_mut}, time::{Duration, Instant}};
+use windows_sys::{Win32::{
+    Foundation::*, Security::*, System::{LibraryLoader::{LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW}, Threading::*},
+    UI::{Accessibility::*, Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
+}, core::{BOOL, PCWSTR, w}};
+
+/// The command line that starts this.
+pub const FLAG: &str = "--picker";
+const RECOVER: &str = "--recover";
+/// On the owner of a dialog of Windows that somebody asked for in place of ours.
+pub(crate) const OURS: PCWSTR = w!("Shellite.DirectPicker");
+/// On a dialog that is hidden; it is gone together with its window, so it never says something about another one.
+const MARK: PCWSTR = w!("Shellite.HiddenOpen");
+const CHECK: u32 = WM_APP + 3;
+const RESTORE_EVENT_TIMEOUT: Duration = Duration::from_secs(2);
+// The numbers of the box for the name and of the one for the kinds of files.
+const NAME: i32 = 0x47c;
+const TYPES: i32 = 0x470;
+
+unsafe fn class(h: HWND, expected: &str) -> bool {
+    let mut buf = [0; 64];
+    let n = GetClassNameW(h, buf.as_mut_ptr(), 64);
+    buf[..n as usize].iter().copied().eq(expected.encode_utf16())
+}
+
+/// A program that hangs must never hold this up.
+unsafe fn message(h: HWND, msg: u32, wp: usize, lp: isize) -> Option<usize> {
+    let mut value = 0;
+    (SendMessageTimeoutW(h, msg, wp, lp, SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 80, &mut value) != 0).then_some(value)
+}
+
+unsafe fn label(h: HWND) -> Option<String> {
+    let mut buf = vec![0u16; 32768];
+    let cached = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as _) as usize;
+    let n = if cached > 0 { cached } else { message(h, WM_GETTEXT, buf.len(), buf.as_mut_ptr() as _)? };
+    if n >= buf.len() - 1 { return None; }
+    String::from_utf16(&buf[..n]).ok()
+}
+
+/// What Windows writes on that button in its own language. Programs that speak another one bring their own.
+fn windows_open() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| unsafe {
+        let dll = LoadLibraryExW(w!("comdlg32.dll"), null_mut(), LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if dll.is_null() { return String::new(); }
+        let mut b = [0u16; 64];
+        let n = LoadStringW(dll, 370, b.as_mut_ptr(), 64).max(0) as usize;
+        FreeLibrary(dll);
+        String::from_utf16_lossy(&b[..n])
+    })
+}
+fn open_button(label: &str) -> bool {
+    let plain = |s: &str| s.replace('&', "").trim().to_string();
+    let label = plain(label);
+    !label.is_empty() && (label == plain(windows_open())
+        || matches!(&*label, "Open" | "Открыть" | "Öffnen" | "Ouvrir" | "Abrir" | "Apri" | "Aç" | "Otevřít" | "Otwórz" | "Відкрити" | "Megnyitás" | "Mở" | "開く" | "開く(O)" | "打开" | "打开(O)" | "開啟" | "開啟(O)" | "열기" | "열기(O)"))
+}
+
+/// The folder behind "Address: Downloads" or "Dirección: C:\Fotos": what stands before the colon does not matter.
+fn directory(address: &str) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    let p = address.split_once(": ").map_or(address, |(_, s)| s).trim();
+    if p.as_bytes().get(1) == Some(&b':') {
+        return Path::new(p).is_absolute().then(|| PathBuf::from(p));
+    }
+    // A named Windows folder can be redirected to a network share.
+    names::named_folder(p).filter(|path| path.is_absolute()
+        && matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))))
+}
+
+/// The masks of a kind of files, from "Pictures (*.png;*.jpg)". Many programs only write a name: then every file is shown, as
+/// with a name typed into the dialog of Windows, and the program decides.
+fn masks(label: &str) -> &str {
+    let spec = label.rsplit_once('(').and_then(|(_, s)| s.trim_end().strip_suffix(')')).unwrap_or(label);
+    let mask = |m: &str| { let m = m.trim(); m == "*" || m.strip_prefix("*.").is_some_and(|e| !e.is_empty() && !e.contains(['|', '?', '/', '\\'])) };
+    if spec.split(';').all(mask) { spec } else { "*" }
+}
+fn spec(labels: &[String]) -> Option<String> {
+    if labels.is_empty() || labels.iter().any(|l| l.is_empty() || l.contains(['|', '\0'])) { return None; }
+    Some(labels.iter().map(|l| format!("{l}|{}|", masks(l))).collect())
+}
+/// The kinds of files a dialog offers, and which of them is chosen.
+unsafe fn kinds(types: HWND) -> Option<(Vec<String>, usize)> {
+    let n = message(types, CB_GETCOUNT, 0, 0)?;
+    let at = message(types, CB_GETCURSEL, 0, 0)?;
+    if n == 0 || n > 200 || at >= n { return None; }
+    let all: Option<Vec<String>> = (0..n).map(|i| {
+        let len = message(types, CB_GETLBTEXTLEN, i, 0).filter(|l| *l < 16384)?;
+        let mut b = vec![0u16; len + 1];
+        let got = message(types, CB_GETLBTEXT, i, b.as_mut_ptr() as _).filter(|g| *g <= len)?;
+        String::from_utf16(&b[..got]).ok()
+    }).collect();
+    Some((all?, at))
+}
+
+unsafe fn desktop_app(pid: u32) -> bool {
+    let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if p.is_null() { return false; }
+    let mut token = null_mut();
+    let ok = OpenProcessToken(p, TOKEN_QUERY, &mut token);
+    CloseHandle(p);
+    if ok == 0 { return false; }
+    let allowed = [TokenElevation, TokenIsAppContainer].iter().all(|&kind| {
+        let (mut value, mut size) = (0u32, 0);
+        GetTokenInformation(token, kind, &mut value as *mut _ as _, 4, &mut size) != 0 && value == 0
+    });
+    CloseHandle(token);
+    allowed
+}
+
+/// Something that only the program itself knows about: a button, a box to tick, a dialog inside the dialog.
+unsafe fn added(h: HWND) -> bool {
+    unsafe extern "system" fn each(c: HWND, found: LPARAM) -> BOOL {
+        let known = matches!(GetDlgCtrlID(c), IDOK | IDCANCEL) && GetParent(c) == GetAncestor(c, GA_ROOT);
+        if IsWindowVisible(c) != 0 && !known && (class(c, "Button") || class(c, "#32770")) {
+            *(found as *mut bool) = true;
+            return 0;
+        }
+        1
+    }
+    let mut found = false;
+    EnumChildWindows(h, Some(each), &mut found as *mut _ as isize);
+    found
+}
+
+/// Looks like a dialog that opens files. Only what can be told without asking its program.
+unsafe fn built(h: HWND) -> bool {
+    class(h, "#32770") && class(GetDlgItem(h, IDOK), "Button") && class(GetDlgItem(h, NAME), "ComboBoxEx32") && class(GetDlgItem(h, TYPES), "ComboBox")
+}
+
+#[derive(PartialEq)]
+struct Parts { pid: u32, thread: u32, name: HWND, ok: HWND, types: HWND, path: PathBuf }
+#[derive(PartialEq)]
+struct Dialog { parts: Parts, labels: Vec<String>, kind: usize }
+
+/// All that can be told without waiting for the program, which is busy with its new window. `initial`: it is not hidden yet.
+unsafe fn parts(h: HWND, initial: bool) -> Option<Parts> {
+    if !built(h) || !class(GetDlgItem(h, IDCANCEL), "Button") || (initial && IsWindowVisible(h) == 0) || IsWindowEnabled(h) == 0 { return None; }
+    let owner = GetWindow(h, GW_OWNER);
+    if !owner.is_null() && !GetPropW(owner, OURS).is_null() { return None; }
+    let (ok, combo, types) = (GetDlgItem(h, IDOK), GetDlgItem(h, NAME), GetDlgItem(h, TYPES));
+    let mut pid = 0;
+    let thread = GetWindowThreadProcessId(h, &mut pid);
+    if pid == GetCurrentProcessId() || !desktop_app(pid) || !open_button(&label(ok)?) || (initial && added(h)) { return None; }
+    let child = |parent, c| FindWindowExW(parent, null_mut(), c, null());
+    let inner = child(combo, w!("ComboBox"));
+    if inner.is_null() { return None; }
+    let name = child(inner, w!("Edit"));
+    if name.is_null() || IsWindowEnabled(name) == 0 || (initial && IsWindowVisible(name) == 0) { return None; }
+    let mut crumb = h;
+    for c in [w!("WorkerW"), w!("ReBarWindow32"), w!("Address Band Root"), w!("msctls_progress32"), w!("Breadcrumb Parent"), w!("ToolbarWindow32")] {
+        crumb = child(crumb, c);
+        if crumb.is_null() { return None; }
+    }
+    let path = directory(&label(crumb)?)?;
+    Some(Parts { pid, thread, name, ok, types, path })
+}
+/// The rest of it: no name proposed, and which kinds of files.
+unsafe fn identify(h: HWND) -> Option<Dialog> {
+    let parts = parts(h, false)?;
+    if message(parts.name, WM_GETTEXTLENGTH, 0, 0)? != 0 { return None; }
+    let (labels, kind) = kinds(parts.types)?;
+    Some(Dialog { parts, labels, kind })
+}
+
+unsafe fn restore(h: HWND, token: HANDLE) {
+    if GetPropW(h, MARK) != token { return; }
+    ShowWindowAsync(h, SW_SHOWNORMAL);
+    RemovePropW(h, MARK);
+}
+
+#[derive(Default)]
+struct Restored(Vec<(HWND, Instant)>);
+
+impl Restored {
+    fn remember_at(&mut self, h: HWND, now: Instant) {
+        self.0.retain(|(window, _)| *window != h);
+        self.0.push((h, now + RESTORE_EVENT_TIMEOUT));
+    }
+    fn consume(&mut self, h: HWND) -> bool { self.consume_at(h, Instant::now()) }
+    fn consume_at(&mut self, h: HWND, now: Instant) -> bool {
+        self.0.retain(|(_, expires)| *expires > now);
+        if let Some(i) = self.0.iter().position(|(window, _)| *window == h) {
+            self.0.remove(i);
+            true
+        } else { false }
+    }
+}
+
+/// The program ends at once when something goes wrong in it. This second process sleeps until then, and brings the dialog back
+/// that was hidden last.
+fn recover(token: usize) {
+    let mut pipe = std::io::stdin().lock();
+    let mut bytes = [0; size_of::<usize>()];
+    let mut last = null_mut();
+    while pipe.read_exact(&mut bytes).is_ok() { last = usize::from_ne_bytes(bytes) as HWND; }
+    if !last.is_null() { unsafe { restore(last, token as HANDLE); } }
+}
+
+struct Hidden<'a>(HWND, HANDLE, &'a mut Restored);
+
+thread_local! {
+    static ACTIVE: std::cell::Cell<(HWND, u8)> = const { std::cell::Cell::new((null_mut(), 0)) };
+}
+
+impl<'a> Hidden<'a> {
+    fn new(h: HWND, token: HANDLE, restored: &'a mut Restored) -> Self {
+        ACTIVE.set((h, 0));
+        Self(h, token, restored)
+    }
+    fn restore_at(&mut self, now: Instant) {
+        if self.0.is_null() { return; }
+        let h = std::mem::replace(&mut self.0, null_mut());
+        ACTIVE.set((null_mut(), 0));
+        self.2.remember_at(h, now);
+        unsafe { restore(h, self.1); }
+    }
+}
+
+impl Drop for Hidden<'_> {
+    fn drop(&mut self) { self.restore_at(Instant::now()); }
+}
+
+/// Writes the answer into the dialog and presses its button. False when it is no longer as it was.
+unsafe fn answer(h: HWND, d: &Dialog, files: &[PathBuf], kind: usize) -> bool {
+    if kind != d.kind {
+        // Some programs look at the kind, not at the end of the name.
+        message(d.parts.types, CB_SETCURSEL, kind, 0);
+        message(h, WM_COMMAND, TYPES as usize | (CBN_SELCHANGE as usize) << 16, d.parts.types as _);
+    }
+    let Some(names) = files.iter().map(|p| p.to_str()).collect::<Option<Vec<_>>>() else { return false };
+    let text = crate::quoted(&names);
+    let wide: Vec<u16> = std::ffi::OsStr::new(&text).encode_wide().chain(Some(0)).collect();
+    if message(d.parts.name, WM_SETTEXT, 0, wide.as_ptr() as _) != Some(1) || label(d.parts.name).as_deref() != Some(&*text)
+        || GetDlgItem(h, IDOK) != d.parts.ok || GetWindowThreadProcessId(d.parts.ok, null_mut()) != d.parts.thread { return false; }
+    message(d.parts.ok, BM_CLICK, 0, 0);
+    true
+}
+/// Whether the dialog goes away by itself. It does not when its program has something to say about the answer.
+unsafe fn leaves(h: HWND) -> bool {
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_secs(3) {
+        if IsWindow(h) == 0 { return true; }
+        let above = GetWindow(h, GW_ENABLEDPOPUP);
+        if IsWindowVisible(h) != 0 || !above.is_null() && above != h && IsWindowVisible(above) != 0 { return false; }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, several: &Several) {
+    let begun = Instant::now();
+    while parts(h, true).is_none() {
+        // A program that is busy may not have finished it, or not answer in time.
+        if !built(h) || IsWindowVisible(h) == 0 || begun.elapsed() > Duration::from_millis(400) { return; }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let token = GetCurrentProcessId() as usize as HANDLE;
+    if !GetPropW(h, MARK).is_null() || pipe.write_all(&(h as usize).to_ne_bytes()).is_err() || SetPropW(h, MARK, token) == 0 { return; }
+    let _hidden = Hidden::new(h, token, restored);
+    // First of all, so that it goes with the first thing its program does. The questions wait for the same moment.
+    // Some programs show it once more when they have nothing else to do. One that is busy for long keeps its own.
+    let start = Instant::now();
+    while IsWindowVisible(h) != 0 {
+        if start.elapsed().as_millis() >= 350 || GetPropW(h, MARK) != token || ShowWindowAsync(h, SW_HIDE) == 0 { return; }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let dialog = loop {
+        if let Some(d) = identify(h) { break d; }
+        if start.elapsed().as_millis() >= 400 || parts(h, false).is_none() { return; }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let Some(spec) = spec(&dialog.labels) else { return };
+    if GetPropW(h, MARK) != token { return; }
+    let owner = GetWindow(h, GW_OWNER);
+    let title = label(h).unwrap_or_default();
+    let ask = Ask { owner: h, title: &title, folder: Some(&dialog.parts.path), spec: &spec, kind: std::cell::Cell::new(dialog.kind), external: true };
+    let result = crate::open(&ask, |ours| several.ask(h as isize, ours as isize));
+    // Another folder, a name in it, another dialog with the same number: then the program goes on with its own.
+    if result == Choice::Windows || GetPropW(h, MARK) != token || identify(h).as_ref() != Some(&dialog) { return; }
+    match result {
+        Choice::Files(files) => { if !answer(h, &dialog, &files, ask.kind.get()) { return; } }
+        Choice::Cancel => { message(h, WM_COMMAND, IDCANCEL as _, 0); }
+        Choice::Windows => return,
+    }
+    if leaves(h) && !owner.is_null() && IsWindowVisible(owner) != 0 { SetForegroundWindow(owner); }
+}
+
+unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, id: i32, _: u32, _: u32) {
+    if obj == OBJID_WINDOW && id == 0 && !h.is_null() && class(h, "#32770") {
+        // Some hosts show their dialog a second time on the first idle cycle.
+        let (active, n) = ACTIVE.get();
+        if active == h {
+            if n < 3 && IsWindowVisible(h) != 0 && GetPropW(h, MARK) == GetCurrentProcessId() as usize as HANDLE {
+                ACTIVE.set((h, n + 1));
+                ShowWindowAsync(h, SW_HIDE);
+            }
+            return;
+        }
+        PostThreadMessageW(GetCurrentThreadId(), CHECK, h as _, 0);
+    }
+}
+
+/// Goes on until whoever started it closes the other end of its input, also by ending. `args`: what follows `FLAG`.
+pub fn run(mut args: impl Iterator<Item = String>) {
+    if winrust_common::proc::elevated() { return; }
+    if args.next().as_deref() == Some(RECOVER) {
+        if let Some(token) = args.next().and_then(|s| s.parse().ok()).filter(|&t| t != 0) { recover(token); }
+        return;
+    }
+    unsafe {
+        // One is enough. The one before may still be ending.
+        let only = CreateMutexW(null(), 0, w!("Local\\Shellite.OpenPicker"));
+        if only.is_null() || !matches!(WaitForSingleObject(only, 10_000), WAIT_OBJECT_0 | WAIT_ABANDONED) { return; }
+        let Ok(mut reader) = std::env::current_exe().and_then(|exe| Command::new(exe).args([FLAG, RECOVER, &GetCurrentProcessId().to_string()])
+            .stdin(Stdio::piped()).creation_flags(CREATE_NO_WINDOW).spawn()) else { return };
+        let me = GetCurrentThreadId();
+        std::thread::spawn(move || {
+            let mut end = [0];
+            while matches!(std::io::stdin().read(&mut end), Ok(1..)) {}
+            PostThreadMessageW(me, WM_QUIT, 0, 0);
+        });
+        std::thread::spawn(names::learn);
+        let several = Several::new();
+        let mut restored = Restored::default();
+        let hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, null_mut(), Some(shown), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        // Never seen. When the last window of a thread goes, the next one takes two seconds to get the keyboard.
+        CreateWindowExW(0, w!("STATIC"), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), null_mut(), null());
+        let mut m = MSG::default();
+        while !hook.is_null() && GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+            if m.hwnd.is_null() && m.message == CHECK {
+                let h = m.wParam as HWND;
+                // Showing a fallback emits the same event as a new Open dialog.
+                if !restored.consume(h) && let Some(pipe) = reader.stdin.as_mut() { present(h, pipe, &mut restored, &several); }
+            } else { TranslateMessage(&m); DispatchMessageW(&m); }
+        }
+        if !hook.is_null() { UnhookWinEvent(hook); }
+        drop(reader.stdin.take());
+        let _ = reader.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_in_any_language_is_a_local_folder() {
+        let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+        let name = profile.file_name().unwrap().to_string_lossy();
+        for before in ["Address", "Dirección", "地址"] {
+            assert_eq!(directory(&format!("{before}: {name}")), Some(profile.clone()));
+            assert_eq!(directory(&format!(r"{before}: D:\Fotos de Ana: no")), Some(PathBuf::from(r"D:\Fotos de Ana: no")));
+            assert_eq!(directory(&format!(r"{before}: D:\Trabajo")), Some(PathBuf::from(r"D:\Trabajo")));
+        }
+        for invalid in ["Dirección: no hay tal carpeta", "Address: ..", "Address: D:foo", r"Address: Desktop\child", r"Address: \\server\share", "Address: "] {
+            assert_eq!(directory(invalid), None);
+        }
+    }
+    #[test]
+    fn only_the_button_that_opens_a_file() {
+        for yes in ["&Open", "&Abrir", "Abrir", "開く(&O)", windows_open()] { assert!(open_button(yes), "{yes}"); }
+        for no in ["", "Save", "&Guardar", "Seleccionar carpeta", "Select Folder", "OK", "Aceptar", "Abrir y guardar"] { assert!(!open_button(no), "{no}"); }
+    }
+    #[test]
+    fn the_kinds_of_files_and_their_masks() {
+        assert_eq!(masks("Todos los archivos (*.*)"), "*.*");
+        assert_eq!(masks("Imágenes (JPEG) (*.png;*.jpg)"), "*.png;*.jpg");
+        assert_eq!((masks("*.txt"), masks("Fotos"), masks("Fotos (todas)"), masks("Raro (*.a|b)")), ("*.txt", "*", "*", "*"));
+        assert_eq!(spec(&["Texto (*.txt)".into(), "Todos".into()]).unwrap(), "Texto (*.txt)|*.txt|Todos|*|");
+        assert!(spec(&[]).is_none() && spec(&["a|b".into()]).is_none());
+    }
+
+    #[test]
+    fn restored_show_suppression_is_one_shot() {
+        let h = 1usize as HWND;
+        let now = Instant::now();
+        let mut restored = Restored::default();
+        restored.remember_at(h, now);
+        assert!(restored.consume_at(h, now + Duration::from_millis(1)));
+        assert!(!restored.consume_at(h, now + Duration::from_millis(2)));
+    }
+
+    #[test]
+    fn restored_show_suppression_expires_and_is_scoped_per_window() {
+        let (h, other) = (1usize as HWND, 2usize as HWND);
+        let now = Instant::now();
+        let mut restored = Restored::default();
+        restored.remember_at(h, now);
+        assert!(!restored.consume_at(other, now + Duration::from_millis(1)));
+        assert!(restored.consume_at(h, now + Duration::from_millis(1)));
+        restored.remember_at(other, now);
+        assert!(!restored.consume_at(other, now + RESTORE_EVENT_TIMEOUT));
+    }
+
+    #[test]
+    fn hidden_restore_refreshes_suppression_after_long_browse() {
+        let (h, token) = (1usize as HWND, 1usize as HANDLE);
+        let hidden_at = Instant::now();
+        let restored_at = hidden_at + RESTORE_EVENT_TIMEOUT + Duration::from_secs(5);
+        let mut restored = Restored::default();
+        restored.remember_at(h, hidden_at);
+        let mut hidden = Hidden::new(h, token, &mut restored);
+        assert_eq!(ACTIVE.get(), (h, 0));
+        hidden.restore_at(restored_at);
+        drop(hidden);
+        assert_eq!(ACTIVE.get(), (null_mut(), 0));
+        assert!(restored.consume_at(h, restored_at + Duration::from_millis(500)));
+        assert!(!restored.consume_at(h, restored_at + Duration::from_millis(501)));
+
+        let mut hidden = Hidden::new(h, token, &mut restored);
+        hidden.restore_at(restored_at);
+        drop(hidden);
+        assert!(!restored.consume_at(h, restored_at + RESTORE_EVENT_TIMEOUT));
+    }
+
+    #[test]
+    #[ignore = "creates an isolated Windows desktop"]
+    fn restore_only_the_marked_window() {
+        use windows_sys::Win32::System::StationsAndDesktops::*;
+        unsafe {
+            let name: Vec<u16> = format!("ShelliteRecovery{}\0", std::process::id()).encode_utf16().collect();
+            let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
+            assert!(!desktop.is_null());
+            let saved = GetThreadDesktop(GetCurrentThreadId());
+            assert_ne!(SetThreadDesktop(desktop), 0);
+            let h = CreateWindowExW(0, w!("STATIC"), null(), WS_POPUP, 0, 0, 32, 32, null_mut(), null_mut(), null_mut(), null());
+            assert!(!h.is_null());
+            let token = GetCurrentProcessId() as usize as HANDLE;
+            assert_ne!(SetPropW(h, MARK, token), 0);
+            restore(h, GetCurrentProcess());
+            assert_eq!(GetPropW(h, MARK), token);
+            assert_eq!(IsWindowVisible(h), 0);
+            let mut restored = Restored::default();
+            drop(Hidden::new(h, token, &mut restored));
+            assert!(restored.consume(h));
+            let mut m = MSG::default();
+            while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 { DispatchMessageW(&m); }
+            assert_ne!(IsWindowVisible(h), 0);
+            assert!(GetPropW(h, MARK).is_null());
+            DestroyWindow(h);
+            SetThreadDesktop(saved);
+            CloseDesktop(desktop);
+        }
+    }
+}
