@@ -25,7 +25,7 @@ pub use portable::{PORTABLE, is_portable, paste_target, portable_devices, portab
 use portable::name_of;
 
 pub(crate) use fileop::{tracked_fileop, tracked_copy_as};
-pub use fileop::{paste_items, fileop, move_as, copy_as, delete_recycle, rename};
+pub use fileop::{carry_out, paste_items, fileop, move_as, copy_as, delete_recycle, rename};
 #[cfg(test)]
 pub use fileop::test_provider_conflicts;
 
@@ -90,12 +90,14 @@ pub(super) struct Deleted {
     new_paths: Vec<PathBuf>,
     deleted: Vec<PathBuf>,
     failure: Option<(HRESULT, Option<PathBuf>)>,
+    refused: bool, // the bin would not have taken it
 }
 
 #[implement(IFileOperationProgressSink)]
 pub(super) struct DeleteSink {
     items: std::sync::Arc<std::sync::Mutex<Deleted>>,
     job: std::sync::Arc<crate::jobs::Progress>,
+    for_good: bool,
 }
 
 impl DeleteSink {
@@ -117,7 +119,14 @@ impl IFileOperationProgressSink_Impl for DeleteSink_Impl {
     fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
     fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
     fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
-    fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Result<()> { self.wait() }
+    fn PreDeleteItem(&self, how: u32, _: Ref<IShellItem>) -> Result<()> {
+        // Too large for the bin, or on a drive that has none: Windows would delete it for good.
+        if !self.for_good && how & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+            self.items.lock().unwrap().refused = true;
+            return Err(E_ABORT.into());
+        }
+        self.wait()
+    }
     fn PostDeleteItem(&self, _: u32, psiitem: Ref<IShellItem>, hrdelete: HRESULT, psinewlycreated: Ref<IShellItem>) -> Result<()> {
         let path = |it: &IShellItem| unsafe { name_of(it, SIGDN_DESKTOPABSOLUTEPARSING).map(PathBuf::from) };
         let source = psiitem.ok().ok().and_then(path);

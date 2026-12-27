@@ -3,6 +3,8 @@
 //!
 //!     cargo run -p smooth-platform --example desk
 //!     cargo run -p smooth-platform --example desk -- pictures C:\folder     on a desktop nobody sees, a picture of each menu
+//!     cargo run -p smooth-platform --example desk -- drop C:\folder         the same for what is dropped and renamed. For a moment
+//!                                                                         files called `shellite-try` lie on the real desktop
 use shellite_look::{ask, Look};
 use smooth_platform::util::{hwnd, id};
 use smooth_platform::{desk_icons::Icons, desk_menu, image};
@@ -10,15 +12,20 @@ use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::*;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::StationsAndDesktops::*;
+use windows::Win32::System::SystemServices::*;
 use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 windows::core::link!("user32.dll" "system" fn PrintWindow(h: HWND, dc: HDC, flags: u32) -> BOOL);
 const CHOOSE: u32 = WM_APP + 1;
 const QUESTION: u32 = WM_APP + 2;
 const RENAME: u32 = WM_APP + 3;
+const DROP: u32 = WM_APP + 4;
+const NAME: u32 = WM_APP + 5;
 const LOOK: &str = "light=0\nopacity=100\nbg=131419\nline=2a2b32\nhover=2a2b32\nactive=35363d\naccent=7aa2f7\ntext=f1f2f6\ndim=a5a8b4\n";
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -49,9 +56,20 @@ unsafe fn shoot(h: HWND, to: &std::path::Path) {
     }
 }
 
+fn desktop() -> std::path::PathBuf {
+    unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) }.map(smooth_platform::util::take).expect("desktop").into()
+}
+fn tries() -> [String; 5] {
+    ["", " (2)", " (3)", " (4)"].map(|n| format!("shellite-try{n}.txt")).into_iter().chain(["shellite-try.md".into()]).collect::<Vec<_>>().try_into().unwrap()
+}
+fn drop_file(p: &std::path::Path) {
+    let _ = std::fs::remove_file(p);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let pictures = (args.first().map(|a| a.as_str()) == Some("pictures")).then(|| std::path::PathBuf::from(&args[1]));
+    let drop = args.first().is_some_and(|a| a == "drop");
+    let pictures = (drop || args.first().is_some_and(|a| a == "pictures")).then(|| std::path::PathBuf::from(&args[1]));
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let desk = pictures.as_ref().map(|_| {
@@ -90,6 +108,48 @@ fn main() {
                 let menu = |at: isize| {
                     let _ = PostMessageW(Some(hwnd(view)), WM_CONTEXTMENU, WPARAM(id(list) as usize), LPARAM(at));
                 };
+                let post = |h: HWND, m: u32, w: usize| {
+                    let _ = PostMessageW(Some(h), m, WPARAM(w), LPARAM(0));
+                    std::thread::sleep(Duration::from_millis(400));
+                };
+                if drop {
+                    let on = |n: &str| std::fs::read_to_string(desktop().join(n)).ok();
+                    let menu = |down: usize| {
+                        let owner = FindWindowW(w!("STATIC"), w!("")).unwrap_or_default();
+                        (0..down).for_each(|_| post(owner, WM_KEYDOWN, 0x28));
+                        post(owner, WM_KEYDOWN, 0x0D);
+                        std::thread::sleep(Duration::from_secs(2));
+                    };
+                    let answer = |down: usize| {
+                        let q = FindWindowW(w!("ShelliteAsk"), None).unwrap_or_default();
+                        println!("asked: {}", !q.is_invalid());
+                        (0..down).for_each(|_| post(q, WM_KEYDOWN, 0x28));
+                        post(q, WM_KEYDOWN, 0x0D);
+                        std::thread::sleep(Duration::from_secs(2));
+                    };
+                    post(hwnd(main), DROP, 0);
+                    look("dropped");
+                    menu(1);
+                    println!("copied: {:?}", on(&tries()[0]));
+                    post(hwnd(main), DROP, 0);
+                    std::thread::sleep(Duration::from_secs(1));
+                    menu(1);
+                    look("taken");
+                    answer(2);
+                    println!("both: {:?} {:?}", on(&tries()[0]), on(&tries()[1]));
+                    for (n, to) in [&tries()[1], "shellite-try.md"].iter().enumerate() {
+                        post(hwnd(main), NAME, 0);
+                        std::thread::sleep(Duration::from_secs(1));
+                        let edit = FindWindowExW(Some(list), None, w!("Edit"), None).unwrap_or_default();
+                        let _ = SetWindowTextW(edit, &HSTRING::from(*to));
+                        post(edit, WM_KEYDOWN, 0x0D);
+                        look(&format!("renamed{n}"));
+                        answer(0);
+                    }
+                    println!("names: {:?}", tries().iter().filter(|n| on(n).is_some()).collect::<Vec<_>>());
+                    tries().iter().for_each(|n| drop_file(&desktop().join(n)));
+                    std::process::exit(0);
+                }
                 // Nothing is selected: the menu of the desktop itself.
                 menu(300 << 16 | 500);
                 look("desktop");
@@ -117,10 +177,45 @@ fn main() {
                 std::process::exit(0);
             });
         }
+        let door = drop.then(|| smooth_platform::desk_files::door(&icons));
+        if drop {
+            println!("takes what is dropped: {}", door.as_ref().is_some_and(Option::is_some));
+        }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             if m.message == CHOOSE {
                 println!("chosen {:?}", icons.choose(0));
+                continue;
+            }
+            if m.message == DROP {
+                let from = std::env::temp_dir().join(&tries()[0]);
+                std::fs::write(&from, "try").unwrap();
+                let run = || -> Result<DROPEFFECT> {
+                    let o: IDataObject = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(from.as_path()), None)?.BindToHandler(None, &BHID_DataObject)?;
+                    let t = door.clone().flatten().ok_or(E_NOINTERFACE)?;
+                    let (at, mut e) = (POINTL { x: 700, y: 500 }, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+                    t.DragEnter(&o, MK_RBUTTON, at, &mut e)?;
+                    e = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+                    t.Drop(&o, Default::default(), at, &mut e)?;
+                    Ok(e)
+                };
+                println!("dropped {:?}", run());
+                continue;
+            }
+            if m.message == NAME {
+                let first = tries().into_iter().find(|n| desktop().join(n).exists()).unwrap_or_default();
+                let run = || -> Result<()> {
+                    let v: IFolderView2 = icons.view().cast()?;
+                    for n in 0..v.ItemCount(SVGIO_ALLVIEW)? {
+                        let i: IShellItem = v.GetItem(n)?;
+                        if smooth_platform::util::take(i.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)?) == first {
+                            v.SelectItem(n, (SVSI_SELECT.0 | SVSI_FOCUSED.0 | SVSI_DESELECTOTHERS.0) as u32)?;
+                            return desk_menu::rename(&icons);
+                        }
+                    }
+                    Err(E_FAIL.into())
+                };
+                println!("new name {:?}", run());
                 continue;
             }
             if m.message == RENAME {

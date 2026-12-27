@@ -22,6 +22,9 @@ Not released yet.
 - The menus of a right click, on the desktop and in the folders, look like the rest of Shellite, and so does the box for a new name on the
   desktop. What other programs add to them is still there.
 - So do the questions before something is deleted or the recycle bin is emptied. What cannot be taken back is red, and Enter does not do it.
+- When a name is taken you decide before anything is copied: leave it out, replace it or keep both, for one file or for all of them.
+- The same goes for what is too large for the recycle bin, for a new name that is taken, for dragging with the right button, for the
+  checksum of a file, for shutting down and for removing Shellite.
 
 ### Changed
 

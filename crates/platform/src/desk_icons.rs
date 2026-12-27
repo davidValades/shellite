@@ -164,7 +164,7 @@ impl Icons {
             Some(Icons { view, window: h })
         }
     }
-    pub(crate) fn view(&self) -> &IShellView {
+    pub fn view(&self) -> &IShellView {
         &self.view
     }
     /// Where icons may stand: the visible part of each screen, the main one first. Coordinates are those of the window.
@@ -215,7 +215,7 @@ impl Icons {
     }
     /// F2, Delete and the like. `true` when the message has been used up.
     pub fn takes(&self, m: &MSG) -> bool {
-        if crate::desk_menu::takes(self, m) {
+        if crate::desk_files::takes(self, m) {
             return true;
         }
         // S_FALSE means no, although it is not a failure.

@@ -35,12 +35,9 @@ fn question(paths: &[PathBuf]) -> String {
     tf!("Переместить эти элементы ({}) в корзину?", "Are you sure you want to move these {} items to the Recycle Bin?", ar: "هل أنت متأكد أنك تريد نقل هذه العناصر الـ{} إلى سلة المحذوفات؟", ja: "これらの {} 個の項目をごみ箱に移動しますか?", pt: "Tem certeza de que deseja mover estes {} itens para a Lixeira?", zh: "确实要把这 {} 个项目移到回收站吗？", es: "¿Seguro que quieres mover estos {} elementos a la Papelera de reciclaje?", de: "Möchten Sie diese {} Elemente wirklich in den Papierkorb verschieben?", fr: "Voulez-vous vraiment placer ces {} éléments dans la Corbeille ?", tr: "Bu {} öğeyi Geri Dönüşüm Kutusu'na taşımak istediğinizden emin misiniz?", tw: "確定要將這 {} 個項目移至資源回收筒嗎？", ko: "이 {}개 항목을 휴지통으로 이동하시겠습니까?", uk: "Перемістити ці елементи ({}) до Кошика?", pl: "Czy na pewno chcesz przenieść te elementy ({}) do Kosza?", paths.len())
 }
 
-/// Asks once for the whole selection when the switch is on. None = the user said no; Some(true) = asked and agreed, so
-/// the shell need not ask again for each file; Some(false) = nothing was asked. Not while ST is borrowed.
-pub(super) fn confirm(h: HWND, paths: &[PathBuf]) -> Option<bool> {
-    if !on() { return Some(false); }
-    let yes = crate::ask::sure(h, &question(paths), crate::ask::delete(), crate::ask::BIN, false);
-    yes.then_some(true)
+/// Asks once for the whole selection when the switch is on. Not while ST is borrowed.
+pub(super) fn confirm(h: HWND, paths: &[PathBuf]) -> bool {
+    !on() || crate::ask::sure(h, &question(paths), crate::ask::delete(), crate::ask::BIN, false)
 }
 
 #[cfg(test)]

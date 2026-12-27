@@ -1,6 +1,7 @@
 //! Menus and questions in the look of Shellite. The desktop and the folders are two programs, in two workspaces; this is what
 //! both draw them with, so that a question looks the same wherever it comes from.
 pub mod ask;
+pub mod clash;
 pub mod menu;
 mod paint;
 

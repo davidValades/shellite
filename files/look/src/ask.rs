@@ -38,6 +38,25 @@ pub struct Ask<'a> {
     pub list: bool,
     /// A box to tick.
     pub tick: Option<&'a str>,
+    /// How far it is, from 0 to 1. While there is one, `live` asks every moment what is new.
+    pub progress: Option<f32>,
+    /// At least this wide, when the text has a long line that should stay in one piece.
+    pub width: f32,
+}
+/// What happened in a question that `live` shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A moment has passed.
+    Moment,
+    Button(usize),
+}
+/// What a question does next.
+pub enum Next<'a> {
+    Stay,
+    Progress(f32),
+    /// Something else is asked or said in the same window.
+    Turn(Ask<'a>),
+    Close,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Answer {
@@ -61,6 +80,7 @@ struct Now {
     buttons: Vec<(String, Kind)>,
     list: bool,
     tick: Option<String>,
+    progress: Option<f32>,
     fonts: [HFONT; 4], // head, text, button, symbols
     at: Place,
     over: usize,
@@ -74,20 +94,22 @@ struct Place {
     glyph: RECT,
     head: RECT,
     text: RECT,
+    bar: RECT,
     tick: RECT,
     buttons: Vec<RECT>,
 }
 thread_local! { static NOW: RefCell<Option<Now>> = const { RefCell::new(None) }; }
 
 /// `head` and `text` give their height for a width, `button` its width; all in pixels.
-fn place(k: f32, glyph: bool, list: bool, head: impl Fn(i32) -> i32, text: impl Fn(i32) -> i32, tick: Option<i32>, buttons: &[i32]) -> Place {
+#[allow(clippy::too_many_arguments)]
+fn place(k: f32, glyph: bool, list: bool, least: f32, bar: bool, head: impl Fn(i32) -> i32, text: impl Fn(i32) -> i32, tick: Option<i32>, buttons: &[i32]) -> Place {
     let s = |v: f32| (v * k).round() as i32;
     let (pad, gap) = (s(24.0), s(8.0));
     let widths: Vec<i32> = buttons.iter().map(|w| (w + s(40.0)).max(s(96.0))).collect();
     // Side by side while they fit, whatever the language.
     let row = widths.iter().sum::<i32>() + gap * (widths.len() as i32 - 1).max(0) + 2 * pad;
     let list = list || row > s(620.0);
-    let w = if list { s(460.0).max(buttons.iter().max().copied().unwrap_or(0).min(s(560.0)) + 2 * pad + s(32.0)) } else { row.max(s(420.0)) };
+    let w = if list { s(460.0).max(buttons.iter().max().copied().unwrap_or(0).min(s(560.0)) + 2 * pad + s(32.0)) } else { row.max(s(420.0)) }.max(s(least));
     let rect = |x, y, w, h| RECT { left: x, top: y, right: x + w, bottom: y + h };
     let left = pad + if glyph { s(40.0) } else { 0 };
     let (hh, th) = (head(w - left - pad), text(w - left - pad));
@@ -96,6 +118,10 @@ fn place(k: f32, glyph: bool, list: bool, head: impl Fn(i32) -> i32, text: impl 
     if th > 0 {
         p.text = rect(left, y + gap, w - left - pad, th);
         y = p.text.bottom;
+    }
+    if bar {
+        p.bar = rect(left, y + s(16.0), w - left - pad, s(6.0));
+        y = p.bar.bottom;
     }
     if let Some(tw) = tick {
         p.tick = rect(left, y + s(14.0), (tw + s(34.0)).min(w - left - pad), s(28.0));
@@ -122,6 +148,12 @@ fn place(k: f32, glyph: bool, list: bool, head: impl Fn(i32) -> i32, text: impl 
 
 /// Shows it and waits. `owner`: the window it belongs to, 0 for none. `face`: the typeface.
 pub fn ask(owner: isize, look: Look, face: &str, a: &Ask) -> Answer {
+    live(owner, look, face, a, true, |e| if e == Event::Moment { Next::Stay } else { Next::Close })
+}
+
+/// Like `ask`, for something that goes on: `then` says what comes after each event. `front`: without an owner it stays above
+/// the other windows.
+pub fn live<'a>(owner: isize, look: Look, face: &str, a: &Ask, front: bool, mut then: impl FnMut(Event) -> Next<'a>) -> Answer {
     let look = look.raised();
     unsafe {
         let owner = HWND(owner as _);
@@ -136,8 +168,71 @@ pub fn ask(owner: isize, look: Look, face: &str, a: &Ask) -> Answer {
         let _ = GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         let k = dx as f32 / 96.0;
         let px = |v: f32| (v * k).round() as i32;
-        let symbols = symbols();
-        let fonts = [font(px(18.0), 600, face), font(px(14.0), 400, face), font(px(14.0), 600, face), font(px(22.0), 400, symbols)];
+        let fonts = [font(px(18.0), 600, face), font(px(14.0), 400, face), font(px(14.0), 600, face), font(px(22.0), 400, symbols())];
+        let before = NOW.replace(Some(Now {
+            look, scale: k, head: String::new(), text: String::new(), glyph: None, grave: false, buttons: vec![], list: false, tick: None,
+            progress: None, fonts, at: Place::default(), over: 0, ticked: false, answer: None,
+        }));
+        let ex = WS_EX_DLGMODALFRAME | if shown || !front { WINDOW_EX_STYLE(0) } else { WS_EX_TOPMOST };
+        let made = CreateWindowExW(ex, CLASS, None, WS_POPUP | WS_CLIPCHILDREN, 0, 0, 0, 0, shown.then_some(owner), None, Some(inst.into()), None);
+        let answer = made.map(|win| {
+            let corner = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(win, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), 4);
+            let _ = DwmSetWindowAttribute(win, DWMWA_BORDER_COLOR, (&look.line as *const u32).cast(), 4);
+            let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(screen, &mut m);
+            let mut around = m.rcWork;
+            if shown { let _ = GetWindowRect(owner, &mut around); }
+            let focus = turn(win, a, &around, &m.rcWork);
+            let _ = ShowWindow(win, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(win);
+            let _ = SetFocus(Some(focus));
+            // The owner is put to sleep only now: it must not be the only window there is, or another program would come forward.
+            let slept = shown && IsWindowEnabled(owner).as_bool();
+            if slept { let _ = EnableWindow(owner, false); }
+            if a.grave { let _ = MessageBeep(MB_ICONWARNING); }
+            let button = loop {
+                let Some(e) = wait(win) else { break None };
+                match then(e) {
+                    Next::Stay => {}
+                    Next::Progress(v) => {
+                        let bar = NOW.with_borrow_mut(|n| n.as_mut().map(|n| {
+                            n.progress = Some(v);
+                            n.at.bar
+                        }));
+                        if let Some(r) = bar { let _ = InvalidateRect(Some(win), Some(&r), false); }
+                    }
+                    Next::Turn(a) => {
+                        let mut now = RECT::default();
+                        let _ = GetWindowRect(win, &mut now); // it may have been taken aside
+                        let focus = turn(win, &a, &now, &m.rcWork);
+                        let _ = InvalidateRect(Some(win), None, false);
+                        if GetForegroundWindow() == win { let _ = SetFocus(Some(focus)); }
+                    }
+                    Next::Close => break match e { Event::Button(i) => Some(i), Event::Moment => None },
+                }
+            };
+            let ticked = NOW.with_borrow(|n| n.as_ref().is_some_and(|n| n.ticked));
+            if slept {
+                let _ = EnableWindow(owner, true);
+                let _ = SetForegroundWindow(owner);
+            }
+            let _ = DestroyWindow(win);
+            Answer { button, ticked }
+        });
+        for f in fonts { let _ = DeleteObject(f.into()); }
+        NOW.set(before);
+        answer.unwrap_or_default()
+    }
+}
+
+/// The window says this from now on, in the middle of `around`. The answer is the button that has the focus.
+unsafe fn turn(win: HWND, a: &Ask, around: &RECT, work: &RECT) -> HWND {
+    unsafe {
+        let Some((k, fonts)) = NOW.with_borrow(|n| n.as_ref().map(|n| (n.scale, n.fonts))) else { return HWND::default() };
+        while let Ok(old) = GetWindow(win, GW_CHILD) {
+            if DestroyWindow(old).is_err() { break; }
+        }
         let dc = GetDC(None);
         let measure = |f: HFONT, t: &str, w: i32, how: DRAW_TEXT_FORMAT| {
             if t.is_empty() { return (0, 0); }
@@ -150,73 +245,52 @@ pub fn ask(owner: isize, look: Look, face: &str, a: &Ask) -> Answer {
         };
         let wrapped = DT_WORDBREAK | DT_EDITCONTROL;
         let widths: Vec<i32> = a.buttons.iter().map(|(t, _)| measure(fonts[2], t, 0, DT_SINGLELINE).0).collect();
-        let at = place(k, a.glyph.is_some(), a.list, |w| measure(fonts[0], a.head, w, wrapped).1, |w| measure(fonts[1], a.text, w, wrapped).1, a.tick.map(|t| measure(fonts[1], t, 0, DT_SINGLELINE).0), &widths);
+        let tick = a.tick.map(|t| measure(fonts[1], t, 0, DT_SINGLELINE).0);
+        let at = place(k, a.glyph.is_some(), a.list, a.width, a.progress.is_some(), |w| measure(fonts[0], a.head, w, wrapped).1, |w| measure(fonts[1], a.text, w, wrapped).1, tick, &widths);
         ReleaseDC(None, dc);
-        let list = a.list || at.buttons.first().zip(at.buttons.last()).is_some_and(|(a, b)| a.top != b.top);
-
-        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(screen, &mut m);
-        let mut o = m.rcWork;
-        if shown { let _ = GetWindowRect(owner, &mut o); }
-        let (w, h) = at.size;
-        let x = ((o.left + o.right - w) / 2).clamp(m.rcWork.left, (m.rcWork.right - w).max(m.rcWork.left));
-        let y = ((o.top + o.bottom - h) / 2).clamp(m.rcWork.top, (m.rcWork.bottom - h).max(m.rcWork.top));
         let places = at.clone();
-        let before = NOW.replace(Some(Now {
-            look, scale: k, head: a.head.into(), text: a.text.into(), glyph: a.glyph, grave: a.grave,
-            buttons: a.buttons.iter().map(|(t, k)| (t.to_string(), *k)).collect(), list, tick: a.tick.map(str::to_string),
-            fonts, at, over: 0, ticked: false, answer: None,
-        }));
+        NOW.with_borrow_mut(|n| if let Some(n) = n {
+            n.list = a.list || at.buttons.first().zip(at.buttons.last()).is_some_and(|(a, b)| a.top != b.top);
+            (n.head, n.text, n.glyph, n.grave) = (a.head.into(), a.text.into(), a.glyph, a.grave);
+            n.buttons = a.buttons.iter().map(|(t, k)| (t.to_string(), *k)).collect();
+            (n.tick, n.progress, n.at, n.over, n.ticked, n.answer) = (a.tick.map(str::to_string), a.progress, at, 0, false, None);
+        });
         // Its name is all that a screen reader hears at first.
         let name = wide(&if a.text.is_empty() { a.head.to_string() } else { format!("{}\n{}", a.head, a.text) });
-        let made = CreateWindowExW(if shown { WS_EX_DLGMODALFRAME } else { WS_EX_DLGMODALFRAME | WS_EX_TOPMOST }, CLASS, PCWSTR(name.as_ptr()), WS_POPUP | WS_CLIPCHILDREN, x, y, w, h, shown.then_some(owner), None, Some(inst.into()), None);
-        let answer = made.map(|win| {
-            let round = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(win, DWMWA_WINDOW_CORNER_PREFERENCE, (&round as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), 4);
-            let _ = DwmSetWindowAttribute(win, DWMWA_BORDER_COLOR, (&look.line as *const u32).cast(), 4);
-            let child = |id: usize, text: &str, r: &RECT, first: bool| {
-                let t = wide(text);
-                let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | if first { WS_GROUP } else { WINDOW_STYLE(0) } | WINDOW_STYLE(BS_OWNERDRAW as u32);
-                let b = CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), PCWSTR(t.as_ptr()), style, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(win), Some(HMENU(id as _)), Some(inst.into()), None).unwrap_or_default();
-                let _ = SetWindowSubclass(b, Some(over), 1, id);
-                b
-            };
-            if let Some(t) = a.tick { child(TICK, t, &places.tick, true); }
-            let mut focus = HWND::default();
-            for (i, (t, _)) in a.buttons.iter().enumerate() {
-                let b = child(FIRST + i, t, &places.buttons[i], i == 0);
-                if i == a.first { focus = b; }
-            }
-            let _ = ShowWindow(win, SW_SHOWNORMAL);
-            let _ = SetForegroundWindow(win);
-            let _ = SetFocus(Some(focus));
-            // The owner is put to sleep only now: it must not be the only window there is, or another program would come forward.
-            let slept = shown && IsWindowEnabled(owner).as_bool();
-            if slept { let _ = EnableWindow(owner, false); }
-            if a.grave { let _ = MessageBeep(MB_ICONWARNING); }
-            wait(win);
-            let (answer, ticked) = NOW.with_borrow(|n| n.as_ref().map_or((None, false), |n| (n.answer.flatten(), n.ticked)));
-            if slept {
-                let _ = EnableWindow(owner, true);
-                let _ = SetForegroundWindow(owner);
-            }
-            let _ = DestroyWindow(win);
-            Answer { button: answer, ticked }
-        });
-        for f in fonts { let _ = DeleteObject(f.into()); }
-        NOW.set(before);
-        answer.unwrap_or_default()
+        let _ = SetWindowTextW(win, PCWSTR(name.as_ptr()));
+        let (w, h) = places.size;
+        let x = ((around.left + around.right - w) / 2).clamp(work.left, (work.right - w).max(work.left));
+        let y = ((around.top + around.bottom - h) / 2).clamp(work.top, (work.bottom - h).max(work.top));
+        let _ = SetWindowPos(win, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        let child = |id: usize, text: &str, r: &RECT, first: bool| {
+            let t = wide(text);
+            let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | if first { WS_GROUP } else { WINDOW_STYLE(0) } | WINDOW_STYLE(BS_OWNERDRAW as u32);
+            let b = CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), PCWSTR(t.as_ptr()), style, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(win), Some(HMENU(id as _)), None, None).unwrap_or_default();
+            let _ = SetWindowSubclass(b, Some(over), 1, id);
+            b
+        };
+        if let Some(t) = a.tick { child(TICK, t, &places.tick, true); }
+        let mut focus = HWND::default();
+        for (i, (t, _)) in a.buttons.iter().enumerate() {
+            let b = child(FIRST + i, t, &places.buttons[i], i == 0);
+            if i == a.first { focus = b; }
+        }
+        if a.progress.is_some() { SetTimer(Some(win), 1, 100, None); } else { let _ = KillTimer(Some(win), 1); }
+        focus
     }
 }
 
-unsafe fn wait(win: HWND) {
+/// The next thing that happens; none when it was closed.
+unsafe fn wait(win: HWND) -> Option<Event> {
     unsafe {
         let mut m = MSG::default();
-        while NOW.with_borrow(|n| n.as_ref().is_some_and(|n| n.answer.is_none())) {
+        loop {
+            if let Some(a) = NOW.with_borrow_mut(|n| n.as_mut()?.answer.take()) { return a.map(Event::Button); }
             if !GetMessageW(&mut m, None, 0, 0).as_bool() {
                 PostQuitMessage(m.wParam.0 as i32); // not for us
-                break;
+                return None;
             }
+            if m.message == WM_TIMER && m.hwnd == win { return Some(Event::Moment); }
             // Enter is the button that has the focus. The dialog keys of Windows would ask for a default one.
             if m.message == WM_KEYDOWN && m.wParam.0 == VK_RETURN.0 as usize && IsChild(win, m.hwnd).as_bool() {
                 if m.lParam.0 & 1 << 30 == 0 { SendMessageW(m.hwnd, BM_CLICK, None, None); }
@@ -308,6 +382,12 @@ unsafe fn draw(dc: HDC, n: &Now) {
         let wrapped = DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX;
         text(dc, &n.head, n.at.head, n.fonts[0], n.look.text, wrapped);
         text(dc, &n.text, n.at.text, n.fonts[1], n.look.dim, wrapped);
+        if let Some(v) = n.progress {
+            let (r, half) = (n.at.bar, 3.0 * n.scale);
+            round(dc, r, half, n.look.active, n.look.bg, None);
+            let done = RECT { right: r.left + (((r.right - r.left) as f32 * v.clamp(0.0, 1.0)) as i32).max(r.bottom - r.top), ..r };
+            round(dc, done, half, n.look.accent, n.look.bg, None);
+        }
     }
 }
 
@@ -360,25 +440,31 @@ mod tests {
     use super::*;
 
     fn inside(p: &Place) {
-        let all = p.buttons.iter().chain([&p.head, &p.text, &p.tick, &p.glyph]);
+        let all = p.buttons.iter().chain([&p.head, &p.text, &p.tick, &p.glyph, &p.bar]);
         for r in all { assert!(r.left >= 0 && r.top >= 0 && r.right <= p.size.0 && r.bottom <= p.size.1, "{r:?} in {p:?}"); }
         for v in p.buttons.windows(2) { assert!(v[0].right <= v[1].left || v[0].bottom <= v[1].top, "{v:?}"); }
-        assert!(p.buttons.iter().all(|b| b.top >= p.text.bottom.max(p.head.bottom).max(p.tick.bottom)));
+        assert!(p.buttons.iter().all(|b| b.top >= p.text.bottom.max(p.head.bottom).max(p.tick.bottom).max(p.bar.bottom)));
     }
 
     #[test]
     fn everything_has_its_place() {
         for k in [1.0, 1.25, 2.0] {
-            let p = place(k, true, false, |_| 24, |_| 40, None, &[60, 80]);
+            let p = place(k, true, false, 0.0, false, |_| 24, |_| 40, None, &[60, 80]);
             inside(&p);
             assert_eq!(p.buttons[0].top, p.buttons[1].top);
             assert_eq!(p.buttons[1].right, p.size.0 - (24.0 * k).round() as i32);
-            inside(&place(k, false, true, |_| 24, |_| 0, Some(200), &[60, 80, 90]));
+            inside(&place(k, false, true, 0.0, true, |_| 24, |_| 0, Some(200), &[60, 80, 90]));
         }
     }
     #[test]
+    fn it_can_be_told_to_be_wide() {
+        let p = place(1.0, true, false, 620.0, false, |_| 24, |_| 20, None, &[60]);
+        inside(&p);
+        assert_eq!(p.size.0, 620);
+    }
+    #[test]
     fn long_answers_go_below_each_other() {
-        let p = place(1.0, true, false, |_| 24, |_| 20, None, &[300, 320]);
+        let p = place(1.0, true, false, 0.0, false, |_| 24, |_| 20, None, &[300, 320]);
         inside(&p);
         assert!(p.buttons[0].bottom < p.buttons[1].top && p.buttons[0].left == p.buttons[1].left);
     }

@@ -1,5 +1,5 @@
-//! Shows a question or a menu, to look at: `show ask|grave|list|menu [light]`.
-use shellite_look::{Look, ask::*, menu};
+//! Shows a question or a menu, to look at: `show ask|grave|list|live|menu [light]`.
+use shellite_look::{Look, ask::{Event, *}, menu};
 use windows::{Win32::{Foundation::*, UI::WindowsAndMessaging::*}, core::*};
 
 fn main() {
@@ -13,6 +13,16 @@ fn main() {
         "list" => Ask { head: "The file is already there", text: r"C:\Users\ada\Pictures\Holidays\coast.jpg", glyph: Some('\u{E7BA}'), buttons: &[("Skip", Kind::Main), ("Replace", Kind::Normal), ("Cancel", Kind::Normal)], list: true, tick: Some("Do the same for the others"), ..Default::default() },
         _ => Ask { head: "Move “notes.txt” to the Recycle Bin?", glyph: Some('\u{E74D}'), buttons: &[("Move", Kind::Main), ("Cancel", Kind::Normal)], ..Default::default() },
     };
+    if what == "live" {
+        let begin = std::time::Instant::now();
+        let first = Ask { head: "Calculating the checksum…", text: "holidays.zip", glyph: Some('\u{E928}'), buttons: &[("Cancel", Kind::Normal)], progress: Some(0.0), width: 620.0, ..Default::default() };
+        let then = |e| match (e, begin.elapsed().as_secs_f32() / 3.0) {
+            (Event::Moment, v) if v < 1.0 => Next::Progress(v),
+            (Event::Moment, _) => Next::Turn(Ask { head: "SHA-256 checksum", text: "holidays.zip\n\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", glyph: Some('\u{E928}'), buttons: &[("Copy", Kind::Main), ("Close", Kind::Normal)], width: 620.0, ..Default::default() }),
+            _ => Next::Close,
+        };
+        return println!("{:?}", live(0, look, face, &first, false, then));
+    }
     if what != "menu" { return println!("{:?}", ask(0, look, face, &a)); }
     unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         unsafe {

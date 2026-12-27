@@ -1,9 +1,11 @@
 //! What a right click on the desktop opens, and what is asked before something there is thrown away. The view with the icons
 //! has menus for both, with all that other programs add to them. They are asked for here instead of by the view, which would
 //! paint them itself and ask its own question before it deletes anything.
+use crate::desk_files;
 use crate::desk_icons::Icons;
 use crate::util;
-use shellite_look::{ask, menu, Look};
+pub use shellite_look::ask;
+use shellite_look::{menu, Look};
 use smooth_core::i18n::{plural, tr};
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -12,7 +14,6 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-use windows::Win32::System::SystemServices::SFGAO_CANDELETE;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -46,9 +47,10 @@ pub fn begin(icons: &Icons) {
         if let Some(l) = list(icons.window) {
             let _ = SetWindowSubclass(l, Some(names), 1, 0);
         }
+        let _ = desk_files::door(icons);
     }
 }
-fn list(view: HWND) -> Option<HWND> {
+pub(crate) fn list(view: HWND) -> Option<HWND> {
     unsafe { FindWindowExW(Some(view), None, w!("SysListView32"), None) }.ok().filter(|h| !h.is_invalid())
 }
 fn icons() -> Option<Icons> {
@@ -73,6 +75,14 @@ unsafe extern "system" fn view(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                     let (face, look) = dressed();
                     let signs = OPEN.with_borrow(|o| o.as_ref().map(|o| o.signs.clone())).unwrap_or_default();
                     menu::opened(HMENU(w.0 as _), look, &face, |id| signs.iter().find(|s| s.0 == id).map(|s| s.1));
+                }
+                return r;
+            }
+            WM_NOTIFY => {
+                let ours = icons().and_then(|i| desk_files::renamed(&i, l));
+                let r = DefSubclassProc(h, m, w, l);
+                if let Some(new) = ours {
+                    desk_files::rename(new);
                 }
                 return r;
             }
@@ -133,7 +143,7 @@ fn place(i: &Icons, l: LPARAM) -> POINT {
         })
     }
 }
-fn held(k: VIRTUAL_KEY) -> bool {
+pub(crate) fn held(k: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(k.0 as i32) < 0 }
 }
 
@@ -173,7 +183,8 @@ unsafe fn show(h: HWND, i: &Icons, of: _SVGIO, at: POINT) -> Result<()> {
                 empty();
                 return Ok(());
             }
-            "delete" if delete(i, shift) => return Ok(()),
+            "delete" if desk_files::delete(i, shift) => return Ok(()),
+            "paste" if desk_files::paste() => return Ok(()),
             _ => {}
         }
         let mut c = CMINVOKECOMMANDINFOEX {
@@ -208,58 +219,12 @@ pub fn rename(i: &Icons) -> Result<()> {
     }
 }
 
-/// The question for this key, if it is one. `true`: nothing is left to do for the view.
-pub(crate) fn takes(i: &Icons, m: &MSG) -> bool {
-    m.message == WM_KEYDOWN && m.wParam.0 == VK_DELETE.0 as usize && list(i.window) == Some(m.hwnd) && delete(i, held(VK_SHIFT))
-}
-
 /// Windows can be told to ask before something goes to the recycle bin.
-fn asks() -> bool {
+pub(crate) fn asks() -> bool {
     const POLICY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
     let mut s = SHELLSTATEA::default();
     unsafe { SHGetSetSettings(Some(&mut s), SSF_NOCONFIRMRECYCLE, false) };
     s._bitfield1 & 4 == 0 || [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].iter().any(|k| util::reg_u32(*k, POLICY, "ConfirmFileDelete") == Some(1))
-}
-/// Delete the chosen icons, after a question if there has to be one. `false`: Windows can do it, and will not ask.
-fn delete(i: &Icons, for_good: bool) -> bool {
-    if !for_good && !asks() {
-        return false;
-    }
-    let all = || -> Result<(String, Vec<String>)> {
-        unsafe {
-            let items: IShellItemArray = SHCreateShellItemArrayFromDataObject(&i.view().GetItemObject::<IDataObject>(SVGIO_SELECTION)?)?;
-            let n = items.GetCount()?;
-            let mut paths = vec![];
-            for k in 0..n {
-                let item = items.GetItemAt(k)?;
-                // This computer, the bin and their like are not files, and Windows knows what to say about them.
-                item.GetAttributes(SFGAO_CANDELETE).ok().filter(|a| *a & SFGAO_CANDELETE == SFGAO_CANDELETE).ok_or(E_FAIL)?;
-                paths.push(util::take(item.GetDisplayName(SIGDN_FILESYSPATH)?));
-            }
-            let first = util::take(items.GetItemAt(0)?.GetDisplayName(SIGDN_NORMALDISPLAY)?);
-            Ok((if n == 1 { format!("“{first}”") } else { plural(n as u64, "item", "items") }, paths))
-        }
-    };
-    let Ok((name, paths)) = all() else { return false };
-    let (head, yes, kind) = if for_good { (tr("Delete {} for good?"), tr("Delete"), ask::Kind::Danger) } else { (tr("Move {} to the Recycle Bin?"), tr("Move"), ask::Kind::Main) };
-    if sure(&head.replace("{}", &name), if for_good { tr("This cannot be undone.") } else { "" }, yes, kind) {
-        let _ = std::thread::Builder::new().name("delete".into()).spawn(move || unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let _ = throw_away(&paths, for_good);
-        });
-    }
-    true
-}
-unsafe fn throw_away(paths: &[String], for_good: bool) -> Result<()> {
-    unsafe {
-        let o: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-        // It still warns when something is too large for the bin.
-        o.SetOperationFlags(if for_good { FOF_NOCONFIRMATION } else { FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE })?;
-        for p in paths {
-            o.DeleteItem(&SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(p.as_str()), None)?, None)?;
-        }
-        o.PerformOperations()
-    }
 }
 /// Empty the recycle bin, after a question.
 pub fn empty() {
@@ -278,42 +243,46 @@ pub fn empty() {
         }
     }
 }
-fn sure(head: &str, text: &str, yes: &str, kind: ask::Kind) -> bool {
+/// A question with a way out. The one that cannot be undone has its first button on that way.
+pub fn sure(head: &str, text: &str, yes: &str, kind: ask::Kind) -> bool {
     let (face, look) = dressed();
     let grave = kind == ask::Kind::Danger;
     let a = ask::Ask { head, text, glyph: Some('\u{E74D}'), grave, buttons: &[(yes, kind), (tr("Cancel"), ask::Kind::Normal)], first: usize::from(grave), ..Default::default() };
     ask::ask(0, look, &face, &a).button == Some(0)
 }
 
-/// For a menu of ours: draws it like the others. The window lives as long as the menu.
-pub(crate) unsafe extern "system" fn owner(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+/// Show a menu of ours at this place, with these symbols, and wait for the answer.
+pub(crate) fn track(m: HMENU, signs: Vec<(u32, char)>, at: POINT) -> u32 {
+    unsafe {
+        let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), None, WS_POPUP, 0, 0, 0, 0, None, None, None, None) else { return 0 };
+        let signs = Box::into_raw(Box::new(signs));
+        let _ = SetWindowSubclass(h, Some(owner), 1, signs as usize);
+        let _ = SetForegroundWindow(h);
+        let id = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, at.x, at.y, h, None).0 as u32;
+        menu::closed();
+        let _ = DestroyWindow(h);
+        drop(Box::from_raw(signs));
+        id
+    }
+}
+
+/// Something to know, with nothing to decide.
+pub fn tell(head: &str, bad: bool) {
+    let (face, look) = dressed();
+    let glyph = Some(if bad { '\u{E7BA}' } else { '\u{E73E}' });
+    ask::ask(0, look, &face, &ask::Ask { head, glyph, grave: bad, buttons: &[(tr("Close"), ask::Kind::Main)], ..Default::default() });
+}
+
+/// For a menu of ours: draws it like the others. `signs`: null, or the symbols. The window lives as long as the menu.
+pub(crate) unsafe extern "system" fn owner(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, signs: usize) -> LRESULT {
     unsafe {
         if m == WM_INITMENUPOPUP {
             let (face, look) = dressed();
-            menu::opened(HMENU(w.0 as _), look, &face, |_| None);
+            let signs = (signs as *const Vec<(u32, char)>).as_ref();
+            menu::opened(HMENU(w.0 as _), look, &face, |id| signs?.iter().find(|s| s.0 == id).map(|s| s.1));
         } else if let Some(r) = menu::message(m, w, l) {
             return r;
         }
         DefSubclassProc(h, m, w, l)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn what_is_deleted_for_good_is_gone() {
-        let dir = std::env::temp_dir().join(format!("shellite-delete-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("folder")).unwrap();
-        std::fs::write(dir.join("folder").join("a.txt"), "a").unwrap();
-        std::fs::write(dir.join("b.txt"), "b").unwrap();
-        let paths = ["folder", "b.txt"].map(|n| dir.join(n).to_string_lossy().into_owned());
-        let r = std::thread::spawn(move || unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            throw_away(&paths, true)
-        });
-        r.join().unwrap().unwrap();
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        std::fs::remove_dir(&dir).unwrap();
     }
 }
