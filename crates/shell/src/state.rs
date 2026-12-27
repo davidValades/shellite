@@ -226,6 +226,8 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    /// Sign in without Explorer.
+    Desktop(bool),
     /// Fan at full speed, or back to automatic.
     Turbo,
     GameMode,
@@ -444,6 +446,8 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// Signing in starts this program and not Explorer.
+    pub desktop: bool,
 }
 
 impl State {
@@ -528,6 +532,7 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            desktop: false,
         }
     }
     /// A click was sent and nothing has come of it yet.

@@ -564,3 +564,5 @@ Device Manager = Gestione dispositivi
 Disk Management = Gestione disco
 Computer Management = Gestione computer
 Event Viewer = Visualizzatore eventi
+Sign in without Explorer = Accedi senza Esplora risorse
+An experiment. Hold Shift while signing in to get Explorer back. = Sperimentale. Tieni premuto Maiusc durante l’accesso per tornare a Esplora risorse.

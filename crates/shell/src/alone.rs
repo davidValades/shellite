@@ -1,6 +1,6 @@
 //! Smooth as the shell itself. One process watches, the other one is the desktop. If that one fails too often, or is
 //! told to leave, Explorer starts, so there always is a way back.
-use crate::guard;
+use crate::{entry, guard};
 use smooth_core::session::{Next, Rescue};
 use smooth_platform::{desktop, folders};
 use std::path::PathBuf;
@@ -32,7 +32,11 @@ impl Host {
         let stop = Arc::new(AtomicBool::new(false));
         let over = stop.clone();
         let thread = std::thread::spawn(move || {
+            // From some version on, Windows starts it itself for a shell that is not Explorer.
             for _ in 0..5 {
+                if desktop::hosted() {
+                    return;
+                }
                 let Ok(mut p) = Command::new(windows(r"System32\ShellAppRuntime.exe")).spawn() else { return };
                 while !matches!(p.try_wait(), Ok(Some(_)) | Err(_)) {
                     if over.load(SeqCst) {
@@ -64,6 +68,7 @@ impl Drop for Host {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        desktop::end_host();
     }
 }
 
@@ -76,8 +81,17 @@ pub fn shell() {
     crate::run(false);
 }
 
-/// The one who watches. Returns the exit code.
-pub fn watch() -> i32 {
+/// The one who watches. Returns the exit code. `sign_in`: Windows has started us in place of Explorer.
+pub fn watch(sign_in: bool) -> i32 {
+    if sign_in && !desktop::taken() {
+        if !entry::sign_in() {
+            return i32::from(!entry::give_to_explorer());
+        }
+        smooth_platform::util::thread("lasted", || {
+            std::thread::sleep(Duration::from_secs(60));
+            entry::lasted();
+        });
+    }
     if desktop::taken() {
         eprintln!("Explorer is running, so there is a desktop already. Nothing was changed.");
         return TAKEN;
@@ -110,7 +124,12 @@ pub fn watch() -> i32 {
         }
         match rescue.ended(code, since.elapsed().as_millis() as u64) {
             Next::Again => std::thread::sleep(Duration::from_millis(300)),
-            Next::Explorer => break,
+            Next::Explorer => {
+                if code == 0 {
+                    entry::lasted();
+                }
+                break;
+            }
         }
     }
     files.inspect(|exe| folders::give_back(exe));
@@ -120,5 +139,5 @@ pub fn watch() -> i32 {
         eprintln!("Explorer would start now.");
         return 0;
     }
-    i32::from(Command::new(windows("explorer.exe")).spawn().is_err())
+    i32::from(!entry::give_to_explorer())
 }

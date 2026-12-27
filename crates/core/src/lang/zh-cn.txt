@@ -567,3 +567,5 @@ Device Manager = 设备管理器
 Disk Management = 磁盘管理
 Computer Management = 计算机管理
 Event Viewer = 事件查看器
+Sign in without Explorer = 登录时不使用资源管理器
+An experiment. Hold Shift while signing in to get Explorer back. = 实验功能。登录时按住 Shift 可恢复资源管理器。

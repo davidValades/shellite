@@ -565,3 +565,5 @@ Device Manager = Eszközkezelő
 Disk Management = Lemezkezelés
 Computer Management = Számítógép-kezelés
 Event Viewer = Eseménynapló
+Sign in without Explorer = Bejelentkezés Intéző nélkül
+An experiment. Hold Shift while signing in to get Explorer back. = Kísérleti. A bejelentkezéskor lenyomva tartott Shift visszahozza az Intézőt.

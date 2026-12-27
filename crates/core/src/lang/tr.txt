@@ -567,3 +567,5 @@ Device Manager = Aygıt Yöneticisi
 Disk Management = Disk Yönetimi
 Computer Management = Bilgisayar Yönetimi
 Event Viewer = Olay Görüntüleyicisi
+Sign in without Explorer = Gezgin olmadan oturum aç
+An experiment. Hold Shift while signing in to get Explorer back. = Deneysel. Gezgin’e dönmek için oturum açarken Shift tuşunu basılı tutun.

@@ -565,3 +565,5 @@ Device Manager = Geräte-Manager
 Disk Management = Datenträgerverwaltung
 Computer Management = Computerverwaltung
 Event Viewer = Ereignisanzeige
+Sign in without Explorer = Ohne Explorer anmelden
+An experiment. Hold Shift while signing in to get Explorer back. = Ein Experiment. Beim Anmelden Umschalt gedrückt halten, um den Explorer zurückzuholen.

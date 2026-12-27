@@ -567,3 +567,5 @@ Device Manager = 裝置管理員
 Disk Management = 磁碟管理
 Computer Management = 電腦管理
 Event Viewer = 事件檢視器
+Sign in without Explorer = 登入時不使用檔案總管
+An experiment. Hold Shift while signing in to get Explorer back. = 實驗功能。登入時按住 Shift 可恢復檔案總管。

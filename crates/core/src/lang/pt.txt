@@ -568,3 +568,5 @@ Device Manager = Gerenciador de Dispositivos
 Disk Management = Gerenciamento de Disco
 Computer Management = Gerenciamento do Computador
 Event Viewer = Visualizador de Eventos
+Sign in without Explorer = Entrar sem o Explorer
+An experiment. Hold Shift while signing in to get Explorer back. = Experimental. Mantenha Shift pressionado ao entrar para voltar ao Explorer.

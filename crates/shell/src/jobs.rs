@@ -37,6 +37,8 @@ pub enum Msg {
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Cooling(Option<Cooling>),
+    /// Whether signing in without Explorer could be switched.
+    Desktop(Result<(), String>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,

@@ -568,3 +568,5 @@ Device Manager = Trình quản lý thiết bị
 Disk Management = Quản lý đĩa
 Computer Management = Quản lý máy tính
 Event Viewer = Trình xem sự kiện
+Sign in without Explorer = Đăng nhập không dùng Explorer
+An experiment. Hold Shift while signing in to get Explorer back. = Thử nghiệm. Giữ Shift khi đăng nhập để dùng lại Explorer.

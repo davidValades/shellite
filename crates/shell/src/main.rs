@@ -4,6 +4,7 @@ mod alone;
 mod app;
 mod clips;
 mod drop;
+mod entry;
 mod guard;
 mod icons;
 mod input;
@@ -36,6 +37,7 @@ const HELP: &str = "smooth [option]
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
   --shell       be the desktop yourself, where Explorer is not running (an experiment)
+  --desktop on|off   sign in to that instead of Explorer; Shift while signing in brings Explorer
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -45,7 +47,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
-    if matches!(first, "--render" | "--shell" | "--help" | "-h" | "/?" | "--version") {
+    if matches!(first, "--render" | "--shell" | "--desktop" | "--help" | "-h" | "/?" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -59,7 +61,20 @@ fn main() {
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
         "" | "--try" => run(first == "--try"),
-        "--shell" => std::process::exit(alone::watch()),
+        "--shell" => std::process::exit(alone::watch(false)),
+        entry::SIGN_IN => std::process::exit(alone::watch(true)),
+        "--desktop" => {
+            let on = arg(1) == "on";
+            if on {
+                if let Err(e) = entry::enable(&std::env::current_exe().unwrap_or_default()) {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            } else if arg(1) == "off" {
+                entry::disable();
+            }
+            println!("signing in starts {}", if entry::enabled() { "Smooth" } else { "Explorer" });
+        }
         alone::SHELL => alone::shell(),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {

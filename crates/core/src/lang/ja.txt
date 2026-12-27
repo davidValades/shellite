@@ -567,3 +567,5 @@ Device Manager = デバイス マネージャー
 Disk Management = ディスクの管理
 Computer Management = コンピューターの管理
 Event Viewer = イベント ビューアー
+Sign in without Explorer = エクスプローラーなしでサインイン
+An experiment. Hold Shift while signing in to get Explorer back. = 試験的な機能です。サインイン中に Shift を押し続けるとエクスプローラーに戻ります。

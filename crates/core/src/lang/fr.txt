@@ -565,3 +565,5 @@ Device Manager = Gestionnaire de périphériques
 Disk Management = Gestion des disques
 Computer Management = Gestion de l’ordinateur
 Event Viewer = Observateur d’événements
+Sign in without Explorer = Ouvrir la session sans l’Explorateur
+An experiment. Hold Shift while signing in to get Explorer back. = Expérimental. Maintenez Maj à l’ouverture de session pour retrouver l’Explorateur.

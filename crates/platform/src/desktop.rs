@@ -41,6 +41,26 @@ pub fn hosted() -> bool {
     unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid)) };
     pid != 0 && util::process_path(pid).is_some_and(|p| util::file_stem(&p).eq_ignore_ascii_case("ShellAppRuntime"))
 }
+/// End it: Explorer does not become the shell while it is there. Windows may have started it, not we.
+pub fn end_host() {
+    if !hosted() {
+        return;
+    }
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid));
+        if let Ok(p) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = TerminateProcess(p, 0);
+            WaitForSingleObject(p, 2000);
+            let _ = CloseHandle(p);
+        }
+    }
+}
+pub fn explorer_is_shell() -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid)) };
+    pid != 0 && util::process_path(pid).is_some_and(|p| util::file_stem(&p).eq_ignore_ascii_case("explorer"))
+}
 /// It would start the startup programs, too, and also those that are switched off.
 pub fn startup_is_ours() {
     let mut session = 0;

@@ -566,3 +566,5 @@ Device Manager = 장치 관리자
 Disk Management = 디스크 관리
 Computer Management = 컴퓨터 관리
 Event Viewer = 이벤트 뷰어
+Sign in without Explorer = 탐색기 없이 로그인
+An experiment. Hold Shift while signing in to get Explorer back. = 실험 기능입니다. 로그인할 때 Shift를 누르고 있으면 탐색기로 돌아갑니다.

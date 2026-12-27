@@ -265,6 +265,7 @@ impl App {
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
+        st.desktop = crate::entry::enabled();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
@@ -1023,6 +1024,13 @@ impl App {
                 }
                 self.dirty |= topic::STATS;
             }
+            Msg::Desktop(r) => {
+                self.st.desktop = crate::entry::enabled();
+                self.dirty |= topic::VIEW;
+                if let Err(e) = r {
+                    self.say(tr("That did not work"), &e);
+                }
+            }
             Msg::Cooling(c) => {
                 if let Some(c) = &c {
                     st.heat.push_back((c.cpu.unwrap_or(0.0), c.fan.unwrap_or(0.0)));
@@ -1768,6 +1776,7 @@ impl App {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
+                self.st.desktop = crate::entry::enabled();
                 self.st.claude_ready = crate::install::claude_ready();
             }
             _ => {}

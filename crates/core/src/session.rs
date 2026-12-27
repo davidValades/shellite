@@ -34,6 +34,44 @@ impl Rescue {
     }
 }
 
+/// Whether the `Shell` value of the user names this program, wherever it is.
+pub fn is_ours(value: &str) -> bool {
+    let (program, args) = split(value);
+    args == "--sign-in" && program.rsplit(['\\', '/']).next().is_some_and(|f| f.eq_ignore_ascii_case("smooth.exe"))
+}
+/// Signing in failed that often in a row. After the second time it is over.
+pub fn trusted(failed: u32) -> bool {
+    failed < 2
+}
+/// Sets up the task that looks after signing in. It ends by itself when either desktop is there.
+pub fn check_task(name: &str) -> String {
+    let look = "Start-Sleep 30; $s = (Get-Process -Id $PID).SessionId; \
+        $there = Get-CimInstance Win32_Process | Where-Object { $_.SessionId -eq $s -and ($_.Name -eq 'explorer.exe' -or ($_.Name -eq 'smooth.exe' -and $_.CommandLine -match '--shell-run')) }; \
+        if (-not $there) { \
+        Remove-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' Shell -ErrorAction SilentlyContinue; \
+        Start-Process explorer.exe }";
+    // Encoded, so that no quotation mark can get lost on the way.
+    let bytes: Vec<u8> = look.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let code = base64(&bytes);
+    format!(
+        "$ErrorActionPreference = 'Stop'; $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name; \
+         $a = New-ScheduledTaskAction -Execute \"$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {code}'; \
+         $t = New-ScheduledTaskTrigger -AtLogOn -User $me; \
+         $p = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited; \
+         $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5); \
+         Register-ScheduledTask '{name}' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null"
+    )
+}
+fn base64(b: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    b.chunks(3)
+        .flat_map(|c| {
+            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            (0..4).map(move |i| if i <= c.len() { ABC[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' })
+        })
+        .collect()
+}
+
 /// What Task Manager keeps about a startup entry. Without anything there it is on.
 pub fn approved(bytes: Option<&[u8]>) -> bool {
     bytes.and_then(|b| b.first()).is_none_or(|b| b & 1 == 0)
@@ -207,6 +245,18 @@ mod tests {
         assert_eq!(put_back(&now, &kept, (2560, 1440)), [(0, (500, 40))]);
         assert_eq!(put_back(&now, &kept, (6000, 1440)).len(), 2);
         assert!(put_back(&now, &Places::new(), (2560, 1440)).is_empty());
+    }
+    #[test]
+    fn whose_shell() {
+        assert!(is_ours(r#""C:\Users\a b\Programs\Smooth\Smooth.exe" --sign-in"#));
+        assert!(![r"explorer.exe", r"C:\x\smooth.exe", r#""C:\x\notsmooth.exe" --sign-in"#, "", "--sign-in"].iter().any(|v| is_ours(v)));
+        assert_eq!([0, 1, 2, 3].map(trusted), [true, true, false, false]);
+    }
+    #[test]
+    fn text_as_letters() {
+        assert_eq!(["", "f", "fo", "foo", "foob"].map(|t| base64(t.as_bytes())), ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg=="]);
+        let t = check_task("x");
+        assert!(t.contains("-EncodedCommand UwB0AGEAcgB0AC0AUwBsAGUAZQBwACAAMwAwA") && !t.contains("Remove-ItemProperty"));
     }
     #[test]
     fn windows_of_explorer() {

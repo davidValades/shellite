@@ -389,6 +389,21 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
+            Act::Desktop(on) => {
+                // Windows takes a second or two for its part.
+                self.st.desktop = on;
+                let link = self.link.clone();
+                util::thread("desktop switch", move || {
+                    let r = if on {
+                        crate::entry::enable(&std::env::current_exe().unwrap_or_default())
+                    } else {
+                        crate::entry::disable();
+                        Ok(())
+                    };
+                    link.send(jobs::Msg::Desktop(r));
+                });
+                self.dirty |= topic::VIEW;
+            }
             Act::Turbo => {
                 let Some(active) = self.st.cooling.as_ref().filter(|c| c.turbo.enabled).map(|c| c.turbo.active) else { return };
                 if self.st.turbo_waits() {

@@ -564,3 +564,5 @@ Device Manager = Диспетчер устройств
 Disk Management = Управление дисками
 Computer Management = Управление компьютером
 Event Viewer = Просмотр событий
+Sign in without Explorer = Вход без Проводника
+An experiment. Hold Shift while signing in to get Explorer back. = Эксперимент. Удерживайте Shift при входе, чтобы вернуть Проводник.
