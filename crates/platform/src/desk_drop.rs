@@ -1,0 +1,299 @@
+//! Dropping something on the desktop. The view with the icons takes nothing by itself: in Explorer that is the work of the window
+//! around it. What becomes of the files is up to the folder or the program behind the icon, and to the shell for the desktop.
+use crate::desk_files;
+use crate::desk_icons::Icons;
+use crate::desk_menu::{list, track};
+use crate::util;
+use smooth_core::i18n::tr;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Ole::*;
+use windows::Win32::System::SystemServices::*;
+use windows::Win32::UI::Controls::*;
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+thread_local! {
+    /// Where an icon was taken hold of, while it is dragged.
+    static HELD: Cell<Option<POINT>> = const { Cell::new(None) };
+}
+/// The view tells that a drag begins, and comes back from it when it has ended.
+pub(crate) unsafe fn dragging(l: LPARAM) -> bool {
+    unsafe {
+        let n = &*(l.0 as *const NMLISTVIEW);
+        let begins = [LVN_BEGINDRAG, LVN_BEGINRDRAG].contains(&n.hdr.code);
+        if begins {
+            HELD.set(Some(n.ptAction));
+        }
+        begins
+    }
+}
+pub(crate) fn dragged() {
+    HELD.set(None);
+}
+
+/// From now on something can be dropped on these icons and between them.
+pub fn door(i: &Icons) -> Option<IDropTarget> {
+    unsafe {
+        let desktop = SHGetDesktopFolder().ok()?.CreateViewObject(i.window).ok()?;
+        let door = Door {
+            icons: i.clone(),
+            desktop,
+            picture: CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok(),
+            data: RefCell::default(),
+            right: Cell::new(false),
+            over: RefCell::new(Over { n: -1, target: None, bin: false }),
+        };
+        let door: IDropTarget = door.into();
+        // Should Windows take care of it one day, it is left to it.
+        RegisterDragDrop(i.window, &door).ok().map(|()| door)
+    }
+}
+pub(crate) fn shut(view: HWND) {
+    let _ = unsafe { RevokeDragDrop(view) };
+}
+
+/// The icon below the pointer. -1: the desktop itself.
+struct Over {
+    n: i32,
+    target: Option<IDropTarget>,
+    bin: bool,
+}
+#[implement(IDropTarget)]
+struct Door {
+    icons: Icons,
+    desktop: IDropTarget,
+    /// Draws what is dragged below the pointer.
+    picture: Option<IDropTargetHelper>,
+    data: RefCell<Option<IDataObject>>,
+    right: Cell<bool>,
+    over: RefCell<Over>,
+}
+const LEFT: MODIFIERKEYS_FLAGS = MK_LBUTTON;
+fn plain(k: MODIFIERKEYS_FLAGS) -> bool {
+    !k.contains(MK_CONTROL) && !k.contains(MK_SHIFT) && !k.contains(MK_ALT)
+}
+const MK_ALT: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0x20);
+
+impl Door {
+    fn data(&self) -> Option<IDataObject> {
+        self.data.borrow().clone()
+    }
+    fn paths(&self) -> Vec<PathBuf> {
+        self.data().and_then(|o| unsafe { desk_files::dropped(&o) }).unwrap_or_default()
+    }
+    /// The icon that would take it, and none that is dragged itself.
+    fn below(&self, at: &POINTL) -> i32 {
+        unsafe {
+            let Some(l) = list(self.icons.window) else { return -1 };
+            let mut hit = LVHITTESTINFO { pt: POINT { x: at.x, y: at.y }, ..Default::default() };
+            let _ = ScreenToClient(l, &mut hit.pt);
+            let n = SendMessageW(l, LVM_HITTEST, None, Some(LPARAM(&raw mut hit as isize))).0 as i32;
+            let chosen = n >= 0 && SendMessageW(l, LVM_GETITEMSTATE, Some(WPARAM(n as usize)), Some(LPARAM(LVIS_SELECTED.0 as isize))).0 != 0;
+            if chosen && HELD.get().is_some() { -1 } else { n }
+        }
+    }
+    fn light(&self, n: i32, on: bool) {
+        let Some(l) = list(self.icons.window).filter(|_| n >= 0) else { return };
+        let i = LVITEMW { stateMask: LVIS_DROPHILITED, state: if on { LVIS_DROPHILITED } else { Default::default() }, ..Default::default() };
+        unsafe { SendMessageW(l, LVM_SETITEMSTATE, Some(WPARAM(n as usize)), Some(LPARAM(&raw const i as isize))) };
+    }
+    /// What the pointer is over has changed, or not.
+    unsafe fn look(&self, k: MODIFIERKEYS_FLAGS, at: &POINTL, allowed: DROPEFFECT) {
+        let n = self.below(at);
+        if n == self.over.borrow().n {
+            return;
+        }
+        unsafe { self.leave() };
+        let find = || -> Result<(IDropTarget, bool)> {
+            unsafe {
+                let v: IFolderView = self.icons.view().cast()?;
+                let item: IShellItem = v.cast::<IFolderView2>()?.GetItem(n)?;
+                let bin = util::take(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)?) == crate::desktop::BIN;
+                let id = v.Item(n)?;
+                let target = v.GetFolder::<IShellFolder>().and_then(|f| f.GetUIObjectOf(self.icons.window, &[id as *const ITEMIDLIST], None));
+                CoTaskMemFree(Some(id as _));
+                Ok((target?, bin))
+            }
+        };
+        let mut over = Over { n, target: None, bin: false };
+        if let Some((t, bin)) = (n >= 0).then(find).and_then(Result::ok) {
+            let mut e = allowed;
+            // Most files are none that something can be dropped on. There it is as if there were no icon.
+            if unsafe { t.DragEnter(self.data().as_ref(), k, *at, &mut e) }.is_ok() && e != DROPEFFECT_NONE {
+                (over.target, over.bin) = (Some(t), bin);
+                self.light(n, true);
+            }
+        }
+        self.over.replace(over);
+    }
+    unsafe fn leave(&self) {
+        let old = self.over.replace(Over { n: -1, target: None, bin: false });
+        if let Some(t) = old.target {
+            self.light(old.n, false);
+            let _ = unsafe { t.DragLeave() };
+        }
+    }
+    unsafe fn offer(&self, k: MODIFIERKEYS_FLAGS, at: &POINTL, e: *mut DROPEFFECT) {
+        unsafe {
+            let allowed = *e;
+            self.look(k, at, allowed);
+            let target = self.over.borrow().target.clone();
+            if target.is_none() && HELD.get().is_some() && plain(k) {
+                *e = DROPEFFECT_MOVE; // only to another place
+                return;
+            }
+            if target.unwrap_or_else(|| self.desktop.clone()).DragOver(k, *at, &mut *e).is_err() {
+                *e = DROPEFFECT_NONE;
+            }
+        }
+    }
+    /// The icons that are dragged go along with the pointer.
+    fn put(&self, from: POINT, at: &POINTL) -> Result<()> {
+        unsafe {
+            let l = list(self.icons.window).ok_or(E_FAIL)?;
+            let mut to = POINT { x: at.x, y: at.y };
+            let _ = ScreenToClient(l, &mut to);
+            let v: IFolderView = self.icons.view().cast()?;
+            let (mut ids, mut places) = (vec![], vec![]);
+            for n in 0..v.ItemCount(SVGIO_ALLVIEW)? {
+                if SendMessageW(l, LVM_GETITEMSTATE, Some(WPARAM(n as usize)), Some(LPARAM(LVIS_SELECTED.0 as isize))).0 == 0 {
+                    continue;
+                }
+                let id = v.Item(n)?;
+                let p = v.GetItemPosition(id).unwrap_or_default();
+                ids.push(id as *const ITEMIDLIST);
+                places.push(POINT { x: p.x + to.x - from.x, y: p.y + to.y - from.y });
+            }
+            let r = if ids.is_empty() { Ok(()) } else { v.SelectAndPositionItems(ids.len() as u32, ids.as_ptr(), Some(places.as_ptr()), SVSI_POSITIONITEM.0 as u32) };
+            ids.iter().for_each(|id| CoTaskMemFree(Some(*id as _)));
+            r
+        }
+    }
+    /// What a drag with the right button does.
+    fn choose(&self, at: &POINTL) -> u32 {
+        unsafe {
+            let Ok(m) = CreatePopupMenu() else { return MORE };
+            let lines = [
+                (COPY, '\u{E8C8}', tr("Copy here")),
+                (MOVE, '\u{E8DE}', tr("Move here")),
+                (LINK, '\u{E71B}', tr("Create shortcuts here")),
+                (0, ' ', ""),
+                (MORE, '\u{E712}', tr("More options…")),
+                (NOTHING, '\u{E711}', tr("Cancel")),
+            ];
+            for (id, _, text) in &lines {
+                let _ = AppendMenuW(m, if *id == 0 { MF_SEPARATOR } else { MF_STRING }, *id as usize, &HSTRING::from(*text));
+            }
+            let id = track(m, lines.iter().map(|l| (l.0, l.1)).collect(), POINT { x: at.x, y: at.y });
+            let _ = DestroyMenu(m);
+            id
+        }
+    }
+    unsafe fn drop(&self, k: MODIFIERKEYS_FLAGS, at: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+        unsafe {
+            let allowed = *e;
+            *e = DROPEFFECT_NONE;
+            let o = self.data();
+            let over = self.over.replace(Over { n: -1, target: None, bin: false });
+            self.light(over.n, false);
+            if over.bin {
+                let paths = self.paths();
+                if !paths.is_empty() {
+                    let _ = over.target.map(|t| t.DragLeave());
+                    desk_files::discard(paths, false);
+                    return Ok(());
+                }
+            }
+            if let Some(t) = over.target {
+                *e = allowed;
+                return t.Drop(o.as_ref(), k, *at, &mut *e);
+            }
+            let held = HELD.get();
+            let mut k = k;
+            if self.right.get() {
+                k = LEFT;
+                match self.choose(at) {
+                    COPY => k |= MK_CONTROL,
+                    MOVE if held.is_some() => {}
+                    MOVE => k |= MK_SHIFT,
+                    LINK => k |= MK_CONTROL | MK_SHIFT,
+                    MORE => k = MK_RBUTTON,
+                    _ => return self.desktop.DragLeave(),
+                }
+            }
+            if let Some(from) = held.filter(|_| plain(k) && !k.contains(MK_RBUTTON)) {
+                let _ = self.desktop.DragLeave();
+                return self.put(from, at);
+            }
+            // The target goes by the keys that it was told last.
+            let k = if k.contains(MK_RBUTTON) { k } else { k | LEFT };
+            let mut will = allowed;
+            self.desktop.DragOver(k, *at, &mut will)?;
+            let cut = will & DROPEFFECT_MOVE != DROPEFFECT_NONE;
+            if !k.contains(MK_RBUTTON) && (cut || will & DROPEFFECT_COPY != DROPEFFECT_NONE) && desk_files::arrive(&self.paths(), cut, || {}) {
+                // Whoever it comes from has nothing left to do.
+                return self.desktop.DragLeave();
+            }
+            *e = allowed;
+            self.desktop.Drop(o.as_ref(), k, *at, &mut *e)
+        }
+    }
+}
+const COPY: u32 = 1;
+const MOVE: u32 = 2;
+const LINK: u32 = 3;
+const MORE: u32 = 4;
+const NOTHING: u32 = 5;
+
+impl IDropTarget_Impl for Door_Impl {
+    fn DragEnter(&self, o: Ref<IDataObject>, k: MODIFIERKEYS_FLAGS, at: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+        self.data.replace(o.cloned());
+        self.right.set(k.contains(MK_RBUTTON));
+        unsafe {
+            let mut all = *e;
+            let _ = self.desktop.DragEnter(o.as_ref(), k, *at, &mut all);
+            self.offer(k, at, e);
+            if let (Some(p), Some(o)) = (&self.picture, o.as_ref()) {
+                let _ = p.DragEnter(self.icons.window, o, &POINT { x: at.x, y: at.y }, *e);
+            }
+        }
+        Ok(())
+    }
+    fn DragOver(&self, k: MODIFIERKEYS_FLAGS, at: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+        unsafe {
+            self.offer(k, at, e);
+            if let Some(p) = &self.picture {
+                let _ = p.DragOver(&POINT { x: at.x, y: at.y }, *e);
+            }
+        }
+        Ok(())
+    }
+    fn DragLeave(&self) -> Result<()> {
+        unsafe {
+            self.leave();
+            let _ = self.desktop.DragLeave();
+            if let Some(p) = &self.picture {
+                let _ = p.DragLeave();
+            }
+        }
+        self.data.replace(None);
+        Ok(())
+    }
+    fn Drop(&self, o: Ref<IDataObject>, k: MODIFIERKEYS_FLAGS, at: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+        unsafe {
+            self.look(k, at, *e);
+            if let (Some(p), Some(o)) = (&self.picture, o.as_ref()) {
+                let _ = p.Drop(o, &POINT { x: at.x, y: at.y }, *e);
+            }
+            let r = self.drop(k, at, e);
+            self.data.replace(None);
+            r
+        }
+    }
+}

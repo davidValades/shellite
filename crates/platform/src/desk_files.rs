@@ -1,11 +1,11 @@
-//! Deleting, renaming, pasting and dropping on the desktop where Windows would ask its own questions. What it does without
+//! Deleting, renaming and pasting on the desktop where Windows would ask its own questions. What it does without
 //! one, it goes on doing by itself.
 use crate::desk_icons::Icons;
 use crate::desk_menu::{asks, dressed, held, list, sure};
 use crate::util;
 use shellite_look::{ask, bin, clash};
 use smooth_core::i18n::{plural, tr};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -57,16 +57,18 @@ fn worker(name: &str, f: impl FnOnce() + Send + 'static) {
 /// Delete the chosen icons. `false`: they are something that Windows has to delete.
 pub(crate) fn delete(i: &Icons, for_good: bool) -> bool {
     let items = unsafe { i.view().GetItemObject::<IDataObject>(SVGIO_SELECTION).and_then(|d| SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(&d)) };
-    let Some(paths) = items.ok().and_then(|i| files(&i, SFGAO_CANDELETE)) else { return false };
+    items.ok().and_then(|i| files(&i, SFGAO_CANDELETE)).map(|paths| discard(paths, for_good)).is_some()
+}
+/// Delete these, after a question if there has to be one.
+pub(crate) fn discard(paths: Vec<PathBuf>, for_good: bool) {
     if for_good || asks() {
         let what = if let [p] = &paths[..] { format!("“{}”", name(p)) } else { plural(paths.len() as u64, "item", "items") };
         let (head, yes, kind) = if for_good { (tr("Delete {} for good?"), tr("Delete"), ask::Kind::Danger) } else { (tr("Move {} to the Recycle Bin?"), tr("Move"), ask::Kind::Main) };
         if !sure(&head.replace("{}", &what), if for_good { tr("This cannot be undone.") } else { "" }, yes, kind) {
-            return true;
+            return;
         }
     }
     worker("delete", move || throw_away(paths, for_good));
-    true
 }
 
 #[derive(Debug, PartialEq)]
@@ -239,7 +241,7 @@ fn which(c: clash::Clash) -> Option<(clash::Say, bool)> {
 }
 /// Copy or move these to the desktop, if a name among them is taken there. `then`: once they have arrived.
 /// `false`: there is nothing to ask, or nothing that we could decide.
-fn arrive(paths: &[PathBuf], cut: bool, then: impl FnOnce() + Send + 'static) -> bool {
+pub(crate) fn arrive(paths: &[PathBuf], cut: bool, then: impl FnOnce() + Send + 'static) -> bool {
     let Some(dir) = crate::apps::known_dir(&FOLDERID_Desktop) else { return false };
     if !clash::taken(paths, &dir) {
         return false;
@@ -255,7 +257,7 @@ fn arrive(paths: &[PathBuf], cut: bool, then: impl FnOnce() + Send + 'static) ->
     }
     true
 }
-unsafe fn dropped(o: &IDataObject) -> Option<Vec<PathBuf>> {
+pub(crate) unsafe fn dropped(o: &IDataObject) -> Option<Vec<PathBuf>> {
     let hdrop = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
     unsafe {
         o.QueryGetData(&hdrop).ok().ok()?;
@@ -364,124 +366,6 @@ fn new_name(real: &str, shown: &str, typed: &str) -> Option<String> {
         return None;
     }
     Some(format!("{typed}{}", real.strip_prefix(shown).unwrap_or("")))
-}
-
-/// What is dropped on the desktop goes through here first.
-#[implement(IDropTarget)]
-struct Door {
-    window: HWND,
-    inner: IDropTarget,
-    right: Cell<bool>,
-}
-/// What is registered for this window of ours. OLE has kept it in this property since Windows 95, but nobody has promised that:
-/// it is used only if it looks like an object of the shell.
-unsafe fn target(h: HWND) -> Option<IDropTarget> {
-    use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-    use windows::Win32::System::LibraryLoader::*;
-    use windows::Win32::System::Threading::GetCurrentProcess;
-    unsafe {
-        let p = GetPropW(h, w!("OleDropTargetInterface")).0;
-        let read = |at: *const std::ffi::c_void| {
-            let mut v = 0usize;
-            ReadProcessMemory(GetCurrentProcess(), at, (&raw mut v).cast(), size_of::<usize>(), None).ok().map(|()| v as *const std::ffi::c_void)
-        };
-        let inside = |at: *const std::ffi::c_void| {
-            let mut m = HMODULE::default();
-            let how = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-            GetModuleHandleExW(how, PCWSTR(at.cast()), &mut m).is_ok()
-        };
-        // An object starts with a pointer to the list of its functions, and that with the first of them.
-        let list = read(p).filter(|l| !p.is_null() && inside(*l))?;
-        read(list).filter(|f| inside(*f))?;
-        IUnknown::from_raw_borrowed(&p)?.cast().ok()
-    }
-}
-/// From now on this view asks our way when something is dropped on it. None: it goes on as it was.
-pub fn door(i: &Icons) -> Option<IDropTarget> {
-    unsafe {
-        // Whichever of the two windows takes it. The view does not hand out its own target, so it is where OLE keeps it.
-        let (window, inner) = [Some(i.window), list(i.window)].into_iter().flatten().find_map(|h| Some((h, target(h)?)))?;
-        let door: IDropTarget = Door { window, inner: inner.clone(), right: Cell::new(false) }.into();
-        RevokeDragDrop(window).ok()?;
-        match RegisterDragDrop(window, &door) {
-            Ok(()) => Some(door),
-            Err(_) => RegisterDragDrop(window, &inner).ok().and(None),
-        }
-    }
-}
-impl Door {
-    /// What a drag with the right button does: 1 copy, 2 move, 3 shortcuts, 4 what other programs offer.
-    fn choose(&self, at: &POINTL) -> u32 {
-        unsafe {
-            let Ok(m) = CreatePopupMenu() else { return 4 };
-            let lines = [
-                (1, '\u{E8C8}', tr("Copy here")),
-                (2, '\u{E8DE}', tr("Move here")),
-                (3, '\u{E71B}', tr("Create shortcuts here")),
-                (0, ' ', ""),
-                (4, '\u{E712}', tr("More options…")),
-                (5, '\u{E711}', tr("Cancel")),
-            ];
-            for (id, _, text) in &lines {
-                let _ = AppendMenuW(m, if *id == 0 { MF_SEPARATOR } else { MF_STRING }, *id, &HSTRING::from(*text));
-            }
-            let signs = lines.iter().map(|l| (l.0 as u32, l.1)).collect();
-            let id = crate::desk_menu::track(m, signs, POINT { x: at.x, y: at.y });
-            let _ = DestroyMenu(m);
-            id
-        }
-    }
-    /// It would land on the desktop itself, not in a folder on it.
-    fn outside(&self, at: &POINTL) -> bool {
-        unsafe {
-            let Some(l) = list(self.window).or(Some(self.window)) else { return false };
-            let mut p = POINT { x: at.x, y: at.y };
-            let _ = ScreenToClient(l, &mut p);
-            let mut hit = LVHITTESTINFO { pt: p, ..Default::default() };
-            SendMessageW(l, LVM_HITTEST, None, Some(LPARAM(&mut hit as *mut _ as isize))).0 < 0
-        }
-    }
-}
-impl IDropTarget_Impl for Door_Impl {
-    fn DragEnter(&self, o: Ref<IDataObject>, k: MODIFIERKEYS_FLAGS, at: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
-        self.right.set(k.contains(MK_RBUTTON));
-        unsafe { self.inner.DragEnter(o.as_ref(), k, *at, &mut *e) }
-    }
-    fn DragOver(&self, k: MODIFIERKEYS_FLAGS, at: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
-        unsafe { self.inner.DragOver(k, *at, &mut *e) }
-    }
-    fn DragLeave(&self) -> Result<()> {
-        unsafe { self.inner.DragLeave() }
-    }
-    fn Drop(&self, o: Ref<IDataObject>, mut k: MODIFIERKEYS_FLAGS, at: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
-        unsafe {
-            let allowed = *e;
-            if self.right.get() {
-                match self.choose(at) {
-                    1 => k = MK_LBUTTON | MK_CONTROL,
-                    2 => k = MK_LBUTTON | MK_SHIFT,
-                    3 => k = MK_LBUTTON | MK_CONTROL | MK_SHIFT,
-                    4 => return crate::desk_menu::dressed_up(|| self.inner.Drop(o.as_ref(), k, *at, &mut *e)),
-                    _ => {
-                        *e = DROPEFFECT_NONE;
-                        return self.inner.DragLeave();
-                    }
-                }
-            }
-            // What it would do with these keys, and that it was the left button all the time.
-            let mut will = allowed;
-            self.inner.DragOver(k | MK_LBUTTON, *at, &mut will)?;
-            let cut = will & DROPEFFECT_MOVE != DROPEFFECT_NONE;
-            if (cut || will & DROPEFFECT_COPY != DROPEFFECT_NONE) && self.outside(at) {
-                let paths = o.as_ref().and_then(|o| dropped(o)).unwrap_or_default();
-                if arrive(&paths, cut, || {}) {
-                    *e = DROPEFFECT_NONE; // whoever it came from has nothing left to do
-                    return self.inner.DragLeave();
-                }
-            }
-            self.inner.Drop(o.as_ref(), if self.right.get() { k } else { k | MK_LBUTTON }, *at, &mut *e)
-        }
-    }
 }
 
 /// The question for this key, if it is one. `true`: nothing is left to do for the view.

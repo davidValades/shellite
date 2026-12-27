@@ -1,7 +1,7 @@
 //! What a right click on the desktop opens, and what is asked before something there is thrown away. The view with the icons
 //! has menus for both, with all that other programs add to them. They are asked for here instead of by the view, which would
 //! paint them itself and ask its own question before it deletes anything.
-use crate::desk_files;
+use crate::{desk_drop, desk_files};
 use crate::desk_icons::Icons;
 use crate::util;
 pub use shellite_look::ask;
@@ -48,7 +48,7 @@ pub fn begin(icons: &Icons) {
         if let Some(l) = list(icons.window) {
             let _ = SetWindowSubclass(l, Some(names), 1, 0);
         }
-        let _ = desk_files::door(icons);
+        let _ = desk_drop::door(icons);
     }
 }
 pub(crate) fn list(view: HWND) -> Option<HWND> {
@@ -75,6 +75,7 @@ unsafe extern "system" fn view(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                 menu::opened(HMENU(w.0 as _), look, &face, |_| None);
                 return r;
             }
+            WM_DESTROY => desk_drop::shut(h),
             WM_EXITMENULOOP if OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| o.menu.is_none())) => {
                 OPEN.set(None);
                 menu::closed();
@@ -92,6 +93,12 @@ unsafe extern "system" fn view(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                 return r;
             }
             WM_NOTIFY => {
+                // It comes back when the icons have been dropped.
+                if desk_drop::dragging(l) {
+                    let r = DefSubclassProc(h, m, w, l);
+                    desk_drop::dragged();
+                    return r;
+                }
                 let ours = icons().and_then(|i| desk_files::renamed(&i, l));
                 let r = DefSubclassProc(h, m, w, l);
                 if let Some(new) = ours {
@@ -103,14 +110,6 @@ unsafe extern "system" fn view(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
         }
         DefSubclassProc(h, m, w, l)
     }
-}
-/// A menu that Windows opens for the view meanwhile looks like ours.
-pub(crate) fn dressed_up<T>(f: impl FnOnce() -> T) -> T {
-    OPEN.set(Some(Open { menu: None, signs: vec![] }));
-    let r = f();
-    OPEN.set(None);
-    menu::closed();
-    r
 }
 /// The programs that have added to the menu fill in and draw their own lines.
 unsafe fn theirs(m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
