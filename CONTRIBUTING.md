@@ -1,18 +1,40 @@
 # Changing Shellite
 
-Start with [docs/DESIGN.md](docs/DESIGN.md); it is short and says which rules must hold.
+Thank you for looking in. To tell us that something is broken, go to [Reporting a problem](#reporting-a-problem); you need not build anything for that.
+To change something, start with [docs/DESIGN.md](docs/DESIGN.md); it says which rules must hold. For anything big, open an issue first.
 Questions, bugs and changes belong here on GitHub. What concerns only the bar is best sent to [Smooth](https://github.com/fursonek/smooth), where it comes from.
 
 ## Building
 
-[Rust](https://rustup.rs) and the Visual Studio C++ build tools are all that is needed.
+Windows 11, [Rust](https://rustup.rs) and the Visual Studio C++ build tools are all that is needed.
 
 ```
 cargo build -p smooth-shell --profile fast     builds in seconds, runs like the release
-target\fast\shellite.exe --try                   beside your taskbar, no keys taken
+target\fast\shellite.exe --try                 beside your taskbar, no keys taken
 ```
 
-Please use `--try` while working. If you do hide the taskbar and something goes wrong, `smooth --restore` brings it back.
+Please use `--try` while working. If you do hide the taskbar and something goes wrong, `shellite --restore` brings it back.
+
+The folders are a second program with a workspace of its own. `shellite.exe` looks for it next to itself:
+
+```
+cargo build --release --manifest-path files/Cargo.toml -p rust-explorer
+copy files\target\release\rust-explorer.exe target\fast\shellite-files.exe
+```
+
+## Where things are
+
+Some names are still those of the projects Shellite comes from.
+
+| | |
+|---|---|
+| `crates/shell` | `shellite.exe`: the bar, Start, the panels, installing and updating |
+| `crates/core` | Logic without a window: settings, texts, languages, versions. Most tests are here |
+| `crates/platform` | What talks to Windows, the desktop included |
+| `crates/motion`, `shapes`, `compose` | Animation, shapes and drawing |
+| `files/plugins/rust-explorer` | `shellite-files.exe`: folders, repositories. [Its files, one by one](files/plugins/rust-explorer/AGENTS.md) |
+| `files/common` | What the file manager builds on |
+| `docs`, `bench`, `packaging` | How it works, the measurements, what goes into a release |
 
 ## Before you send a change
 
@@ -22,8 +44,19 @@ cargo clippy --workspace --all-targets
 cargo test --workspace
 ```
 
+And if you have touched the folders:
+
+```
+cd files
+cargo clippy --workspace --all-targets
+cargo test -p rust-explorer
+```
+
+No `cargo fmt` in `files`: that code is formatted by hand, so that changes of [WinRust](files/ORIGIN.md) can still come along.
+
+
 - Logic belongs in `core`, with a test. A bug that can be tested gets a test that failed before the fix.
-- A change to a view comes with a picture: `smooth --render home out.png`, dark and light, and once with `de` or `ru`, whose texts are
+- A change to a view comes with a picture: `shellite --render home out.png`, dark and light, and once with `de` or `ru`, whose texts are
   longer. It also says which texts did not fit.
 - Nothing may run while nothing happens. After a change to timers or animations, look at the processor time of an idle copy.
 - Anything near the taskbar must survive `taskkill /F` at any moment.
@@ -45,7 +78,7 @@ everything the others have. At the top of a file:
 - `@add_…`: words that are understood when somebody adds an appointment or starts a timer, with commas between them. `@add_short` are those names of days
   that are also ordinary words, `@add_joiners` the words in front of a day or a time ("on", "at"), `@add_at` those of them that only stand before a time.
 
-Look at the result with `smooth --render settings-general out.png de`, and at narrow places such as `quick`, `home`, `settings-bar` and `settings-ai`.
+Look at the result with `shellite --render settings-general out.png de`, and at narrow places such as `quick`, `home`, `settings-bar` and `settings-ai`.
 The command names the texts that were cut.
 
 ## Making a release
@@ -55,13 +88,21 @@ The command names the texts that were cut.
 2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
 3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
 
-[The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Running copies do not look for new versions yet,
-so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
+[The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Running copies offer the
+new version by themselves within hours, so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
 
 ## Reporting a problem
 
-Say which build of Windows you have (`winver`), how many screens and at what scaling, and whether it also happens with `--try`. If Shellite ended by itself,
-add `%LOCALAPPDATA%\Shellite\crash.txt`.
+[Open an issue](https://github.com/davidValades/shellite/issues/new/choose); the form asks for what helps:
+
+- **Windows**: the version and build that `winver` shows, how many screens and at what scaling.
+- **Shellite**: the version under *Windows Settings → Apps*, or what `shellite --version` prints. Next to Explorer, or signing in without it?
+- **What happened**, what you expected, and the steps to see it again. Does it also happen with `--try`?
+- **Whether Explorer came back**, if the desktop or the taskbar went away. By itself, with <kbd>Shift</kbd> while signing in, or not at all?
+
+If Shellite ended by itself, add `%LOCALAPPDATA%\Shellite\crash.txt`. Read it first: it can contain folder names.
+
+No desktop right now? <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> opens the Task Manager; *Run new task* and `explorer` bring Explorer.
 
 ## Licence
 

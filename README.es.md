@@ -77,6 +77,31 @@ En PowerShell, sin permisos de administrador:
 irm https://raw.githubusercontent.com/davidValades/shellite/main/install.ps1 | iex
 ```
 
+**Qué hace esa línea.** Ejecuta [`install.ps1`](install.ps1), que está en este repositorio y puedes leer antes:
+
+1. Descarga `shellite.exe`, `shellite-files.exe`, las licencias y `SHA256SUMS.txt` de la
+   [última versión publicada](https://github.com/davidValades/shellite/releases/latest), y nada de ningún otro sitio.
+2. Compara el SHA-256 de cada archivo con esa lista. Si uno no coincide, se para y no instala nada.
+3. Los copia en `%LOCALAPPDATA%\Programs\Shellite`, añade Shellite a Inicio y a *Aplicaciones instaladas*, y lo arranca. Explorer sigue ahí.
+
+Para leerlo antes de ejecutarlo:
+
+```powershell
+irm https://raw.githubusercontent.com/davidValades/shellite/main/install.ps1 -OutFile install.ps1
+notepad install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+**Windows puede avisarte.** Los programas aún no están firmados, así que SmartScreen o Windows Defender pueden pararlos. Las sumas
+demuestran que la descarga está entera, no quién la hizo. Para eso, GitHub guarda de qué commit salió cada archivo. Con
+[su herramienta](https://cli.github.com) puedes comprobar un archivo de la versión publicada:
+
+```powershell
+gh attestation verify shellite.exe --repo davidValades/shellite
+```
+
+Si el aviso no te convence, espera a una versión firmada. No apagues el antivirus por esto.
+
 No pregunta nada. Unas veces al día mira en GitHub si hay una versión nueva y te avisa; llega con un clic. Se apaga en *Ajustes → General*.
 
 ## Explorer siempre vuelve

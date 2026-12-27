@@ -1,0 +1,64 @@
+name: Something is broken
+description: A crash, a wrong picture, or something that does not do what it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        No desktop right now? <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> opens the Task Manager; *Run new task* and `explorer` bring Explorer.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Also what you expected instead, and the steps to see it again. Pictures help.
+    validations:
+      required: true
+  - type: input
+    id: shellite
+    attributes:
+      label: Shellite version
+      description: Under Windows Settings → Apps, or what `shellite --version` prints.
+      placeholder: 0.1.1
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: What `winver` shows, with the build.
+      placeholder: Windows 11 25H2, build 26200.1234
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How do you use Shellite?
+      options:
+        - Next to Explorer
+        - Signing in without Explorer
+        - Only with --try
+    validations:
+      required: true
+  - type: dropdown
+    id: explorer
+    attributes:
+      label: Did Explorer come back?
+      options:
+        - It never went away
+        - "Yes, by itself"
+        - "Yes, after I did something (say what above)"
+        - "No"
+    validations:
+      required: true
+  - type: input
+    id: screens
+    attributes:
+      label: Screens
+      description: How many, and at what scaling.
+      placeholder: Two, 100 % and 150 %
+  - type: textarea
+    id: crash
+    attributes:
+      label: crash.txt
+      description: Only if Shellite ended by itself. It is in `%LOCALAPPDATA%\Shellite`. Read it first, it can contain folder names.
+      render: text
