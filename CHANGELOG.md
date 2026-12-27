@@ -33,6 +33,10 @@ Not released yet.
 
 ### Fixed
 
+- Without Explorer nothing could be dropped on the desktop, and its icons could not be moved. Both work, also on a folder, on the
+  recycle bin and with the right button.
+- In a menu, the first press of the arrow keys chose nothing. It takes the first line now.
+- When a file cannot be deleted because another program has it open, it says so.
 - After an update, the next folder could still open in the version before.
 - Projects showed nothing with a Git older than 2.45.
 - After installing over a running Shellite, every folder opened slowly until the next sign-in.
