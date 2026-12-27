@@ -176,6 +176,7 @@ impl Icons {
     pub fn places(&self) -> Vec<(String, (i32, i32))> {
         unsafe { self.look().map(|v| v.into_iter().map(|(_, n, p)| (n, p)).collect()).unwrap_or_default() }
     }
+    #[allow(clippy::type_complexity)]
     unsafe fn look(&self) -> Result<Vec<(Item, String, (i32, i32))>> {
         unsafe {
             let v: IFolderView = self.view.cast()?;
