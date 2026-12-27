@@ -1,0 +1,177 @@
+//! Compare release binaries against the same local files on a private Windows desktop.
+//! cargo run -p smooth-platform --example measure_folders -- <before.exe> <after.exe>
+//! Add --open-only before the paths for a longer series without idle or edit checks.
+use std::{
+    fs,
+    path::Path,
+    thread::sleep,
+    time::{Duration, Instant},
+};
+use windows::{
+    core::*,
+    Win32::{
+        Foundation::*,
+        System::{ProcessStatus::*, StationsAndDesktops::*, Threading::*},
+        UI::WindowsAndMessaging::*,
+    },
+};
+
+fn until<T>(check: impl Fn() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(start.elapsed() < Duration::from_secs(12), "Explorer timed out");
+        sleep(Duration::from_millis(1));
+    }
+}
+
+fn metrics(process: HANDLE) -> (u64, u64, usize) {
+    unsafe {
+        let mut io = IO_COUNTERS::default();
+        GetProcessIoCounters(process, &mut io).unwrap();
+        let mut memory = PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+        GetProcessMemoryInfo(process, &mut memory as *mut _ as _, memory.cb).unwrap();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        GetProcessTimes(process, &mut FILETIME::default(), &mut FILETIME::default(), &mut kernel, &mut user).unwrap();
+        let ticks = |v: FILETIME| ((v.dwHighDateTime as u64) << 32) + v.dwLowDateTime as u64;
+        (ticks(kernel) + ticks(user), io.OtherOperationCount, memory.PrivateUsage)
+    }
+}
+
+windows::core::link!("kernel32.dll" "system" fn CreateJobObjectW(sa: *const u8, name: PCWSTR) -> HANDLE);
+windows::core::link!("kernel32.dll" "system" fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> BOOL);
+windows::core::link!("kernel32.dll" "system" fn TerminateJobObject(job: HANDLE, code: u32) -> BOOL);
+
+// Keep the test process and the spare window it preloads in our own job.
+// Each run measures a new window, even while the interactive shell is running.
+struct Trial(HANDLE);
+impl Drop for Trial {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = TerminateJobObject(self.0, 0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+fn run(exe: &str, desk: &str, folder: &Path, count: usize, idle: bool, warm: bool) {
+    unsafe {
+        let mut desktop: Vec<_> = format!("WinSta0\\{desk}\0").encode_utf16().collect();
+        let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
+        let job = Trial(CreateJobObjectW(std::ptr::null(), PCWSTR::null()));
+        assert!(!job.0.is_invalid());
+        let launch = |arguments: &str| {
+            let mut pi = PROCESS_INFORMATION::default();
+            let mut args: Vec<_> = format!("\"{exe}\" {arguments}\0").encode_utf16().collect();
+            CreateProcessW(None, Some(PWSTR(args.as_mut_ptr())), None, None, false, CREATE_SUSPENDED, None, None, &si, &mut pi).unwrap();
+            if !AssignProcessToJobObject(job.0, pi.hProcess).as_bool() {
+                TerminateProcess(pi.hProcess, 1).unwrap();
+                panic!("cannot isolate the test process");
+            }
+            assert_ne!(ResumeThread(pi.hThread), u32::MAX);
+            pi
+        };
+        let spare = warm.then(|| {
+            let pi = launch("--ahead");
+            until(|| FindWindowW(w!("ShelliteFilesAhead"), None).ok());
+            pi
+        });
+        let start = Instant::now();
+        let request = launch(&format!("\"{}\" --new-window", folder.display()));
+        let pi = spare.unwrap_or(request);
+        let win = until(|| {
+            let mut last = None;
+            while let Ok(h) = FindWindowExW(None, last, w!("RustExplorer"), None) {
+                let mut owner = 0;
+                GetWindowThreadProcessId(h, Some(&mut owner));
+                if owner == pi.dwProcessId && IsWindowVisible(h).as_bool() {
+                    return Some(h);
+                }
+                last = Some(h);
+            }
+            None
+        });
+        let list = until(|| {
+            let mut last = None;
+            while let Ok(h) = FindWindowExW(Some(win), last, w!("SysListView32"), None) {
+                if IsWindowVisible(h).as_bool() {
+                    return Some(h);
+                }
+                last = Some(h);
+            }
+            None
+        });
+        let rows = || SendMessageW(list, 0x1004, None, None).0 as usize;
+        until(|| (rows() == count).then_some(()));
+        let opened = start.elapsed().as_secs_f64() * 1000.0;
+        println!("{exe} files={count} warm={warm} visible_ms={opened:.2}");
+        if warm {
+            CloseHandle(request.hThread).unwrap();
+            CloseHandle(request.hProcess).unwrap();
+        }
+        if idle {
+            sleep(Duration::from_secs(5));
+            let (time, ops, _) = metrics(pi.hProcess);
+            sleep(Duration::from_secs(12));
+            let (end, after, bytes) = metrics(pi.hProcess);
+            println!("idle_12s cpu_ms={:.2} other_io={} private_mib={:.2}", (end - time) as f64 / 10000.0, after - ops, bytes as f64 / 1048576.0);
+            let extra = folder.join("added.txt");
+            let change = Instant::now();
+            fs::write(&extra, "new").unwrap();
+            until(|| (rows() == count + 1).then_some(()));
+            println!("added_ms={}", change.elapsed().as_millis());
+            fs::remove_file(extra).unwrap();
+            until(|| (rows() == count).then_some(()));
+        }
+        PostMessageW(Some(win), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+        assert_eq!(WaitForSingleObject(pi.hProcess, 5000), WAIT_OBJECT_0);
+        CloseHandle(pi.hThread).unwrap();
+        CloseHandle(pi.hProcess).unwrap();
+        drop(job);
+        until(|| FindWindowW(w!("ShelliteFilesAhead"), None).is_err().then_some(()));
+    }
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1).peekable();
+    let open_only = args.next_if(|v| v == "--open-only").is_some();
+    let mut binaries: Vec<_> = args.map(|p| fs::canonicalize(p).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string()).collect();
+    assert!(!binaries.is_empty());
+    let name = format!("ShelliteMeasure-{}", std::process::id());
+    let root = std::env::temp_dir().join(&name);
+    fs::create_dir(&root).unwrap();
+    let folder = root.join("files");
+    fs::create_dir(&folder).unwrap();
+    for var in ["APPDATA", "LOCALAPPDATA", "SMOOTH_HOME"] {
+        std::env::set_var(var, root.join(var));
+    }
+    std::thread::spawn(move || {
+        unsafe {
+            let desktop = CreateDesktopW(&HSTRING::from(&name), None, None, Default::default(), GENERIC_ALL.0, None).unwrap();
+            SetThreadDesktop(desktop).unwrap();
+            assert!(GetShellWindow().is_invalid());
+        }
+        let mut previous = 0;
+        for count in [20, 5000] {
+            for i in previous..count {
+                fs::write(folder.join(format!("item-{i:05}.txt")), b"").unwrap();
+            }
+            previous = count;
+            for warm in [false, true] {
+                let rounds = if open_only { 15 } else { 7 };
+                for round in 0..=rounds {
+                    for exe in &binaries {
+                        run(exe, &name, &folder, count, !open_only && round == rounds && count == 5000, warm);
+                    }
+                    binaries.reverse();
+                }
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    })
+    .join()
+    .unwrap();
+}

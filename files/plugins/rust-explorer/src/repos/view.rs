@@ -88,6 +88,22 @@ pub(super) unsafe fn step(h: HWND, vk: u32) {
     side::soon();
 }
 
+// A Git answer for another page or a filtered project changes no visible pixels.
+pub(super) unsafe fn status_changed(h: HWND, p: &Page, index: usize) {
+    if p.shown.get(p.selected) == Some(&index) { side::dirty(); }
+    let r = client(h);
+    let mut y = header(r.right);
+    for &line in p.lines.iter().skip(p.top) {
+        if y >= r.bottom { break; }
+        let next = y + height(p, line);
+        if matches!(line, Line::Project(i) if p.shown[i] == index) {
+            InvalidateRect(h, &rc(0, y, r.right, next), 0);
+            break;
+        }
+        y = next;
+    }
+}
+
 fn hit(r: RECT, x: i32, y: i32) -> Option<usize> {
     let mut y = y - header(r.right);
     if x < sc(8) || x >= r.right - sc(8) || y < 0 { return None; }

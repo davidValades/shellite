@@ -217,6 +217,10 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
                 fit(2, &size_text(size));
             }
         }
+        // date_text displays minutes. Bulk copies and builds commonly have thousands
+        // of equal labels. Measure each only once per layout, never cache across DPI changes.
+        let mut dates = std::collections::HashSet::new();
+        let mut types = std::collections::HashSet::new();
         for r in st.rows.iter().filter(|r| !r.hdr).take(2000) {
             if drives {
                 let free = drive_text(&r.name, 1);
@@ -225,8 +229,15 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
                 fit(1, &drive_text(&r.name, 2));
                 fit(2, &drive_text(&r.name, 3));
             } else {
-                fit(0, &friendly_date_in(date_text(r.shown_time()), &days));
-                fit(1, &type_text(&r.name, r.dir));
+                let time = r.shown_time();
+                if time != 0 && dates.insert(time / 600_000_000) {
+                    fit(0, &friendly_date_in(date_text(time), &days));
+                }
+                let kind = type_text(&r.name, r.dir);
+                if !types.contains(&kind) {
+                    fit(1, &kind);
+                    types.insert(kind);
+                }
             }
         }
     });
