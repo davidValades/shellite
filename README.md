@@ -87,8 +87,32 @@ In PowerShell, without administrator rights:
 irm https://raw.githubusercontent.com/davidValades/shellite/main/install.ps1 | iex
 ```
 
-It checks every file it downloads and asks nothing. If you use Smooth, your settings come along and
-Smooth starts again if you remove Shellite.
+It asks nothing. If you use Smooth, your settings come along and Smooth starts again if you remove Shellite.
+
+**What that line does.** It runs [`install.ps1`](install.ps1) from this repository, less than a hundred lines you can read first:
+
+1. It downloads `shellite.exe`, `shellite-files.exe`, the licences and `SHA256SUMS.txt` from the
+   [latest release](https://github.com/davidValades/shellite/releases/latest), and nothing from anywhere else.
+2. It compares the SHA-256 of each file with that list. If one differs, it stops and nothing has been installed.
+3. It copies them to `%LOCALAPPDATA%\Programs\Shellite`, adds Shellite to Start and to *Installed apps*, and starts it. Explorer stays.
+
+To read it before it runs:
+
+```powershell
+irm https://raw.githubusercontent.com/davidValades/shellite/main/install.ps1 -OutFile install.ps1
+notepad install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+**Windows may warn you.** The programs are not signed yet, so SmartScreen or Windows Defender can stop them. The sums show that
+a download is whole, not who made it. For that, GitHub keeps a record of the commit each file was built from. With
+[its command line tool](https://cli.github.com) you can check a file from the release yourself:
+
+```powershell
+gh attestation verify shellite.exe --repo davidValades/shellite
+```
+
+If the warning makes you uneasy, wait for a signed version. Please do not turn your antivirus off for this.
 
 To sign in without Explorer: *Settings → General → Sign in without Explorer*, or `shellite --desktop on`.
 
