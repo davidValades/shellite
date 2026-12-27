@@ -5,6 +5,9 @@ GitHub that says which commit it was built from:
 
     gh attestation verify shellite.exe --repo davidValades/shellite
 
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
 This is what will hold once they are signed.
 
 ## What is signed
