@@ -148,6 +148,9 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
                     let was = v.current.replace(p);
                     if back { history.pop(); } else if !was.as_os_str().is_empty() && was != *v.current.borrow() { history.push(was); }
                     set(LOCATION, &v.current.borrow().to_string_lossy());
+                    // The end of a long path says more than its beginning.
+                    SendMessageW(control(LOCATION), EM_SETSEL, 32767, 32767);
+                    SendMessageW(control(LOCATION), EM_SCROLLCARET, 0, 0);
                     set(NAME, "");
                     if GetWindowTextLengthW(control(QUERY)) > 0 { set(QUERY, ""); }
                     *v.rows.borrow_mut() = rows;

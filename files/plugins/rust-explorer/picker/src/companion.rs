@@ -139,9 +139,12 @@ unsafe fn built(h: HWND) -> bool {
 }
 
 #[derive(PartialEq)]
-struct Dialog { pid: u32, thread: u32, name: HWND, ok: HWND, types: HWND, path: PathBuf, labels: Vec<String>, kind: usize }
+struct Parts { pid: u32, thread: u32, name: HWND, ok: HWND, types: HWND, path: PathBuf }
+#[derive(PartialEq)]
+struct Dialog { parts: Parts, labels: Vec<String>, kind: usize }
 
-unsafe fn identify(h: HWND, initial: bool) -> Option<Dialog> {
+/// All that can be told without waiting for the program, which is busy with its new window. `initial`: it is not hidden yet.
+unsafe fn parts(h: HWND, initial: bool) -> Option<Parts> {
     if !built(h) || !class(GetDlgItem(h, IDCANCEL), "Button") || (initial && IsWindowVisible(h) == 0) || IsWindowEnabled(h) == 0 { return None; }
     let owner = GetWindow(h, GW_OWNER);
     if !owner.is_null() && !GetPropW(owner, OURS).is_null() { return None; }
@@ -153,15 +156,21 @@ unsafe fn identify(h: HWND, initial: bool) -> Option<Dialog> {
     let inner = child(combo, w!("ComboBox"));
     if inner.is_null() { return None; }
     let name = child(inner, w!("Edit"));
-    if name.is_null() || IsWindowEnabled(name) == 0 || (initial && IsWindowVisible(name) == 0) || message(name, WM_GETTEXTLENGTH, 0, 0)? != 0 { return None; }
+    if name.is_null() || IsWindowEnabled(name) == 0 || (initial && IsWindowVisible(name) == 0) { return None; }
     let mut crumb = h;
     for c in [w!("WorkerW"), w!("ReBarWindow32"), w!("Address Band Root"), w!("msctls_progress32"), w!("Breadcrumb Parent"), w!("ToolbarWindow32")] {
         crumb = child(crumb, c);
         if crumb.is_null() { return None; }
     }
     let path = directory(&label(crumb)?)?;
-    let (labels, kind) = kinds(types)?;
-    Some(Dialog { pid, thread, name, ok, types, path, labels, kind })
+    Some(Parts { pid, thread, name, ok, types, path })
+}
+/// The rest of it: no name proposed, and which kinds of files.
+unsafe fn identify(h: HWND) -> Option<Dialog> {
+    let parts = parts(h, false)?;
+    if message(parts.name, WM_GETTEXTLENGTH, 0, 0)? != 0 { return None; }
+    let (labels, kind) = kinds(parts.types)?;
+    Some(Dialog { parts, labels, kind })
 }
 
 unsafe fn restore(h: HWND, token: HANDLE) {
@@ -226,15 +235,15 @@ impl Drop for Hidden<'_> {
 unsafe fn answer(h: HWND, d: &Dialog, files: &[PathBuf], kind: usize) -> bool {
     if kind != d.kind {
         // Some programs look at the kind, not at the end of the name.
-        message(d.types, CB_SETCURSEL, kind, 0);
-        message(h, WM_COMMAND, TYPES as usize | (CBN_SELCHANGE as usize) << 16, d.types as _);
+        message(d.parts.types, CB_SETCURSEL, kind, 0);
+        message(h, WM_COMMAND, TYPES as usize | (CBN_SELCHANGE as usize) << 16, d.parts.types as _);
     }
     let Some(names) = files.iter().map(|p| p.to_str()).collect::<Option<Vec<_>>>() else { return false };
     let text = crate::quoted(&names);
     let wide: Vec<u16> = std::ffi::OsStr::new(&text).encode_wide().chain(Some(0)).collect();
-    if message(d.name, WM_SETTEXT, 0, wide.as_ptr() as _) != Some(1) || label(d.name).as_deref() != Some(&*text)
-        || GetDlgItem(h, IDOK) != d.ok || GetWindowThreadProcessId(d.ok, null_mut()) != d.thread { return false; }
-    message(d.ok, BM_CLICK, 0, 0);
+    if message(d.parts.name, WM_SETTEXT, 0, wide.as_ptr() as _) != Some(1) || label(d.parts.name).as_deref() != Some(&*text)
+        || GetDlgItem(h, IDOK) != d.parts.ok || GetWindowThreadProcessId(d.parts.ok, null_mut()) != d.parts.thread { return false; }
+    message(d.parts.ok, BM_CLICK, 0, 0);
     true
 }
 /// Whether the dialog goes away by itself. It does not when its program has something to say about the answer.
@@ -251,29 +260,34 @@ unsafe fn leaves(h: HWND) -> bool {
 
 unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, several: &Several) {
     let begun = Instant::now();
-    let dialog = loop {
-        if let Some(d) = identify(h, true) { break d; }
+    while parts(h, true).is_none() {
         // A program that is busy may not have finished it, or not answer in time.
         if !built(h) || IsWindowVisible(h) == 0 || begun.elapsed() > Duration::from_millis(400) { return; }
         std::thread::sleep(Duration::from_millis(10));
-    };
-    let Some(spec) = spec(&dialog.labels) else { return };
+    }
     let token = GetCurrentProcessId() as usize as HANDLE;
     if !GetPropW(h, MARK).is_null() || pipe.write_all(&(h as usize).to_ne_bytes()).is_err() || SetPropW(h, MARK, token) == 0 { return; }
     let _hidden = Hidden::new(h, token, restored);
+    // First of all, so that it goes with the first thing its program does. The questions wait for the same moment.
     // Some programs show it once more when they have nothing else to do. One that is busy for long keeps its own.
     let start = Instant::now();
     while IsWindowVisible(h) != 0 {
         if start.elapsed().as_millis() >= 350 || GetPropW(h, MARK) != token || ShowWindowAsync(h, SW_HIDE) == 0 { return; }
         std::thread::sleep(Duration::from_millis(2));
     }
+    let dialog = loop {
+        if let Some(d) = identify(h) { break d; }
+        if start.elapsed().as_millis() >= 400 || parts(h, false).is_none() { return; }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let Some(spec) = spec(&dialog.labels) else { return };
     if GetPropW(h, MARK) != token { return; }
     let owner = GetWindow(h, GW_OWNER);
     let title = label(h).unwrap_or_default();
-    let ask = Ask { owner: h, title: &title, folder: Some(&dialog.path), spec: &spec, kind: std::cell::Cell::new(dialog.kind), external: true };
+    let ask = Ask { owner: h, title: &title, folder: Some(&dialog.parts.path), spec: &spec, kind: std::cell::Cell::new(dialog.kind), external: true };
     let result = crate::open(&ask, |ours| several.ask(h as isize, ours as isize));
     // Another folder, a name in it, another dialog with the same number: then the program goes on with its own.
-    if result == Choice::Windows || GetPropW(h, MARK) != token || identify(h, false).as_ref() != Some(&dialog) { return; }
+    if result == Choice::Windows || GetPropW(h, MARK) != token || identify(h).as_ref() != Some(&dialog) { return; }
     match result {
         Choice::Files(files) => { if !answer(h, &dialog, &files, ask.kind.get()) { return; } }
         Choice::Cancel => { message(h, WM_COMMAND, IDCANCEL as _, 0); }

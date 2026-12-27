@@ -2,9 +2,9 @@
 //!
 //!     dialog <kind> <folder> [--dump] [--name x] [--times n] [--answer text] [--with shellite-files.exe [--say what] [--wait ms]]
 //!
-//! `kind`: open, many, save, folder, link (a filter whose name has no mask) or old (`GetOpenFileNameW`). `folder` may be `shell:Downloads`.
+//! `kind`: watch (none; answers those of other programs for `--times` seconds), open, many, save, folder, link (a filter whose name has no mask) or old (`GetOpenFileNameW`). `folder` may be `shell:Downloads`.
 //! `--with` starts the picker for as long as this runs, answers in its window and tells how long everything took. What to
-//! say: names as in the box for the name (`'a.txt' 'b.txt'`), `cancel`, `windows` or `die` (the picker is ended at once).
+//! say: names as in the box for the name (`'a.txt' 'b.txt'`), `cancel`, `windows` or `die` (the picker is ended at once), or `lines 3 5` to choose those and cancel after `--wait`.
 //! Run it on a desktop nobody sees (`crates/platform/examples/desk`, `on`).
 use std::time::{Duration, Instant};
 use windows::Win32::{Foundation::*, System::{Com::*, Threading::GetCurrentThreadId}, UI::{Controls::Dialogs::*, Shell::{Common::COMDLG_FILTERSPEC, *}, WindowsAndMessaging::*}};
@@ -104,10 +104,21 @@ fn drive(picker: std::sync::Arc<std::sync::Mutex<std::process::Child>>, say: Str
             let part = |id| GetDlgItem(Some(h), id).unwrap_or_default();
             let filled = turn(3000, &|| SendMessageW(part(1003), LB_GETCOUNT, None, None).0 > 0).then(|| shown.elapsed());
             let several = || GetWindowLongW(part(1003), GWL_STYLE) & LBS_EXTENDEDSEL != 0;
+            let press = |id: usize| { let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(id), LPARAM(0)); };
+            // For a picture: the lines to choose in the list, which are left alone afterwards.
+            if let Some(lines) = say.strip_prefix("lines ") {
+                turn(1000, &several);
+                for n in lines.split(' ').filter_map(|n| n.parse().ok()) {
+                    if several() { SendMessageW(part(1003), LB_SETSEL, Some(WPARAM(1)), Some(LPARAM(n))); } else { SendMessageW(part(1003), LB_SETCURSEL, Some(WPARAM(n as usize)), None); }
+                }
+                let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(1003 | (LBN_SELCHANGE as usize) << 16), LPARAM(0));
+                std::thread::sleep(Duration::from_millis(wait));
+                press(2);
+                continue;
+            }
             let several = turn(wait, &several).then(|| shown.elapsed());
             println!("dialog visible for {hidden:?}, ours after {up:?}, {} lines after {filled:?}, title {:?}, folder {:?}, kind {:?}, several after {several:?}", SendMessageW(part(1003), LB_GETCOUNT, None, None).0,
                 text(h), text(part(1001)), text(part(1005)));
-            let press = |id: usize| { let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(id), LPARAM(0)); };
             let answered = Instant::now();
             match &*say {
                 "cancel" => press(2),
@@ -189,7 +200,9 @@ fn main() -> Result<()> {
             std::thread::spawn(move || drive(c, say, wait));
             child
         });
-        for _ in 0..times {
+        // The dialogs of somebody else, a browser for example.
+        if kind == "watch" { std::thread::sleep(Duration::from_secs(times)); }
+        for _ in 0..if kind == "watch" { 0 } else { times } {
             let begun = Instant::now();
             let out = if kind == "old" { old(&folder) } else { new(&kind, &folder, after("--name")) };
             println!("{kind}: {} after {} ms", out.unwrap_or_else(|e| format!("nothing ({:#x})", e.code().0)), begun.elapsed().as_millis());

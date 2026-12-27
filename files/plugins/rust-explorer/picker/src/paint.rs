@@ -101,7 +101,10 @@ unsafe fn row(v: &View, item: &DRAWITEMSTRUCT, dc: HDC, r: RECT) {
     let (mut iw, mut ih) = (0, 0);
     ImageList_GetIconSize(all as _, &mut iw, &mut ih);
     ImageList_Draw(all as _, at, dc, v.px(16), (r.bottom - ih) / 2, ILD_TRANSPARENT);
-    let [name, date, size] = columns(v, r.right);
+    // Below their heads, whether there is a bar to scroll with or not.
+    let mut whole = RECT::default();
+    GetWindowRect(item.hwndItem, &mut whole);
+    let [name, date, size] = columns(v, whole.right - whole.left - v.px(16));
     text(dc, &one.name, &RECT { left: v.px(24) + iw, right: name.1 - v.px(8), ..r }, v.font, p.text, DT_LEFT);
     text(dc, &date_text(one.time), &RECT { left: date.0, right: date.1, ..r }, v.font, p.dim, DT_LEFT);
     if !one.dir { text(dc, &size_text(one.size), &RECT { left: size.0, right: size.1 - v.px(14), ..r }, v.font, p.dim, DT_RIGHT); }
