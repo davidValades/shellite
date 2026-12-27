@@ -17,6 +17,15 @@ de esta rama local. Si ya hay un shell activo, el programa no cambia nada y term
 | Bandeja | `crates/platform/src/tray.rs` | Ofrece la ventana de tareas que buscan los programas que usan `ITaskbarList` |
 | Comprobación | `crates/platform/examples/isolated.rs` | Ejecuta el modo en un escritorio Win32 aislado, sin afectar a la sesión |
 
+## Iniciar sesión sin Explorer
+
+`smooth --desktop on` o el ajuste «Iniciar sesión sin Explorer» escriben el valor `Shell` del usuario. No hacen falta permisos de administrador y las demás cuentas no cambian. `crates/shell/src/entry.rs` reúne las vueltas a Explorer:
+
+- Mayús pulsada al iniciar sesión: Explorer solo esa vez.
+- Dos inicios seguidos en los que el escritorio no llega a durar un minuto: el ajuste se apaga solo.
+- Una tarea de Windows revisa la sesión a los 30 segundos. Si no están ni Smooth ni Explorer, borra el valor y abre Explorer.
+- Tres fallos en un minuto, o salir de Smooth: Explorer en la misma sesión.
+
 ## Comprobado en un escritorio aislado
 
 - Registro como shell, barra en dos pantallas y rechazo de una segunda copia.
@@ -48,7 +57,11 @@ La copia portátil crea la clase `rustyfiles.Archive` en el registro del usuario
 
 Explorer puede quedarse colgado al cerrarse si llevaba pocos minutos abierto. En ese caso, el script lo termina.
 
+En la sesión real, con el valor `Shell` puesto y Explorer cerrado a mano: arranque con `--sign-in`, vuelta a Explorer en 1 s al salir, apagado automático tras dos fallos en 2 s y rescate de la tarea en 31 s.
+
 ## Sin comprobar
+
+- Mayús al iniciar sesión.
 
 - Juegos, en especial los que llevan antitrampas.
 - Inicio de sesión directo con Smooth, sin que Explorer haya arrancado antes.
