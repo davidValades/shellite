@@ -3,6 +3,24 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.1.1
+
+### New
+
+- One file manager, Shellite's own. The installer asks nothing any more.
+- Shellite tells you when there is a new version, and one click brings it, also when it is the desktop. If the new one does not start,
+  the one before comes back. You can turn the looking off under Settings → General. Whoever comes from 0.1.0 has to turn it on there.
+- An update brings the file manager along, not only the bar.
+
+### Fixed
+
+- Leaving Shellite after it had shown its mark, as it does at the first start, could end like a crash. Then it came back by itself.
+
+### Changed
+
+- rustyfiles and its Ferry are no longer part of Shellite. If you chose it in 0.1.0, folders open in Shellite's own file manager now. If you
+  want to go on with rustyfiles, get it from its own page; what 0.1.0 has brought goes away when you remove Shellite.
+
 ## 0.1.0
 
 The first version of Shellite, on top of Smooth 0.6.0. **It is an experiment**: so far it has run on one computer. It starts next to

@@ -248,7 +248,6 @@ Game mode = Tryb gry
 Graphics = Grafika
 MiniMonitor is not running = MiniMonitor nie działa
 Start it to see the numbers = Uruchom go, aby zobaczyć liczby
-For now, run the installer again to get a new version. = Na razie uruchom ponownie instalator, aby pobrać nową wersję.
 Processor = Procesor
 Disks = Dyski
 Screen time = Czas przed ekranem

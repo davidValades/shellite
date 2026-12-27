@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 pub const SHELL: &str = "--shell-run";
 /// There is a shell already. Nothing was changed.
 pub const TAKEN: i32 = 3;
+/// The desktop has put a new version of itself in place, which is to be started now.
+pub const UPDATED: i32 = 4;
+/// Set by the desktop before it leaves for that.
+pub static REPLACED: AtomicBool = AtomicBool::new(false);
 
 fn windows(file: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(file)
@@ -79,6 +83,9 @@ pub fn shell() {
     }
     desktop::ready();
     crate::run(false);
+    if REPLACED.load(SeqCst) {
+        std::process::exit(UPDATED);
+    }
 }
 
 /// The one who watches. Returns the exit code. `sign_in`: Windows has started us in place of Explorer.
@@ -117,11 +124,22 @@ pub fn watch(sign_in: bool) -> i32 {
         });
     }
     let (mut rescue, since) = (Rescue::default(), Instant::now());
+    let mut fresh = false;
     loop {
-        let code = match std::env::current_exe().and_then(|exe| Command::new(exe).arg(SHELL).status()) {
-            Ok(s) => s.code().map_or(guard::PANIC, |c| c as u32),
-            Err(_) => guard::PANIC,
-        };
+        let ended = std::env::current_exe().and_then(|exe| {
+            let mut c = Command::new(exe);
+            c.arg(SHELL);
+            if fresh {
+                crate::update::first_run(c)
+            } else {
+                c.status().map(|s| s.code())
+            }
+        });
+        let code = ended.ok().flatten().map_or(guard::PANIC, |c| c as u32);
+        fresh = code == UPDATED as u32;
+        if fresh {
+            continue;
+        }
         if code == TAKEN as u32 {
             // Explorer was faster. The other one leaves by itself then.
             files.inspect(|exe| folders::give_back(exe));

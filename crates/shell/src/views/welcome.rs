@@ -5,9 +5,10 @@ use smooth_compose::Bitmap;
 use smooth_core::config::{Edge, Theme};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
+use std::cell::RefCell;
 use std::rc::Rc;
 
-pub const SIZE: (f32, f32) = (520.0, 400.0);
+pub const SIZE: (f32, f32) = (520.0, 460.0);
 
 pub fn draw(ui: &mut Ui, step: u8) {
     let (st, c) = (ui.st, ui.c);
@@ -59,13 +60,14 @@ pub fn draw(ui: &mut Ui, step: u8) {
             head(ui, &mut a, tr("How deep should it go?"), tr("Everything here can be undone with one click."));
             let g = &st.cfg.general;
             type Row<'a> = (&'a str, &'a str, bool, Act);
-            let rows: [Row; 3] = [
+            let rows: [Row; 4] = [
                 (tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), g.replace_taskbar, Act::Set(Rc::new(|c| c.general.replace_taskbar ^= true))),
                 (tr("Windows key and Alt+Tab"), tr("Open Start and the window switcher from here"), g.win_key && g.alt_tab, {
                     let on = !(g.win_key && g.alt_tab);
                     Act::Set(Rc::new(move |c| (c.general.win_key, c.general.alt_tab) = (on, on)))
                 }),
                 (tr("Start with Windows"), tr("Be there right after signing in"), st.autostart, Act::Autostart(!st.autostart)),
+                (tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), g.updates, Act::Set(Rc::new(|c| c.general.updates ^= true))),
             ];
             for (t, s, on, act) in rows {
                 let r = a.cut_top(60.0).inset(0.0, 4.0);
@@ -89,6 +91,12 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
 /// The mark of the app: a window under the shell of a crab.
 pub fn mark(ui: &Ui, r: Rect) {
     const SIDE: u32 = 96;
-    thread_local!(static MARK: Rc<Bitmap> = Bitmap::new(SIDE, SIDE, include_bytes!("../../res/mark.bgra").to_vec()));
-    MARK.with(|m| ui.p.image_fit(m, r, 1.0));
+    let m = MARK.with_borrow_mut(|m| m.get_or_insert_with(|| Bitmap::new(SIDE, SIDE, include_bytes!("../../res/mark.bgra").to_vec())).clone());
+    ui.p.image_fit(&m, r, 1.0);
+}
+thread_local!(static MARK: RefCell<Option<Rc<Bitmap>>> = const { RefCell::new(None) });
+/// Its copy in the graphics card keeps the whole device. Whoever leaves lets go of it before Windows takes the process apart: then it is
+/// too late, and the program would end as if it had crashed.
+pub fn forget_mark() {
+    MARK.take();
 }

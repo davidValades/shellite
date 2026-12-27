@@ -318,7 +318,7 @@ impl Default for General {
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
-            updates: false,
+            updates: true,
         }
     }
 }
@@ -482,6 +482,12 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn updates_are_on_unless_someone_turned_them_off() {
+        assert!(Config::default().general.updates);
+        assert!(Config::parse("[general]\nname = \"Ada\"").general.updates);
+        assert!(!Config::parse("[general]\nupdates = false").general.updates);
+    }
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

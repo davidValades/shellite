@@ -12,7 +12,7 @@
 
 - **The desktop.** Wallpaper, icons, trash, `Win` shortcuts, notifications and startup programs, without `explorer.exe`.
 - **The bar.** Floating islands instead of the taskbar: apps with live previews, music, timers, clipboard, quick settings, search.
-- **Folders.** A small file manager of its own. [rustyfiles](https://github.com/gelenmedya/rustyfiles) can take its place.
+- **Folders.** A small file manager of its own, with tabs, search and ZIP files that open like folders.
 
 Settings, the Microsoft Store and its apps keep working. With [MiniMonitor](https://github.com/davidValades/minimonitor) there is also an
 island for temperatures and fans; turn it on under *Settings → Bar → Islands*.
@@ -21,14 +21,7 @@ island for temperatures and fans; turn it on under *Settings → Bar → Islands
 
 ![Start, the home panel and the quick settings over a picture of hills](docs/images/panels.jpg)
 
-| Folders, Shellite's own | Folders with rustyfiles |
-|---|---|
-| ![A folder in Shellite's own file manager](docs/images/folders.png) | ![Pictures in rustyfiles, in Shellite's colours](docs/images/photos.png) |
-
-rustyfiles brings **Ferry**, which sends files to your other computers with rustyfiles on the same network, encrypted and without a
-server. It is off until you turn it on under *Settings → Add-ons → Ferry*. It does not reach phones.
-
-<img src="docs/images/ferry.png" width="640" alt="The settings of Ferry in rustyfiles">
+![A folder in Shellite's own file manager](docs/images/folders.png)
 
 ## Measured
 
@@ -63,7 +56,7 @@ In PowerShell, without administrator rights:
 irm https://raw.githubusercontent.com/davidValades/shellite/main/install.ps1 | iex
 ```
 
-It checks every file it downloads, and asks whether you want rustyfiles too. If you use Smooth, your settings come along and
+It checks every file it downloads and asks nothing. If you use Smooth, your settings come along and
 Smooth starts again if you remove Shellite.
 
 To sign in without Explorer: *Settings → General → Sign in without Explorer*, or `shellite --desktop on`.
@@ -80,13 +73,17 @@ Nobody should end up without a desktop, so there is more than one way:
 
 Remove it under *Windows Settings → Apps → Shellite*.
 
+## Updates
+
+Shellite tells you when there is a new version, and one click brings it. If the new one does not start, the one before comes back.
+Nothing is installed by itself. *Settings → General → Look for new versions* turns even the looking off.
+
 ## Known limits
 
 - Virtual desktops: `Win`+`Tab` only shows the open windows.
 - The Control Panel and other places that are not on a disk still open in Explorer.
 - Bars of other programs that reserve space on the screen.
 - Not tried yet: games with anti-cheat, days of use without a restart, ARM64.
-- Updates: run the installer again.
 
 ## Build it
 
@@ -97,13 +94,19 @@ cargo build --release -p smooth-shell          target\release\shellite.exe
 target\release\shellite.exe --try              next to the Windows taskbar, no keys taken
 ```
 
-`shellite-files.exe` is the file manager of WinRust at `c0e43e7` with [`packaging/shellite-files.patch`](packaging/shellite-files.patch).
+The file manager is a workspace of its own, see [files/ORIGIN.md](files/ORIGIN.md). `shellite.exe` looks for it next to itself:
+
+```
+cargo build --release --manifest-path files/Cargo.toml -p rust-explorer
+copy files\target\release\rust-explorer.exe target\release\shellite-files.exe
+```
+
 [docs/DESIGN.md](docs/DESIGN.md) says how the bar works, [docs/MODO-SHELL.md](docs/MODO-SHELL.md) (Spanish) how the desktop does.
 
 ## Privacy
 
-No telemetry and no account. What talks to the network, and only once you switch it on: weather, calendars, GitHub activity and
-the limits of AI plans.
+No telemetry and no account. A few times a day Shellite asks GitHub whether there is a new version; you can turn that off. Everything
+else that talks to the network does so only once you switch it on: weather, calendars, GitHub activity and the limits of AI plans.
 
 ## Thanks
 
@@ -113,7 +116,6 @@ Shellite stands on the work of others:
   look. Shellite is a modified version of Smooth 0.6.0. If you want the bar and not the rest, use Smooth.
 - **[WinRust](https://github.com/HuhDept/WinRust)** by HuhDept and contributors, MIT or Apache-2.0. The file manager, and how to live
   without Explorer.
-- **[rustyfiles](https://github.com/gelenmedya/rustyfiles)** by gelenmedya, MIT. The optional file manager, downloaded from its own page.
 
 ## Licence
 

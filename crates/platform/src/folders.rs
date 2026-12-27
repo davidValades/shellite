@@ -72,9 +72,13 @@ pub fn give_back(exe: &Path) {
 /// Our file manager can make its next window before it is asked for one. It does so for as long as somebody has begun with it.
 const AHEAD: PCWSTR = w!("ShelliteFilesAhead");
 pub fn ahead(exe: &Path) {
-    if exe.ends_with("shellite-files.exe") {
-        util::run(&exe.to_string_lossy(), "--ahead", false);
-    }
+    util::run(&exe.to_string_lossy(), "--ahead", false);
+}
+/// There is another file manager in its place: the window that waits is still the old one, and nobody has seen it yet.
+pub fn renew_ahead(exe: &Path) {
+    let Ok(h) = (unsafe { FindWindowW(AHEAD, None) }) else { return };
+    crate::wins::end(crate::wins::pid(h));
+    ahead(exe);
 }
 pub fn no_more_ahead() {
     if let Ok(h) = unsafe { FindWindowW(AHEAD, None) } {

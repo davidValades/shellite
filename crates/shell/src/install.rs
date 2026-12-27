@@ -54,6 +54,10 @@ fn folder(var: &str, rest: &str) -> PathBuf {
 fn home() -> PathBuf {
     folder("LOCALAPPDATA", r"Programs\Shellite")
 }
+/// Whether this is the copy that `install` has made.
+pub fn installed(exe: &Path) -> bool {
+    exe.parent().is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(home().as_os_str()))
+}
 fn shortcut() -> PathBuf {
     folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Shellite.lnk")
 }
@@ -70,30 +74,18 @@ fn stop(file: &Path) -> Done {
     Err(wrong(tr("Shellite is still running")))
 }
 
-/// What comes with this program and may lie next to it: the small file manager, rustyfiles and the licences.
+/// What comes with this program and may lie next to it: the file manager and the licences.
 const FILES: [&str; 2] = ["shellite-files.exe", "shellite-licences.txt"];
+/// Another file manager, which 0.1.0 brought along for those who wanted it. It is not used any more, only taken away in the end.
 const FOLDER: &str = "rustyfiles";
-fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for f in std::fs::read_dir(from)?.flatten() {
-        let (a, b) = (f.path(), to.join(f.file_name()));
-        if a.is_dir() {
-            copy_all(&a, &b)?;
-        } else {
-            std::fs::copy(a, b)?;
-        }
-    }
-    Ok(())
-}
 /// None of it is needed for the bar, so nothing here stops the installation.
 fn bring_along(from: &Path) {
     let Some(dir) = from.parent().filter(|d| *d != home()) else { return };
-    for f in FILES.iter().filter(|f| dir.join(f).is_file()) {
-        let _ = std::fs::copy(dir.join(f), home().join(f));
-    }
-    // One that is there already has settings of its own, and looks after itself.
-    if dir.join(FOLDER).join(r"current\rustyfiles.exe").is_file() && !home().join(FOLDER).exists() {
-        let _ = copy_all(&dir.join(FOLDER), &home().join(FOLDER));
+    for f in FILES {
+        // Also while a folder is open that the one before shows.
+        if let Ok(b) = std::fs::read(dir.join(f)) {
+            let _ = crate::companion::put(&home().join(f), &b, &util::sha256(&b));
+        }
     }
     // Whoever comes from Smooth finds everything as it was. Its own folder stays as it is.
     let theirs = folder("LOCALAPPDATA", r"Smooth\config.toml");
@@ -188,6 +180,7 @@ pub fn uninstall() -> Done {
     for f in FILES {
         let _ = std::fs::remove_file(home().join(f));
     }
+    crate::companion::clean(&home());
     let _ = std::fs::remove_dir_all(home().join(FOLDER));
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
     // A folder chosen by a variable may hold more than our files.

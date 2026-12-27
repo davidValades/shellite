@@ -2,7 +2,7 @@
 //! stays next to it, and that old program watches over the first seconds of the new one: if it does not
 //! start, everything goes back to how it was.
 use crate::jobs::{Link, Msg};
-use crate::{guard, win};
+use crate::{alone, guard, win};
 use smooth_core::i18n::tr;
 use smooth_core::release::{self, Memory, Release, LARGEST, REPO};
 use smooth_core::store;
@@ -36,12 +36,16 @@ fn new(exe: &Path) -> PathBuf {
 fn old(exe: &Path) -> PathBuf {
     exe.with_extension("old.exe")
 }
+/// An old one that is still running when the next version comes: as the desktop, one process stays until the user signs out.
+fn older(exe: &Path) -> PathBuf {
+    exe.with_extension("older.exe")
+}
 /// Once nobody needs them any more.
 pub fn clean() {
     clean_beside(&exe());
 }
 pub fn clean_beside(exe: &Path) {
-    for f in [new(exe), old(exe)] {
+    for f in [new(exe), old(exe), older(exe)] {
         let _ = std::fs::remove_file(f);
     }
 }
@@ -72,7 +76,8 @@ pub fn look(link: &Link) {
 pub fn fetch(link: &Link, r: Release, trial: bool) {
     let link = link.clone();
     thread("update", move || {
-        let done = bytes(&link, &r).and_then(|b| replace(&exe(), &b, &r, trial));
+        let next = if smooth_platform::desktop::alone() { Next::Desktop } else { Next::HandOver { trial } };
+        let done = bytes(&link, &r).and_then(|b| replace(&exe(), &b, &r, next));
         link.send(Msg::Updated(done));
     });
 }
@@ -98,7 +103,15 @@ fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
     Ok(b)
 }
 
-fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), String> {
+/// Who starts the new version, and looks after it at first.
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    /// The program it replaces.
+    HandOver { trial: bool },
+    /// As the desktop, the process that watches, see `alone`.
+    Desktop,
+}
+fn replace(exe: &Path, bytes: &[u8], r: &Release, next: Next) -> Result<(), String> {
     let (new, old) = (new(exe), old(exe));
     let write = || {
         use std::io::Write;
@@ -112,10 +125,16 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
     }
-    make_room(&old, Duration::from_secs(30));
+    make_room(&old, if next == Next::Desktop { Duration::ZERO } else { Duration::from_secs(30) });
+    if old.exists() {
+        let aside = older(exe);
+        let _ = std::fs::remove_file(&aside);
+        let _ = std::fs::rename(&old, aside);
+    }
     // Windows lets a program that is running be renamed, but not overwritten.
     let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
     swapped.map_err(|e| format!("{} {e}", tr("Shellite cannot change its own file:")))?;
+    let Next::HandOver { trial } = next else { return Ok(()) };
     let mut c = Command::new(&old);
     c.args(["--handover", &std::process::id().to_string(), &r.version.to_string()]).args(trial.then_some("--try"));
     c.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(|e| {
@@ -181,14 +200,39 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
     if ok {
         return;
     }
-    // Its guard may still be busy with the taskbar, so the file can be renamed but not deleted.
-    let _ = std::fs::remove_file(new(&exe));
-    if std::fs::rename(&exe, new(&exe)).and_then(|_| std::fs::rename(&me, &exe)).is_ok() {
+    take_back(&exe, version);
+    let _ = start();
+}
+/// The version before takes its place again.
+fn take_back(exe: &Path, version: &str) {
+    if swap_back(exe) {
         let mut m: Memory = store::load(&memory_file());
         m.failed = version.into();
+        m.coming.clear();
         let _ = store::save(&memory_file(), &m);
     }
-    let _ = start();
+}
+fn swap_back(exe: &Path) -> bool {
+    // Its guard may still be busy with the taskbar, so the file can be renamed but not deleted.
+    let _ = std::fs::remove_file(new(exe));
+    old(exe).exists() && std::fs::rename(exe, new(exe)).and_then(|_| std::fs::rename(old(exe), exe)).is_ok()
+}
+
+/// The desktop has just been replaced: start it, and go back to the one before if it ends badly or never gets anywhere.
+/// Returns what it has ended with.
+pub fn first_run(mut desktop: Command) -> std::io::Result<Option<i32>> {
+    let back = || take_back(&exe(), &store::load::<Memory>(&memory_file()).coming);
+    let mut p = desktop.spawn().inspect_err(|_| back())?;
+    let early = wait(&mut p, Duration::from_secs(20)).is_some();
+    let lost = !early && !win::there();
+    if lost {
+        let _ = p.kill();
+    }
+    let code = p.wait()?.code();
+    if lost || early && !matches!(code, Some(0 | alone::TAKEN | alone::UPDATED)) {
+        back();
+    }
+    Ok(code)
 }
 
 #[cfg(test)]
@@ -225,9 +269,23 @@ mod tests {
         let exe = dir.join("shellite.exe");
         std::fs::write(&exe, "the old one").unwrap();
         let r = Release { version: release::Version(9, 9, 9), notes: vec![], url: String::new(), api: String::new(), size: 0, sum: String::new(), page: String::new() };
-        assert!(replace(&exe, b"not a program", &r, false).is_err());
+        assert!(replace(&exe, b"not a program", &r, Next::HandOver { trial: false }).is_err());
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the old one");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// The one before comes back, and the next start can say so.
+    #[test]
+    fn the_one_before_takes_its_place_again() {
+        let dir = std::env::temp_dir().join(format!("smooth-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("shellite.exe");
+        std::fs::write(&exe, "the new one").unwrap();
+        assert!(!swap_back(&exe), "there is none");
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the new one");
+        std::fs::write(old(&exe), "the old one").unwrap();
+        assert!(swap_back(&exe));
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the old one");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

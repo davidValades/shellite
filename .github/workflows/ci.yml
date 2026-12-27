@@ -31,6 +31,24 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked --keep-going
       - run: cargo test --workspace --locked
 
+  files:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: files
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            files/target
+          key: files-${{ hashFiles('files/Cargo.lock') }}
+      - run: cargo clippy --workspace --all-targets --locked --keep-going
+      - run: cargo test -p rust-explorer --locked
+
   release:
     runs-on: windows-latest
     steps:

@@ -5,6 +5,7 @@ use crate::util::{self, hwnd, id};
 use crate::wallpaper::{self, Picture};
 use smooth_core::session;
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
 use std::sync::Mutex;
 use windows::core::*;
@@ -412,30 +413,12 @@ pub fn reserve(m: &util::Monitor, top: bool, height: i32) {
     }
 }
 
-/// The program that shows folders when Explorer does not: rustyfiles if the user has it, or else the file manager of WinRust.
-/// Both take a folder, `/select,"file"` and `shell:` places, as Explorer does.
-pub fn file_manager() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let mut all = vec![];
-    // Checks are about what comes with us.
-    if !testing() {
-        // Unpacked beside this program, or installed. Its folder `current` stays where it is when it is brought up to date.
-        all.push(exe.with_file_name("rustyfiles").join(r"current\rustyfiles.exe"));
-        all.extend(std::env::var_os("LOCALAPPDATA").map(|d| std::path::Path::new(&d).join(r"rustyfiles\current\rustyfiles.exe")));
-    }
-    all.push(exe.with_file_name("shellite-files.exe"));
-    all.into_iter().find(|p| p.is_file())
+/// The program that shows folders when Explorer does not. It takes a folder, `/select,"file"` and `shell:` places, as Explorer does.
+pub fn file_manager() -> Option<PathBuf> {
+    files_beside(&std::env::current_exe().ok()?)
 }
-/// Give rustyfiles our colours. It has them in a theme of its own called Shellite, and only who made that folder wants this.
-pub fn files_look(theme: &str) {
-    let beside = std::env::current_exe().ok().map(|e| e.with_file_name("rustyfiles").join("data"));
-    let own = std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("rustyfiles"));
-    for dir in [beside, own].into_iter().flatten().map(|d| d.join(r"themes\Shellite")).filter(|d| d.is_dir()) {
-        let file = dir.join("theme.toml");
-        if std::fs::read_to_string(&file).ok().as_deref() != Some(theme) {
-            let _ = smooth_core::store::write_atomic(&file, theme.as_bytes());
-        }
-    }
+fn files_beside(exe: &Path) -> Option<PathBuf> {
+    Some(exe.with_file_name("shellite-files.exe")).filter(|p| p.is_file())
 }
 /// What the shell calls this computer, the page that Explorer starts with, and the recycle bin.
 pub const HOME: &str = "::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}";
@@ -446,8 +429,7 @@ pub fn folder(path: &str) -> bool {
     let Some(exe) = file_manager() else { return false };
     let args = match path {
         COMPUTER | HOME => "shell:MyComputerFolder".into(),
-        BIN if exe.ends_with("shellite-files.exe") => "--bin".into(),
-        BIN => "shell:RecycleBinFolder".into(),
+        BIN => "--bin".into(),
         // A quotation mark after a backslash would belong to the path.
         p => format!("\"{}{}\"", p, if p.ends_with('\\') { "\\" } else { "" }),
     };
@@ -636,5 +618,22 @@ pub fn startup() {
     }
     for (program, args) in startup_list() {
         util::run(&program, &args, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_only_file_manager_is_ours() {
+        let dir = std::env::temp_dir().join(format!("shellite-beside-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(r"rustyfiles\current")).unwrap();
+        let (exe, ours) = (dir.join("shellite.exe"), dir.join("shellite-files.exe"));
+        std::fs::write(dir.join(r"rustyfiles\current\rustyfiles.exe"), "").unwrap();
+        std::fs::write(&ours, "").unwrap();
+        assert_eq!(files_beside(&exe), Some(ours.clone()));
+        std::fs::remove_file(ours).unwrap();
+        assert_eq!(files_beside(&exe), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

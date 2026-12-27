@@ -29,21 +29,20 @@ jobs:
           grep -q '[^[:space:]]' notes.md
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p smooth-shell
-      - name: The file manager is that of WinRust with our changes on top
+      - run: cargo test --locked --manifest-path files/Cargo.toml -p rust-explorer
+      - run: cargo build --release --locked --manifest-path files/Cargo.toml -p rust-explorer
+      - name: The program knows the file manager that belongs to it
         run: |
-          git init -q ../winrust && cd ../winrust
-          git fetch -q --depth 1 https://github.com/HuhDept/WinRust c0e43e7e3265e25e5a0f1e798599c0c5d8b65306
-          git checkout -q c0e43e7e3265e25e5a0f1e798599c0c5d8b65306
-          git apply --whitespace=nowarn "$GITHUB_WORKSPACE/packaging/shellite-files.patch"
-          cargo build --release --locked -p rust-explorer
+          mkdir out && cp files/target/release/rust-explorer.exe out/shellite-files.exe
+          export SHELLITE_FILES_SHA256="$(sha256sum out/shellite-files.exe | cut -c1-64)"
+          cargo build --release --locked -p smooth-shell
+          grep -q "$SHELLITE_FILES_SHA256" target/release/shellite.exe
       - name: It says what it should
         run: test "$(target/release/shellite.exe --version | tr -d '\r')" = "Shellite ${TAG#v}"
       - run: |
-          mkdir out && cp target/release/shellite.exe notes.md out
-          cp ../winrust/target/release/rust-explorer.exe out/shellite-files.exe
+          cp target/release/shellite.exe notes.md out
           cp packaging/licences-head.txt out/shellite-licences.txt
-          python packaging/licences.py out/shellite-licences.txt . smooth-shell ../winrust rust-explorer
+          python packaging/licences.py out/shellite-licences.txt . smooth-shell files rust-explorer
           cd out && sha256sum -t shellite.exe shellite-files.exe shellite-licences.txt > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:

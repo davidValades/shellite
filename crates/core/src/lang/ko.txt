@@ -559,7 +559,6 @@ Game mode = 게임 모드
 Graphics = 그래픽
 MiniMonitor is not running = MiniMonitor가 실행 중이 아닙니다
 Start it to see the numbers = 실행하면 수치가 표시됩니다
-For now, run the installer again to get a new version. = 지금은 설치 프로그램을 다시 실행해 업데이트하세요.
 Terminal = 터미널
 Terminal (administrator) = 터미널(관리자)
 Device Manager = 장치 관리자

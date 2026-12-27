@@ -1164,6 +1164,11 @@ impl App {
                 st.update.stage = Stage::Ready;
                 self.dirty |= topic::UPDATE;
                 self.keep_timer();
+                if smooth_platform::desktop::alone() {
+                    self.memory.coming = self.st.update.release.as_ref().map_or_else(String::new, |r| r.version.to_string());
+                    let _ = store::save(&crate::update::memory_file(), &self.memory);
+                    crate::alone::REPLACED.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 self.quit();
             }
             Msg::Updated(Err(e)) => {
@@ -1229,7 +1234,6 @@ impl App {
             reduced: !sys.animations,
         };
         self.st.pal = Palette::new(dark, accent, cfg.look.tint);
-        smooth_platform::desktop::files_look(&smooth_core::color::folder_theme(accent));
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -2084,12 +2088,8 @@ impl App {
             t.until += Duration::from_secs(6);
         }
     }
-    /// It cannot replace itself while it is the desktop yet, so for now the installer brings new versions.
     pub fn look_for_update(&mut self) {
-        if smooth_core::OWN_BUILD {
-            self.st.update.stage = Stage::Failed(tr("For now, run the installer again to get a new version.").into());
-            self.dirty |= topic::UPDATE;
-        } else if !self.st.update.busy() {
+        if !self.st.update.busy() {
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
             crate::update::look(&self.link);
@@ -2256,6 +2256,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        crate::views::welcome::forget_mark();
         self.screen_time();
         self.save();
         audio::stop_listening();

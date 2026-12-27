@@ -560,7 +560,6 @@ Game mode = 游戏模式
 Graphics = 图形
 MiniMonitor is not running = MiniMonitor 未运行
 Start it to see the numbers = 启动它即可查看数值
-For now, run the installer again to get a new version. = 目前请重新运行安装程序以获取新版本。
 Terminal = 终端
 Terminal (administrator) = 终端(管理员)
 Device Manager = 设备管理器

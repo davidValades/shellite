@@ -561,7 +561,6 @@ Game mode = Modo de jogo
 Graphics = Gráficos
 MiniMonitor is not running = O MiniMonitor não está em execução
 Start it to see the numbers = Inicie-o para ver os valores
-For now, run the installer again to get a new version. = Por enquanto, execute o instalador novamente para atualizar.
 Terminal = Terminal
 Terminal (administrator) = Terminal (administrador)
 Device Manager = Gerenciador de Dispositivos

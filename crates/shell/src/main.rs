@@ -3,6 +3,7 @@ mod acts;
 mod alone;
 mod app;
 mod clips;
+mod companion;
 mod drop;
 mod entry;
 mod guard;
@@ -124,6 +125,9 @@ fn run(trial: bool) {
         // A copy that did not end properly may have left the taskbar hidden.
         taskbar::give_back(PATIENCE);
         guard::start();
+    }
+    if !how.hands_off {
+        companion::start();
     }
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {

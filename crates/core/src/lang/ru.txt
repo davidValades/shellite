@@ -557,7 +557,6 @@ Game mode = Игровой режим
 Graphics = Графика
 MiniMonitor is not running = MiniMonitor не запущен
 Start it to see the numbers = Запустите его, чтобы увидеть показания
-For now, run the installer again to get a new version. = Пока что для обновления запустите установщик ещё раз.
 Terminal = Терминал
 Terminal (administrator) = Терминал (администратор)
 Device Manager = Диспетчер устройств

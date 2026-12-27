@@ -560,7 +560,6 @@ Game mode = Oyun modu
 Graphics = Grafik
 MiniMonitor is not running = MiniMonitor çalışmıyor
 Start it to see the numbers = Değerleri görmek için başlatın
-For now, run the installer again to get a new version. = Şimdilik yeni sürüm için yükleyiciyi yeniden çalıştırın.
 Terminal = Terminal
 Terminal (administrator) = Terminal (yönetici)
 Device Manager = Aygıt Yöneticisi

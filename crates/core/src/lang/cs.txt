@@ -558,7 +558,6 @@ Game mode = Herní režim
 Graphics = Grafika
 MiniMonitor is not running = MiniMonitor neběží
 Start it to see the numbers = Spusťte ho, aby se zobrazily hodnoty
-For now, run the installer again to get a new version. = Novou verzi zatím získáte opětovným spuštěním instalátoru.
 Terminal = Terminál
 Terminal (administrator) = Terminál (správce)
 Device Manager = Správce zařízení

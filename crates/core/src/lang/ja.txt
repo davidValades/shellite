@@ -560,7 +560,6 @@ Game mode = ゲーム モード
 Graphics = グラフィックス
 MiniMonitor is not running = MiniMonitor が起動していません
 Start it to see the numbers = 起動すると数値が表示されます
-For now, run the installer again to get a new version. = 今のところ、更新するにはインストーラーをもう一度実行してください。
 Terminal = ターミナル
 Terminal (administrator) = ターミナル (管理者)
 Device Manager = デバイス マネージャー

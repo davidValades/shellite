@@ -561,7 +561,6 @@ Game mode = Chế độ trò chơi
 Graphics = Đồ họa
 MiniMonitor is not running = MiniMonitor chưa chạy
 Start it to see the numbers = Hãy mở ứng dụng để xem số liệu
-For now, run the installer again to get a new version. = Tạm thời, hãy chạy lại trình cài đặt để cập nhật.
 Terminal = Terminal
 Terminal (administrator) = Terminal (quản trị viên)
 Device Manager = Trình quản lý thiết bị

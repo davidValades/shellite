@@ -9,6 +9,10 @@ pub const REPO: &str = "davidValades/shellite";
 const FILE: &str = "shellite.exe";
 /// Nothing this program has a reason to be bigger than.
 pub const LARGEST: u64 = 64 << 20;
+/// The file manager that was published together with this version.
+pub fn companion_url(v: Version) -> String {
+    format!("https://github.com/{REPO}/releases/download/v{v}/shellite-files.exe")
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
@@ -124,6 +128,8 @@ pub struct Memory {
     pub told: String,
     /// One that did not start and was taken back.
     pub failed: String,
+    /// One that has just been put in place, until it has started.
+    pub coming: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -134,6 +140,7 @@ impl Memory {
     /// Called once at every start: is there something to say about the version now running?
     pub fn begin(&mut self, own: Version) -> Option<News> {
         let was = Version::parse(&std::mem::replace(&mut self.ran, own.to_string()));
+        self.coming.clear();
         match std::mem::take(&mut self.failed) {
             f if !f.is_empty() => Some(News::Failed(f)),
             _ => was.filter(|w| *w < own).map(|_| News::Updated),
@@ -167,6 +174,17 @@ mod tests {
         read(&v.to_string())
     }
 
+    #[test]
+    fn where_the_file_manager_of_a_version_is() {
+        assert_eq!(companion_url(Version(0, 1, 1)), "https://github.com/davidValades/shellite/releases/download/v0.1.1/shellite-files.exe");
+    }
+    /// What was being put in place is over once a version has started, whichever it is.
+    #[test]
+    fn a_start_ends_the_waiting() {
+        let mut m = Memory { ran: "0.1.0".into(), coming: "0.1.1".into(), ..Default::default() };
+        assert_eq!(m.begin(Version(0, 1, 1)), Some(News::Updated));
+        assert_eq!(m.coming, "");
+    }
     #[test]
     fn versions() {
         let v = |s| Version::parse(s);

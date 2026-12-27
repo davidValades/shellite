@@ -28,5 +28,3 @@ pub use smooth_shapes::{color, geom, rect, Rect};
 
 /// The one place the product name lives.
 pub const APP: &str = "Shellite";
-/// Changed for one computer: no updates from the published releases.
-pub const OWN_BUILD: bool = true;

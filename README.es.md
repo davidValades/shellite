@@ -12,12 +12,7 @@
 
 ![Inicio, el panel y los ajustes rápidos sobre una imagen de colinas](docs/images/panels.jpg)
 
-| Carpetas, el gestor de Shellite | Carpetas con rustyfiles |
-|---|---|
-| ![Una carpeta en el gestor de Shellite](docs/images/folders.png) | ![Fotos en rustyfiles, con los colores de Shellite](docs/images/photos.png) |
-
-rustyfiles trae **Ferry**: envía archivos a tus otros ordenadores con rustyfiles en la misma red, cifrados y sin servidor. Viene apagado;
-se activa en *Settings → Add-ons → Ferry*. No llega a los móviles.
+![Una carpeta en el gestor de Shellite](docs/images/folders.png)
 
 ## Medido
 
@@ -52,6 +47,8 @@ En PowerShell, sin permisos de administrador:
 irm https://raw.githubusercontent.com/davidValades/shellite/main/install.ps1 | iex
 ```
 
+No pregunta nada. Unas veces al día mira en GitHub si hay una versión nueva y te avisa; llega con un clic. Se apaga en *Ajustes → General*.
+
 ## Explorer siempre vuelve
 
 - Mantén <kbd>Mayús</kbd> al iniciar sesión: Explorer, solo esa vez.
@@ -63,7 +60,6 @@ irm https://raw.githubusercontent.com/davidValades/shellite/main/install.ps1 | i
 ## Gracias
 
 Shellite es una versión modificada de **[Smooth](https://github.com/fursonek/smooth)** (GPL-3.0), de fursonek. Las carpetas son de
-**[WinRust](https://github.com/HuhDept/WinRust)** (MIT o Apache-2.0), y **[rustyfiles](https://github.com/gelenmedya/rustyfiles)** (MIT)
-es el gestor opcional. El resto está en el [README en inglés](README.md).
+**[WinRust](https://github.com/HuhDept/WinRust)** (MIT o Apache-2.0). El resto está en el [README en inglés](README.md).
 
 [GNU GPL, versión 3](LICENSE). Sin relación con Microsoft, la Rust Foundation ni los proyectos citados.
