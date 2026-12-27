@@ -381,6 +381,17 @@ impl<'a> Painter<'a> {
     pub fn height(&self, s: &str, size: f32, weight: u16, w: f32) -> f32 {
         self.gfx.shared.measure(s, size, weight, Some(w)).1
     }
+    /// Draw one transformed item without moving its surrounding text or clip.
+    pub fn transformed(&self, pivot: (f32, f32), degrees: f32, scale: f32, draw: impl FnOnce()) {
+        let (x, y) = pivot;
+        let (s, c) = degrees.to_radians().sin_cos();
+        let (s, c) = (s * scale, c * scale);
+        let local = Matrix3x2 { M11: c, M12: s, M21: -s, M22: c, M31: x - c * x + s * y, M32: y - s * x - c * y };
+        unsafe { self.dc.SetTransform(&(local * self.base)) };
+        draw();
+        unsafe { self.dc.SetTransform(&self.base) };
+    }
+
     /// A glyph from the system icon font, centred in `a`.
     pub fn icon(&self, glyph: char, a: Rect, size: f32, col: Color) {
         if !self.sees(a) {
