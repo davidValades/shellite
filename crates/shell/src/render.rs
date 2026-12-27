@@ -156,10 +156,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                         game: false,
                     })
                     .collect();
-                for (p, t) in ["vlc", "notepad", "firefox", "steam", "wezterm-gui", "admin"].iter().zip(&mut st.top) {
-                    t.exe = format!("{p}.exe");
-                }
-                st.basics = Some(Basics { rows, before: result.then_some(4_400_000_000), after: result.then_some(st.stats.mem_total - st.stats.mem_used) });
+                let memory = st.top.iter().map(|p| Some(p.memory)).collect();
+                st.basics = Some(Basics { rows, memory, targets: None, before: result.then_some(4_400_000_000), after: result.then_some(st.stats.mem_total - st.stats.mem_used) });
             }
             What::Widget(Island::Memory)
         }

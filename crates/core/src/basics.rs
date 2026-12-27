@@ -1,5 +1,6 @@
 //! The memory panel only ever closes windows from a confirmed snapshot.
 use crate::i18n::tr;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Window {
@@ -80,10 +81,59 @@ pub fn rows(windows: &str, candidates: impl IntoIterator<Item = Candidate>, reme
     rows
 }
 
+/// Built once per open list. The process snapshot only supplies file names.
+/// A matching name is a reason to check the full path, never enough to count bytes.
+pub struct Targets {
+    names: HashSet<Vec<u16>>,
+    paths: HashMap<String, usize>,
+}
+
+impl Targets {
+    pub fn new(rows: &[Program]) -> Self {
+        Self { names: rows.iter().map(|p| filename(&p.exe).encode_utf16().collect()).collect(), paths: rows.iter().enumerate().map(|(i, p)| (p.exe.clone(), i)).collect() }
+    }
+
+    /// Avoid allocating a string or opening a process for unrelated executables.
+    /// Leave non-ASCII and possibly truncated names to the full Unicode check.
+    pub fn may_match(&self, name: &mut [u16]) -> bool {
+        let Some(n) = name.iter().position(|&c| c == 0) else { return true };
+        if n == 0 || n + 1 == name.len() {
+            return true;
+        }
+        for c in &mut name[..n] {
+            if *c > 127 {
+                return true;
+            }
+            *c = (*c as u8).to_ascii_lowercase() as u16;
+        }
+        self.names.contains(&name[..n])
+    }
+
+    pub fn index(&self, mut path: String) -> Option<usize> {
+        if path.is_ascii() {
+            path.make_ascii_lowercase();
+        } else {
+            path = path.to_lowercase();
+        }
+        self.paths.get(&path).copied()
+    }
+
+    pub fn totals(&self) -> Vec<Option<u64>> {
+        vec![None; self.paths.len()]
+    }
+}
+
 /// Called on confirmation only. A program absent today keeps its preference.
-pub fn remember(saved: &mut Vec<String>, rows: &[Program]) {
-    saved.retain(|exe| !rows.iter().any(|r| r.exe == *exe && !r.elevated));
-    saved.extend(rows.iter().filter(|r| r.checked && !r.elevated).map(|r| r.exe.clone()));
+pub fn remember(saved: &mut Vec<String>, rows: &[Program]) -> bool {
+    let old_len = saved.len();
+    saved.retain(|exe| !rows.iter().any(|r| !r.checked && !r.elevated && r.exe == *exe));
+    let removed = saved.len() != old_len;
+    for row in rows {
+        if row.checked && !row.elevated && !saved.contains(&row.exe) {
+            saved.push(row.exe.clone());
+        }
+    }
+    removed || saved.len() != old_len
 }
 
 impl Program {
@@ -171,10 +221,28 @@ mod tests {
         }
         assert!(!list[0].checked);
         assert_eq!(saved.len(), 3);
-        remember(&mut saved, &list);
+        assert!(remember(&mut saved, &list));
+        assert!(!remember(&mut saved, &list));
         assert_eq!(saved, ["gone.exe", "admin.exe", "b.exe"]);
         assert!(pick(vec![app("B.exe", 5, false)], &saved)[0].checked);
     }
+    #[test]
+    fn memory_follows_the_snapshot_and_matches_whole_paths() {
+        let list = pick(vec![app(r"D:\Editor.exe", 1, false), app(r"C:\Editor.exe", 2, false), app(r"D:\Árbol.exe", 3, false)], &[]);
+        let targets = Targets::new(&list);
+        let matches = |s: &str| targets.may_match(&mut s.encode_utf16().chain([0, 0]).collect::<Vec<_>>());
+        assert!(!matches("other.exe"));
+        assert!(matches("EDITOR.EXE"));
+        assert!(matches("árbol.exe"));
+        let mut totals = targets.totals();
+        for (path, bytes) in [(r"D:\editor.EXE", 12), (r"D:\Editor.exe", 7), (r"E:\Editor.exe", 99), (r"D:\ÁRBOL.EXE", 2)] {
+            if let Some(i) = targets.index(path.into()) {
+                *totals[i].get_or_insert(0) += bytes;
+            }
+        }
+        assert_eq!(totals, [Some(19), None, Some(2)]);
+    }
+
     #[test]
     fn warnings_and_small_differences() {
         for name in ["chrome.exe", "pwsh.exe", "winword.exe", "steam.exe"] {

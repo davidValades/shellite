@@ -706,9 +706,13 @@ impl App {
         if self.panel() != Some(&What::Widget(smooth_core::config::Island::Memory)) {
             return;
         }
-        self.dirty |= topic::STATS;
+        self.dirty |= topic::PROGRAMS;
         if matches!(action, Act::Basics) && self.st.basics.is_none() {
-            self.st.basics = Some(self.st.programs());
+            let b = self.st.programs();
+            if b.memory.iter().any(Option::is_none) {
+                self.later(Tick::Stats, 0);
+            }
+            self.st.basics = Some(b);
             self.focus = None;
             return;
         }
@@ -720,25 +724,32 @@ impl App {
                 }
             }
             Act::ConfirmPrograms if b.before.is_none() && b.rows.iter().any(|r| r.checked && !r.elevated) => {
-                let mut saved = self.st.cfg.basics.clone();
-                smooth_core::basics::remember(&mut saved, &b.rows);
+                let Some(before) = smooth_platform::stats::available() else { return };
+                b.before = Some(before);
+                b.targets = None;
+                b.memory = Vec::new();
+                let changed = smooth_core::basics::remember(&mut self.st.cfg.basics, &b.rows);
                 b.rows.retain(|r| r.checked && !r.elevated);
-                b.before = smooth_platform::stats::available();
-                if b.before.is_none() {
-                    self.clear_programs();
-                    return;
-                }
+                let mut pending = false;
                 for w in b.rows.iter().flat_map(|r| &r.windows) {
-                    if wins::exists(w.hwnd) && !wins::elevated(w.pid) && wins::identity(w.hwnd) == Some(*w) {
+                    if wins::exists(w.hwnd) && wins::current(w, true) {
                         wins::close(w.hwnd);
+                        pending = true;
                     }
                 }
                 self.focus = None;
-                self.set(|c| c.basics = saved);
-                self.later(Tick::Programs, 5000);
+                if changed {
+                    self.unsaved.config = true;
+                    self.after(Tick::Save, 400);
+                }
+                if pending {
+                    self.later(Tick::Programs, 5000);
+                } else {
+                    self.refresh_programs(true);
+                }
             }
             Act::ShowProgram(i) if b.after.is_some() => {
-                if let Some(w) = b.rows.get(i).and_then(|p| p.windows.iter().find(|w| wins::identity(w.hwnd) == Some(**w))).copied() {
+                if let Some(w) = b.rows.get(i).and_then(|p| p.windows.iter().find(|w| wins::current(w, false))).copied() {
                     self.close(false);
                     wins::activate(w.hwnd);
                 }
@@ -756,15 +767,14 @@ impl App {
         let mut changed = b.rows.iter().any(|r| r.windows.is_empty());
         for row in &mut b.rows {
             let n = row.windows.len();
-            row.windows.retain(|w| wins::identity(w.hwnd) == Some(*w) && self.st.wins.iter().any(|v| v.hwnd == w.hwnd && v.pid == w.pid));
+            row.windows.retain(|w| self.st.owner.contains_key(&w.hwnd) && wins::current(w, false));
             changed |= n != row.windows.len();
         }
         b.rows.retain(|r| !r.windows.is_empty());
         if deadline || b.rows.is_empty() || (changed && b.after.is_some()) {
             b.after = Some(smooth_platform::stats::available().unwrap_or(self.st.stats.mem_total.saturating_sub(self.st.stats.mem_used)));
             self.cancel(Tick::Programs);
-            self.later(Tick::Stats, 0);
-            self.dirty |= topic::STATS;
+            self.dirty |= topic::PROGRAMS;
         }
     }
 }

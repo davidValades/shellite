@@ -1,5 +1,6 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use smooth_core::agents::Agent;
+use smooth_core::basics::Targets;
 use smooth_core::color::Color;
 use smooth_core::cooling::Cooling;
 use smooth_core::date::{self, Date};
@@ -36,6 +37,7 @@ pub enum Msg {
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    ProgramMemory(Arc<Targets>, Vec<Option<u64>>),
     Cooling(Option<Cooling>),
     /// Whether signing in without Explorer could be switched.
     Desktop(Result<(), String>),
@@ -218,14 +220,20 @@ pub fn game_mode(on: bool) -> std::io::Result<()> {
     smooth_core::store::write_atomic(&cooling_file("command.json"), smooth_core::cooling::request_game(on, now_ms()).as_bytes())
 }
 
-#[derive(Clone, Copy)]
+pub enum Processes {
+    Cpu,
+    Memory,
+    // If the user has left the list before this request runs, skip the scan.
+    Programs(std::sync::Weak<Targets>),
+}
+
 pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
-    pub top: Option<bool>,
+    pub processes: Option<Processes>,
 }
 
-/// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
+/// Measure only what is on screen, taking at most one process snapshot per request.
 pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let (tx, rx) = channel::<StatsAsk>();
     let link = link.clone();
@@ -236,8 +244,17 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
                 ask = next;
             }
             let now = s.sample(ask.disks, ask.disk_activity);
-            let list = match ask.top {
-                Some(m) => Some(s.top(if m { usize::MAX } else { 6 }, m)),
+            let list = match ask.processes {
+                Some(Processes::Cpu) => Some(s.top(6, false)),
+                Some(Processes::Memory) => Some(s.top(6, true)),
+                Some(Processes::Programs(request)) => {
+                    s.clear_top();
+                    if let Some(targets) = request.upgrade() {
+                        let totals = os::stats::program_memory(&targets);
+                        link.send(Msg::ProgramMemory(targets, totals));
+                    }
+                    None
+                }
                 None => {
                     s.clear_top();
                     None

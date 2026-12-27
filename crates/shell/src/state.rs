@@ -697,31 +697,64 @@ impl State {
 
 pub struct Basics {
     pub rows: Vec<smooth_core::basics::Program>,
+    pub targets: Option<Arc<smooth_core::basics::Targets>>,
+    pub memory: Vec<Option<u64>>,
     pub before: Option<u64>,
     pub after: Option<u64>,
+}
+
+impl Basics {
+    /// Replies are in row order and only make sense for the list that requested them.
+    pub fn update_memory(&mut self, targets: &Arc<smooth_core::basics::Targets>, totals: Vec<Option<u64>>) -> bool {
+        if self.targets.as_ref().is_some_and(|t| Arc::ptr_eq(t, targets)) && totals != self.memory {
+            self.memory = totals;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl State {
     /// All taskbar windows across monitors. Revisit this boundary for virtual desktops.
     pub fn programs(&self) -> Basics {
-        use smooth_core::basics::{rows, Candidate};
+        use smooth_core::basics::{rows, Candidate, Targets, Window};
+        let mut processes = HashMap::new();
         let candidates = self.wins.iter().filter_map(|w| {
-            let window = os::wins::identity(w.hwnd)?;
-            if window.pid != w.pid || w.pid == std::process::id() || os::wins::is_shell(w.pid) {
+            if os::wins::pid(os::util::hwnd(w.hwnd)) != w.pid {
                 return None;
             }
-            let exe = os::util::process_path(w.pid)?;
-            let icon = self.owner.get(&w.hwnd).unwrap_or(&exe).clone();
-            Some(Candidate { window, exe, name: self.app_name(&icon), icon, elevated: os::wins::elevated(w.pid) })
+            let info = processes.entry(w.pid).or_insert_with(|| os::wins::program_info(w.pid)).as_ref()?;
+            let window = Window { hwnd: w.hwnd, pid: w.pid, started: info.started };
+            let icon = self.owner.get(&w.hwnd).unwrap_or(&info.exe).clone();
+            Some(Candidate { window, exe: info.exe.clone(), name: self.app_name(&icon), icon, elevated: info.elevated })
         });
-        let rows = rows(&std::env::var("SystemRoot").unwrap_or_default(), candidates, &self.cfg.basics, os::wins::listed_game);
-        Basics { rows, before: None, after: None }
+        let games = std::cell::OnceCell::<HashSet<String>>::new();
+        let rows = rows(&std::env::var("SystemRoot").unwrap_or_default(), candidates, &self.cfg.basics, |exe| games.get_or_init(|| os::wins::listed_games().collect()).contains(exe));
+        let targets = (!rows.is_empty()).then(|| Arc::new(Targets::new(&rows)));
+        let memory = rows.iter().map(|r| self.top.iter().find(|p| p.exe.eq_ignore_ascii_case(&r.exe)).map(|p| p.memory)).collect();
+        Basics { rows, targets, memory, before: None, after: None }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_late_sample_cannot_change_a_new_list_or_a_result() {
+        use smooth_core::basics::{Program, Targets};
+        let rows = vec![Program { exe: "app.exe".into(), name: "App".into(), icon: String::new(), windows: vec![], elevated: false, checked: false, game: false }];
+        let old = Arc::new(Targets::new(&rows));
+        let current = Arc::new(Targets::new(&rows));
+        let mut b = Basics { rows, targets: Some(current.clone()), memory: vec![None], before: None, after: None };
+        assert!(!b.update_memory(&old, vec![Some(11)]));
+        assert!(b.update_memory(&current, vec![Some(22)]));
+        assert!(!b.update_memory(&current, vec![Some(22)]));
+        b.targets = None;
+        assert!(!b.update_memory(&current, vec![Some(33)]));
+        assert_eq!(b.memory, [Some(22)]);
+    }
+
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });

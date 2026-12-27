@@ -621,9 +621,10 @@ const OPEN: f32 = 104.0;
 fn basics(ui: &mut Ui, mut a: Rect, mut foot: Rect, b: &Basics) {
     let c = ui.c;
     if let Some(before) = b.before {
-        let s = &ui.st.stats;
-        title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
-        big(ui, &mut a, s.mem_used as f32 / s.mem_total.max(1) as f32, tr("in use"));
+        let total = ui.st.stats.mem_total;
+        let used = total.saturating_sub(b.after.unwrap_or(before));
+        title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(used), bytes(total)));
+        big(ui, &mut a, used as f32 / total.max(1) as f32, tr("in use"));
         let Some(after) = b.after else {
             ui.center(tr("Closing programs…"), a, 14.0, 600, c.dim);
             ui.button(foot, None, tr("Done"), Kind::Normal, Act::Close);
@@ -658,7 +659,6 @@ fn basics(ui: &mut Ui, mut a: Rect, mut foot: Rect, b: &Basics) {
 }
 
 fn programs(ui: &mut Ui, mut a: Rect, b: &Basics) {
-    let memory: std::collections::HashMap<_, _> = ui.st.top.iter().map(|t| (t.exe.to_lowercase(), t.memory)).collect();
     let c = ui.c;
     if b.rows.is_empty() {
         ui.center(tr("No programs to close"), a.cut_top(PROGRAM), 13.0, 400, c.dim);
@@ -677,6 +677,15 @@ fn programs(ui: &mut Ui, mut a: Rect, b: &Basics) {
         }
         let row = a.cut_top(PROGRAM);
         let mut r = row;
+        let mem = b.memory[i].map_or_else(|| "—".into(), bytes);
+        let note = p.note();
+        let spot = ui.spot(row, &p.name, 10.0, if p.elevated { Act::None } else { Act::SelectProgram(i) });
+        spot.role = Role::Toggle(p.checked);
+        spot.detail = format!("{note} {mem}");
+        // Off-screen rows still participate in keyboard navigation and accessibility.
+        if !ui.p.sees(row) {
+            continue;
+        }
         let check = r.cut_left(28.0).center(18.0, 18.0);
         if p.checked {
             ui.p.fill(check, 5.0, c.accent);
@@ -685,18 +694,13 @@ fn programs(ui: &mut Ui, mut a: Rect, b: &Basics) {
             ui.p.stroke(check, 5.0, 1.5, if p.elevated { c.line } else { c.faint });
         }
         ui.picture(&IconRef::App(p.icon.clone()), r.cut_left(34.0).center(24.0, 24.0));
-        let mem = memory.get(&p.exe).copied().map_or_else(|| "—".into(), bytes);
         let color = if p.elevated { c.faint } else { c.text };
         ui.right(&mem, r.cut_right(76.0), 12.5, 600, color);
-        let note = p.note();
         let name = if note.is_empty() { r } else { r.cut_top(24.0) };
         ui.text(&p.name, name, 13.0, 600, color);
         if !note.is_empty() {
             ui.para(note, r, 11.5, c.dim);
         }
-        let spot = ui.spot(row, &p.name, 10.0, if p.elevated { Act::None } else { Act::SelectProgram(i) });
-        spot.role = Role::Toggle(p.checked);
-        spot.detail = format!("{note} {mem}");
     }
     if b.before.is_none() {
         let card = a.cut_top(86.0);

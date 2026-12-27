@@ -497,6 +497,8 @@ impl App {
     fn demand(&mut self) {
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
+            // The empty list and the result only change on user or window events.
+            Some(What::Widget(Island::Memory)) if self.st.basics.as_ref().is_some_and(|b| b.targets.is_none()) => None,
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
@@ -576,9 +578,12 @@ impl App {
                 let ask = StatsAsk {
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
-                    top: match widget {
-                        Some(Island::Memory) => Some(true),
-                        Some(Island::Cpu) => Some(false),
+                    processes: match widget {
+                        Some(Island::Memory) => match &self.st.basics {
+                            None => Some(jobs::Processes::Memory),
+                            Some(b) => b.targets.as_ref().map(|t| jobs::Processes::Programs(std::sync::Arc::downgrade(t))),
+                        },
+                        Some(Island::Cpu) => Some(jobs::Processes::Cpu),
                         _ => None,
                     },
                 };
@@ -1022,6 +1027,13 @@ impl App {
                 if !self.run.trial {
                     taskbar::cover();
                     self.after(Tick::Cover, 300);
+                }
+            }
+            Msg::ProgramMemory(targets, totals) => {
+                if let Some(b) = &mut st.basics {
+                    if b.update_memory(&targets, totals) {
+                        self.dirty |= topic::PROGRAMS;
+                    }
                 }
             }
             Msg::Stats(s, top) => {

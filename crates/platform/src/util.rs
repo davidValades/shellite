@@ -289,15 +289,20 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     }
 }
 
-pub fn process_path(pid: u32) -> Option<String> {
+pub(crate) fn query_process(pid: u32) -> Option<Owned<HANDLE>> {
+    unsafe { Some(Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?)) }
+}
+
+pub(crate) fn image_path(p: HANDLE) -> Option<String> {
+    let (mut b, mut n) = ([0u16; 1024], 1024u32);
     unsafe {
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let (mut b, mut n) = ([0u16; 1024], 1024u32);
-        let r = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n);
-        let _ = CloseHandle(p);
-        r.ok()?;
-        Some(String::from_utf16_lossy(&b[..n as usize]))
+        QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).ok()?;
     }
+    Some(String::from_utf16_lossy(&b[..n as usize]))
+}
+
+pub fn process_path(pid: u32) -> Option<String> {
+    image_path(*query_process(pid)?)
 }
 /// SHA-256 in small hexadecimal letters; empty if Windows cannot say.
 pub fn sha256(b: &[u8]) -> String {
