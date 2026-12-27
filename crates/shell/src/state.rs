@@ -716,7 +716,7 @@ impl Basics {
 }
 
 impl State {
-    /// All taskbar windows across monitors. Revisit this boundary for virtual desktops.
+    /// All taskbar windows across monitors. Those on another virtual desktop stay open, and their program says so.
     pub fn programs(&self) -> Basics {
         use smooth_core::basics::{rows, Candidate, Targets, Window};
         let mut processes = HashMap::new();
@@ -730,7 +730,12 @@ impl State {
             Some(Candidate { window, exe: info.exe.clone(), name: self.app_name(&icon), icon, elevated: info.elevated })
         });
         let games = std::cell::OnceCell::<HashSet<String>>::new();
-        let rows = rows(&std::env::var("SystemRoot").unwrap_or_default(), candidates, &self.cfg.basics, |exe| games.get_or_init(|| os::wins::listed_games().collect()).contains(exe));
+        let mut rows = rows(&std::env::var("SystemRoot").unwrap_or_default(), candidates, &self.cfg.basics, |exe| games.get_or_init(|| os::wins::listed_games().collect()).contains(exe));
+        for exe in os::desktops::elsewhere().into_iter().filter_map(os::util::process_path).map(|e| e.to_lowercase()) {
+            if let Some(r) = rows.iter_mut().find(|r| r.exe == exe) {
+                r.elsewhere = true;
+            }
+        }
         let targets = (!rows.is_empty()).then(|| Arc::new(Targets::new(&rows)));
         let memory = rows.iter().map(|r| self.top.iter().find(|p| p.exe.eq_ignore_ascii_case(&r.exe)).map(|p| p.memory)).collect();
         Basics { rows, targets, memory, before: None, after: None }
@@ -743,7 +748,7 @@ mod tests {
     #[test]
     fn a_late_sample_cannot_change_a_new_list_or_a_result() {
         use smooth_core::basics::{Program, Targets};
-        let rows = vec![Program { exe: "app.exe".into(), name: "App".into(), icon: String::new(), windows: vec![], elevated: false, checked: false, game: false }];
+        let rows = vec![Program { exe: "app.exe".into(), name: "App".into(), icon: String::new(), windows: vec![], elevated: false, checked: false, game: false, elsewhere: false }];
         let old = Arc::new(Targets::new(&rows));
         let current = Arc::new(Targets::new(&rows));
         let mut b = Basics { rows, targets: Some(current.clone()), memory: vec![None], before: None, after: None };

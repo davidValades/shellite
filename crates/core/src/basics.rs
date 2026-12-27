@@ -25,6 +25,8 @@ pub struct Program {
     pub elevated: bool,
     pub checked: bool,
     pub game: bool,
+    /// Has windows on another virtual desktop, which are not closed.
+    pub elsewhere: bool,
 }
 
 fn filename(path: &str) -> &str {
@@ -75,7 +77,16 @@ pub fn rows(windows: &str, candidates: impl IntoIterator<Item = Candidate>, reme
                 row.windows.push(c.window)
             }
         } else {
-            rows.push(Program { checked: !c.elevated && remembered.contains(&exe), game: game(&exe), exe, name: c.name, icon: c.icon, elevated: c.elevated, windows: vec![c.window] });
+            rows.push(Program {
+                checked: !c.elevated && remembered.contains(&exe),
+                game: game(&exe),
+                elsewhere: false,
+                exe,
+                name: c.name,
+                icon: c.icon,
+                elevated: c.elevated,
+                windows: vec![c.window],
+            });
         }
     }
     rows
@@ -148,7 +159,17 @@ impl Program {
         }
     }
 
-    pub fn note(&self) -> &'static str {
+    /// What to know before closing it, on one line or two.
+    pub fn note(&self) -> String {
+        let warning = self.warning();
+        match (warning.is_empty(), self.elsewhere) {
+            (_, false) => warning.into(),
+            (true, true) => tr("Also on another desktop").into(),
+            (false, true) => format!("{warning} · {}", tr("Also on another desktop")),
+        }
+    }
+
+    fn warning(&self) -> &'static str {
         if self.elevated {
             return tr("Opened as administrator");
         }
@@ -250,7 +271,11 @@ mod tests {
         }
         let mut p = pick(vec![app("unknown.exe", 1, false)], &[]).remove(0);
         assert!(p.note().is_empty());
+        p.elsewhere = true;
+        assert_eq!(p.note(), tr("Also on another desktop"));
         p.game = true;
+        assert!(p.note().starts_with(tr("Unsaved progress will be lost")) && p.note().ends_with(tr("Also on another desktop")));
+        p.elsewhere = false;
         assert_eq!(p.note(), tr("Unsaved progress will be lost"));
         let title = |n| result(100, n, |v| v.to_string()).0;
         assert_eq!(title(0), title(100 + (50 << 20) - 1));

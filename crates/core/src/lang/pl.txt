@@ -436,6 +436,7 @@ You may lose an unfinished form = Możesz stracić dane formularza
 Running commands will stop = Uruchomione polecenia zostaną przerwane
 Usually asks about unsaved changes = Zwykle pyta o zapisanie zmian
 May stay open next to the clock = Może nadal działać obok zegara
+Also on another desktop = Także na innym pulpicie
 Free memory barely changed = Ilość wolnej pamięci prawie bez zmian
 {} more free = O {} więcej wolnej pamięci
 Previously {} free. Now {}. = Wcześniej wolne {}. Teraz {}.

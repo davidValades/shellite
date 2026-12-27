@@ -431,6 +431,7 @@ You may lose an unfinished form = A félkész űrlap elveszhet
 Running commands will stop = A futó parancsok leállnak
 Usually asks about unsaved changes = Általában rákérdez a mentésre
 May stay open next to the clock = Az óra mellett nyitva maradhat
+Also on another desktop = Másik asztalon is
 Free memory barely changed = A szabad memória alig változott
 {} more free = {}-tal több szabad memória
 Previously {} free. Now {}. = Korábban {} volt szabad. Most {}.

@@ -431,6 +431,7 @@ You may lose an unfinished form = Formulardaten können verloren gehen
 Running commands will stop = Laufende Befehle werden abgebrochen
 Usually asks about unsaved changes = Fragt meist vor dem Schließen nach dem Speichern
 May stay open next to the clock = Kann neben der Uhr geöffnet bleiben
+Also on another desktop = Auch auf einem anderen Desktop
 Free memory barely changed = Freier Speicher fast unverändert
 {} more free = {} mehr frei
 Previously {} free. Now {}. = Vorher {} frei. Jetzt {}.

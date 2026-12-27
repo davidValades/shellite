@@ -759,9 +759,10 @@ impl App {
     }
 
     /// The window watcher drives updates. One deadline exposes outstanding windows.
+    /// A window goes before its process has given the memory back, so that is measured a moment later.
     pub fn refresh_programs(&mut self, deadline: bool) {
         let Some(b) = self.st.basics.as_mut().filter(|b| b.before.is_some()) else { return };
-        if b.rows.is_empty() {
+        if b.rows.is_empty() && !deadline {
             return;
         }
         let mut changed = b.rows.iter().any(|r| r.windows.is_empty());
@@ -771,7 +772,10 @@ impl App {
             changed |= n != row.windows.len();
         }
         b.rows.retain(|r| !r.windows.is_empty());
-        if deadline || b.rows.is_empty() || (changed && b.after.is_some()) {
+        if !deadline && changed && (b.rows.is_empty() || b.after.is_some()) {
+            self.dirty |= topic::PROGRAMS;
+            self.later(Tick::Programs, 1500);
+        } else if deadline {
             b.after = Some(smooth_platform::stats::available().unwrap_or(self.st.stats.mem_total.saturating_sub(self.st.stats.mem_used)));
             self.cancel(Tick::Programs);
             self.dirty |= topic::PROGRAMS;

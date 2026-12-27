@@ -433,6 +433,7 @@ You may lose an unfinished form = 未填完的表单可能会丢失
 Running commands will stop = 正在运行的命令将停止
 Usually asks about unsaved changes = 通常会询问是否保存更改
 May stay open next to the clock = 可能仍在时钟旁运行
+Also on another desktop = 其他桌面上也有
 Free memory barely changed = 可用内存几乎没有变化
 {} more free = 可用内存增加了 {}
 Previously {} free. Now {}. = 之前可用 {}，现在可用 {}。

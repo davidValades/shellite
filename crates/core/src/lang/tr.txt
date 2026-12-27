@@ -433,6 +433,7 @@ You may lose an unfinished form = Yarım kalan form kaybolabilir
 Running commands will stop = Çalışan komutlar durur
 Usually asks about unsaved changes = Genellikle değişiklikleri kaydetmeyi sorar
 May stay open next to the clock = Saatin yanında açık kalabilir
+Also on another desktop = Başka bir masaüstünde de
 Free memory barely changed = Boş bellek neredeyse aynı
 {} more free = {} daha fazla boş bellek
 Previously {} free. Now {}. = Önceden {} boştu. Şimdi {}.

@@ -286,7 +286,7 @@ mod tests {
     fn a_program_sample_includes_processes_without_a_window() {
         use smooth_core::basics::Program;
         let exe = crate::util::process_path(std::process::id()).unwrap().to_lowercase();
-        let rows = [Program { exe, name: String::new(), icon: String::new(), windows: vec![], checked: false, elevated: false, game: false }];
+        let rows = [Program { exe, name: String::new(), icon: String::new(), windows: vec![], checked: false, elevated: false, game: false, elsewhere: false }];
         let bytes = program_memory(&Targets::new(&rows));
         assert!(bytes[0].is_some_and(|n| n > 0));
     }

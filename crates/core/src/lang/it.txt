@@ -430,6 +430,7 @@ You may lose an unfinished form = Puoi perdere un modulo incompleto
 Running commands will stop = I comandi in corso si interrompono
 Usually asks about unsaved changes = Di solito chiede di salvare le modifiche
 May stay open next to the clock = Può restare aperto vicino all’orologio
+Also on another desktop = Anche su un altro desktop
 Free memory barely changed = Memoria libera quasi invariata
 {} more free = {} liberi in più
 Previously {} free. Now {}. = Prima {} liberi. Ora {}.
