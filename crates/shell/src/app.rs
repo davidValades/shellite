@@ -42,6 +42,7 @@ pub enum Tick {
     /// Something the pill shows has run out.
     Pill,
     Windows,
+    Programs,
     /// Is anything covering a screen?
     Look,
     Cover,
@@ -496,6 +497,8 @@ impl App {
     fn demand(&mut self) {
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
+            // The empty list and the result only change on user or window events.
+            Some(What::Widget(Island::Memory)) if self.st.basics.as_ref().is_some_and(|b| b.targets.is_none()) => None,
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
@@ -575,9 +578,12 @@ impl App {
                 let ask = StatsAsk {
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
-                    top: match widget {
-                        Some(Island::Memory) => Some(true),
-                        Some(Island::Cpu) => Some(false),
+                    processes: match widget {
+                        Some(Island::Memory) => match &self.st.basics {
+                            None => Some(jobs::Processes::Memory),
+                            Some(b) => b.targets.as_ref().map(|t| jobs::Processes::Programs(std::sync::Arc::downgrade(t))),
+                        },
+                        Some(Island::Cpu) => Some(jobs::Processes::Cpu),
                         _ => None,
                     },
                 };
@@ -600,8 +606,10 @@ impl App {
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
+            Tick::Programs => self.refresh_programs(true),
             Tick::Windows => {
                 self.windows();
+                self.refresh_programs(false);
                 self.look_around();
             }
             Tick::Passing => {
@@ -834,6 +842,14 @@ impl App {
     }
 
     fn shell(&mut self, code: u32, h: isize) {
+        // HSHELL_WINDOWDESTROYED invalidates a handle even if the same process reuses it.
+        if code == 2 {
+            if let Some(b) = &mut self.st.basics {
+                for p in &mut b.rows {
+                    p.forget(h);
+                }
+            }
+        }
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
         if code == FLASH && self.pass_to(h) {
@@ -1014,6 +1030,13 @@ impl App {
                 if !self.run.trial {
                     taskbar::cover();
                     self.after(Tick::Cover, 300);
+                }
+            }
+            Msg::ProgramMemory(targets, totals) => {
+                if let Some(b) = &mut st.basics {
+                    if b.update_memory(&targets, totals) {
+                        self.dirty |= topic::PROGRAMS;
+                    }
                 }
             }
             Msg::Stats(s, top) => {
@@ -1740,6 +1763,9 @@ impl App {
             }
         }
         let fresh = self.panel() != Some(&what);
+        if fresh {
+            self.clear_programs();
+        }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
@@ -1774,6 +1800,7 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        self.clear_programs();
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
@@ -1842,6 +1869,7 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        self.clear_programs();
         if p.what == What::Switcher {
             self.clear_switch();
         }

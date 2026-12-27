@@ -2,6 +2,7 @@
 use crate::image::{self, Pixels};
 use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text};
 use crate::Post;
+use smooth_core::basics::Window;
 use smooth_core::layout::land;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
@@ -436,15 +437,16 @@ pub fn end(pid: u32) -> bool {
     }
 }
 pub fn elevated(pid: u32) -> bool {
+    crate::util::query_process(pid).is_none_or(|p| token_elevated(*p))
+}
+fn token_elevated(p: HANDLE) -> bool {
     use windows::Win32::Security::*;
     unsafe {
-        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return true };
         let mut t = HANDLE::default();
         let mut e = TOKEN_ELEVATION::default();
         let mut n = 0;
         let ok = OpenProcessToken(p, TOKEN_QUERY, &mut t).is_ok() && GetTokenInformation(t, TokenElevation, Some(&mut e as *mut _ as _), size_of::<TOKEN_ELEVATION>() as u32, &mut n).is_ok();
         let _ = CloseHandle(t);
-        let _ = CloseHandle(p);
         !ok || e.TokenIsElevated != 0
     }
 }
@@ -547,10 +549,14 @@ pub fn shell_overlay(h: isize) -> bool {
 pub fn game_running() -> bool {
     unsafe { SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) }
 }
+/// One pass for a whole list of programs. Single lookups can still stop at the first match.
+pub fn listed_games() -> impl Iterator<Item = String> {
+    const LIST: &str = r"System\GameConfigStore\Children";
+    reg_keys(HKEY_CURRENT_USER, LIST).into_iter().filter_map(|k| reg_text(HKEY_CURRENT_USER, &format!("{LIST}\\{k}"), "MatchedExeFullPath").map(|p| p.to_lowercase()))
+}
 /// Windows keeps a list of the games it has seen, for its Game Bar and Game Mode. It knows those that come from no shop
 /// and those that fill the screen with an ordinary window. `exe` is a full path in small letters.
 pub fn listed_game(exe: &str) -> bool {
-    const LIST: &str = r"System\GameConfigStore\Children";
     /// A game started for the first time may join the list a moment later, so a no is asked about again.
     const AGAIN: Duration = Duration::from_secs(5);
     thread_local!(static LAST: RefCell<(String, bool, Option<Instant>)> = const { RefCell::new((String::new(), false, None)) });
@@ -559,7 +565,7 @@ pub fn listed_game(exe: &str) -> bool {
     }
     LAST.with_borrow_mut(|last| {
         if last.0 != exe || !last.1 && last.2.is_none_or(|t| t.elapsed() > AGAIN) {
-            let yes = reg_keys(HKEY_CURRENT_USER, LIST).iter().any(|k| reg_text(HKEY_CURRENT_USER, &format!("{LIST}\\{k}"), "MatchedExeFullPath").is_some_and(|p| p.to_lowercase() == exe));
+            let yes = listed_games().any(|p| p == exe);
             *last = (exe.into(), yes, Some(Instant::now()));
         }
         last.1
@@ -724,9 +730,49 @@ pub fn describe(exe: &str) -> String {
     read().unwrap_or_else(|| file_stem(exe))
 }
 
+fn started(p: HANDLE) -> Option<u64> {
+    let (mut created, mut exit, mut kernel, mut user) = Default::default();
+    unsafe { GetProcessTimes(p, &mut created, &mut exit, &mut kernel, &mut user).ok()? };
+    Some((created.dwHighDateTime as u64) << 32 | created.dwLowDateTime as u64)
+}
+
+/// All three properties must come from the same process, even if a PID is reused.
+pub struct ProgramInfo {
+    pub started: u64,
+    pub exe: String,
+    pub elevated: bool,
+}
+
+pub fn program_info(pid: u32) -> Option<ProgramInfo> {
+    if pid == std::process::id() || is_shell(pid) {
+        return None;
+    }
+    let p = crate::util::query_process(pid)?;
+    Some(ProgramInfo { started: started(*p)?, exe: crate::util::image_path(*p)?, elevated: token_elevated(*p) })
+}
+
+/// Never reuse the snapshot's process handle or its elevation decision for a close.
+pub fn current(w: &Window, for_close: bool) -> bool {
+    let Some(p) = crate::util::query_process(w.pid) else { return false };
+    started(*p) == Some(w.started) && (!for_close || !token_elevated(*p)) && pid(hwnd(w.hwnd)) == w.pid
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_live_window_with_the_same_process_start_matches() {
+        unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("snapshot"), WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
+            let w = Window { hwnd: id(h), pid: std::process::id(), started: started(GetCurrentProcess()).unwrap() };
+            assert!(current(&w, false));
+            assert_eq!(current(&w, true), !elevated(w.pid));
+            assert!(!current(&Window { started: w.started + 1, ..w }, true));
+            DestroyWindow(h).unwrap();
+            assert!(!current(&w, false));
+        }
+    }
 
     #[test]
     fn a_window_shows_the_icon_it_was_given() {

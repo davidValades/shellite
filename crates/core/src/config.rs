@@ -134,6 +134,7 @@ impl Island {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub basics: Vec<String>,
     pub general: General,
     pub look: Look,
     pub bar: Bar,
@@ -440,6 +441,7 @@ impl Config {
             toml::Value::Table(good).try_into().unwrap_or_default()
         }
         let mut c = Config {
+            basics: section(&t, "basics"),
             general: section(&t, "general"),
             look: section(&t, "look"),
             bar: section(&t, "bar"),
