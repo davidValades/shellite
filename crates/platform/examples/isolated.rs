@@ -258,19 +258,88 @@ fn program(home: &std::path::Path) {
 
 // A separate path: no shell process, file associations or input on the interactive desktop.
 fn virtual_desktops() {
+    use smooth_core::desktops::Command::*;
+    use smooth_platform::desktops::{recover, Workspaces};
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
     unsafe {
         let d = CreateDesktopW(&HSTRING::from(NAME), None, None, Default::default(), GENERIC_ALL.0, None).expect("desktop");
         SetThreadDesktop(d).expect("isolated thread");
         assert!(GetShellWindow().is_invalid());
+        // The parent owns the test window and pumps its messages. This copy
+        // exits without running Drop, leaving its journal for the parent.
+        if let Some(target) = std::env::args().nth(2) {
+            let mut here = Vec::<isize>::new();
+            EnumDesktopWindows(Some(d), Some(add), LPARAM(&mut here as *mut _ as isize)).unwrap();
+            let target = target.parse().unwrap();
+            assert!(here.contains(&target));
+            assert!(!GetPropW(hwnd(target), w!("Shellite.Isolated.Test")).is_invalid());
+            let mut spaces = Workspaces::default();
+            spaces.change(Create, &[target]).unwrap();
+            std::process::exit(42);
+        }
+        let home = std::env::temp_dir().join(format!("shellite-desktops-{}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        std::env::set_var("SMOOTH_HOME", &home);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
         let h = CreateWindowExW(Default::default(), w!("STATIC"), w!("Shellite test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 200, None, None, None, None).unwrap();
         match CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER) {
             Ok(manager) => println!("No shell. Current: {:?}, desktop: {:?}", manager.IsWindowOnCurrentVirtualDesktop(h), manager.GetWindowDesktopId(h)),
             Err(error) => println!("No shell. VirtualDesktopManager: {error:?}"),
         }
+        let other = CreateWindowExW(Default::default(), w!("STATIC"), w!("Second"), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, None, None, None, None).unwrap();
+        let shown = |w| IsWindowVisible(w).as_bool();
+        let mut spaces = Workspaces::default();
+        let (a, b) = (id(h), id(other));
+        std::env::set_var("SMOOTH_HOME", std::env::current_exe().unwrap());
+        assert!(spaces.change(Create, &[a]).is_err());
+        assert!(shown(h));
+        std::env::set_var("SMOOTH_HOME", &home);
+        spaces.change(Create, &[a]).unwrap();
+        assert!(!shown(h));
+        _ = ShowWindow(other, SW_SHOWMINNOACTIVE);
+        spaces.change(Left, &[b]).unwrap();
+        assert!(shown(h) && !shown(other));
+        spaces.change(Right, &[a]).unwrap();
+        assert!(!shown(h) && shown(other) && IsIconic(other).as_bool());
+        spaces.change(Close, &[b]).unwrap();
+        assert!(shown(h) && shown(other));
+        spaces.change(Create, &[a, b]).unwrap();
+        assert!(!shown(h) && !shown(other));
+        drop(spaces);
+        assert!(shown(h) && shown(other));
+        _ = ShowWindow(other, SW_HIDE);
+        println!("Passed: write failure, switching, minimized window, close and normal exit");
+
+        SetPropW(h, w!("Shellite.Isolated.Test"), Some(HANDLE(1usize as _))).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let child = start(exe.to_str().unwrap(), &format!("--virtual-desktops {a}"));
+        let since = std::time::Instant::now();
+        let mut msg = MSG::default();
+        while code(&child, 0).is_none() {
+            assert!(since.elapsed() < Duration::from_secs(15));
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(code(&child, 0), Some(42));
+        CloseHandle(child.hProcess).unwrap();
+        CloseHandle(child.hThread).unwrap();
+        assert!(!shown(h) && !shown(other));
+        let path = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap().path();
+        assert!(std::fs::read_to_string(&path).unwrap().contains(&a.to_string()));
+        recover();
+        assert!(shown(h) && !shown(other) && !path.exists());
+        // An old journal alone must never unhide an app's private window.
+        _ = ShowWindow(h, SW_HIDE);
+        smooth_core::store::save(&path, &[(a, pid(h))]).unwrap();
+        recover();
+        assert!(!shown(h) && !shown(other));
+        println!("Passed: abrupt process exit, recovery and stale journal");
+        DestroyWindow(other).unwrap();
         DestroyWindow(h).unwrap();
+        std::fs::remove_dir(&home).unwrap();
         CoUninitialize();
     }
 }
