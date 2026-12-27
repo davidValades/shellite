@@ -3,6 +3,8 @@
 //! what to show, and it starts another one for the time after that.
 //!
 //! The one that is told belongs to the session of whoever began the chain: without a first `--ahead` nothing here does anything.
+//! Whoever began it holds a named event for as long as it wants the chain. The one that waits can be ended from outside, by an
+//! installer for example. The next start sees the event and nobody waiting, shows its folder itself and makes the one after that.
 use super::*;
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 
@@ -10,6 +12,8 @@ use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 pub(super) const FLAG: &str = "--ahead";
 const CLASS: &str = "ShelliteFilesAhead";
 const TOLD: usize = 0x5348_4C41;
+/// The same name is in `crates/platform/src/folders.rs`.
+const BEGUN: &str = "Local\\ShelliteFilesBegun";
 /// How long a new window has the computer for itself before the next one is made.
 const PAUSE: std::time::Duration = std::time::Duration::from_millis(1500);
 
@@ -30,6 +34,27 @@ fn stamp(exe: &Path) -> String {
 }
 fn own_stamp() -> String { stamp(&env::current_exe().unwrap_or_default()) }
 
+/// Somebody wants the chain, whether one waits now or not.
+fn begun(name: &str) -> bool {
+    use windows_sys::Win32::System::Threading::{OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
+    unsafe {
+        let h = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, w(name).as_ptr());
+        if h.is_null() { return false; }
+        CloseHandle(h);
+        true
+    }
+}
+/// The one that waits and the program it is, from its name.
+fn waiting() -> Option<(HWND, String)> {
+    unsafe {
+        let h = FindWindowW(w(CLASS).as_ptr(), ptr::null());
+        if h.is_null() { return None; }
+        let mut name = [0u16; 64];
+        let n = GetWindowTextW(h, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
+        Some((h, String::from_utf16_lossy(&name[..n])))
+    }
+}
+
 /// Let the one that waits show what this start was for.
 pub(super) fn tell() -> bool {
     let mut line: Vec<String> = winrust_common::launch::args().collect();
@@ -37,12 +62,12 @@ pub(super) fn tell() -> bool {
     line.push(env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
     let text = w(&line.join("\u{1}"));
     unsafe {
-        let h = FindWindowW(w(CLASS).as_ptr(), ptr::null());
-        if h.is_null() { return false; }
+        let Some((h, name)) = waiting() else {
+            if begun(BEGUN) { owe(); }
+            return false;
+        };
         // Its window is named after its program. One from before an update has to go; this start shows the folder itself.
-        let mut name = [0u16; 64];
-        let n = GetWindowTextW(h, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
-        if String::from_utf16_lossy(&name[..n]) != own_stamp() {
+        if name != own_stamp() {
             PostMessageW(h, WM_CLOSE, 0, 0);
             owe();
             return false;
@@ -105,13 +130,25 @@ fn owe() {
 }
 /// The one for the next time. Also called when this window closes, which may be before the pause is over.
 pub(super) fn next() {
-    if !OWED.swap(false, Relaxed) { return; }
+    if !OWED.swap(false, Relaxed) || waiting().is_some_and(|(_, name)| name == own_stamp()) { return; }
     if let Ok(exe) = env::current_exe() { let _ = std::process::Command::new(exe).arg(FLAG).spawn(); }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chain_is_wanted_for_as_long_as_somebody_holds_it() {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let name = format!("Local\\ShelliteFilesBegunTest{}", std::process::id());
+        assert!(!begun(&name));
+        let h = unsafe { CreateEventW(ptr::null(), 1, 0, w(&name).as_ptr()) };
+        assert!(begun(&name));
+        assert!(begun(&name)); // looking does not hold it
+        unsafe { CloseHandle(h) };
+        assert!(!begun(&name));
+    }
 
     #[test]
     fn another_program_in_the_same_place_is_told_apart() {

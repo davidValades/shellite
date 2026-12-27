@@ -7,7 +7,7 @@
 
 > **Estado: 0.1, un experimento.** De momento lo usa una sola persona a diario.
 > Arranca junto a Explorer. Prescindir de Explorer es un ajuste, y viene apagado.
-> Los programas aún no están firmados. Windows Defender ha parado uno mientras ocupaba el sitio de Explorer.
+> Los programas aún no están firmados ([política de firma](docs/CODE-SIGNING.md), en inglés). Windows Defender ha parado uno mientras ocupaba el sitio de Explorer.
 
 ## De cerca
 

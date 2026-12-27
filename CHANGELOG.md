@@ -29,6 +29,8 @@ Not released yet.
 
 - After an update, the next folder could still open in the version before.
 - Projects showed nothing with a Git older than 2.45.
+- After installing over a running Shellite, every folder opened slowly until the next sign-in.
+- Windows shows the name and the version of the file manager, under Properties and in the task manager.
 
 ## 0.1.1
 

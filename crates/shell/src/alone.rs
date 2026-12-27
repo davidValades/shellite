@@ -176,6 +176,7 @@ pub fn watch(sign_in: bool) -> i32 {
     }
     // Only while there is no Explorer.
     let files = desktop::file_manager().filter(|_| !test);
+    let begun = files.is_some().then(folders::Begun::new);
     if let Some(exe) = files.clone() {
         folders::take_over(&exe);
         smooth_platform::util::thread("files", move || {
@@ -220,6 +221,7 @@ pub fn watch(sign_in: bool) -> i32 {
         }
     }
     files.inspect(|exe| folders::give_back(exe));
+    drop(begun);
     folders::no_more_ahead();
     // Or Explorer would find a shell and not become one.
     drop(host);

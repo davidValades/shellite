@@ -92,6 +92,19 @@ pub fn give_back(exe: &Path) {
 
 /// Our file manager can make its next window before it is asked for one. It does so for as long as somebody has begun with it.
 const AHEAD: PCWSTR = w!("ShelliteFilesAhead");
+/// Held for as long as the next window is wanted. If the one that waits is ended from outside, the next folder that opens sees
+/// this and begins again. The same name is in `files/plugins/rust-explorer/src/ahead.rs`.
+pub struct Begun(HANDLE);
+impl Begun {
+    pub fn new() -> Option<Begun> {
+        unsafe { CreateEventW(None, true, false, w!("Local\\ShelliteFilesBegun")) }.ok().map(Begun)
+    }
+}
+impl Drop for Begun {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
 pub fn ahead(exe: &Path) {
     util::run(&exe.to_string_lossy(), "--ahead", false);
 }
