@@ -5,8 +5,6 @@ those who use Shellite: what they will notice, in plain words.
 
 ## 0.2.0
 
-Not released yet.
-
 ### New
 
 - Repositories: all your Git projects under `C:\repos` in one list. What has something pending comes first.
