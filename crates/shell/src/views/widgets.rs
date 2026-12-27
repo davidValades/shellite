@@ -699,7 +699,7 @@ fn programs(ui: &mut Ui, mut a: Rect, b: &Basics) {
         let name = if note.is_empty() { r } else { r.cut_top(24.0) };
         ui.text(&p.name, name, 13.0, 600, color);
         if !note.is_empty() {
-            ui.para(note, r, 11.5, c.dim);
+            ui.para(&note, r, 11.5, c.dim);
         }
     }
     if b.before.is_none() {

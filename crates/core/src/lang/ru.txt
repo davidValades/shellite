@@ -428,6 +428,7 @@ You may lose an unfinished form = Данные формы могут пропа�
 Running commands will stop = Выполнение команд прервётся
 Usually asks about unsaved changes = Обычно предлагает сохранить изменения
 May stay open next to the clock = Может остаться рядом с часами
+Also on another desktop = Также на другом рабочем столе
 Free memory barely changed = Свободная память почти не изменилась
 {} more free = Свободно на {} больше
 Previously {} free. Now {}. = Было свободно {}. Сейчас {}.
