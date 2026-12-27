@@ -154,8 +154,15 @@ fn main() {
         let p = start(&exe, &format!("\"{}\" --new-window", dir.display()));
         let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
         wait(2300);
-        let win = FindWindowW(w!("RustExplorer"), None).expect("browser");
-        assert_eq!(pid(win), p.dwProcessId);
+        // The preloaded window shares the class and can be first in Z order.
+        let mut last = None;
+        let win = loop {
+            let h = FindWindowExW(None, last, w!("RustExplorer"), None).expect("browser");
+            if pid(h) == p.dwProcessId && IsWindowVisible(h).as_bool() {
+                break h;
+            }
+            last = Some(h);
+        };
         let action = |k, i| {
             PostMessageW(Some(win), WM_APP + 4, WPARAM(k), LPARAM(i)).unwrap();
             wait(500);

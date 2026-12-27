@@ -161,6 +161,8 @@ pub fn watch(sign_in: bool) -> i32 {
         if desktop::explorer_is_shell() {
             smooth_platform::desktops::recover();
         }
+        // Only now that it ends: see `speaks`.
+        crate::use_console();
         eprintln!("Explorer is running, so there is a desktop already. Nothing was changed.");
         return TAKEN;
     }
@@ -226,6 +228,7 @@ pub fn watch(sign_in: bool) -> i32 {
     // Or Explorer would find a shell and not become one.
     drop(host);
     if test {
+        crate::use_console();
         eprintln!("Explorer would start now.");
         return 0;
     }

@@ -223,13 +223,13 @@ pub(crate) fn received(h: HWND, update: Update) {
             *page.checks.get_mut(i)? = result.map_or(Check::Failed, Check::Done);
             page.left = page.left.saturating_sub(1);
             if page.left == 0 { page.settle(); }
+            else { unsafe { view::status_changed(panel, page, i); } }
             Some(page.left == 0)
         }
         _ => None,
     });
     unsafe {
         if moved == Some(true) { view::sync(panel); side::load(false); ui::status_dirty(h); }
-        if moved.is_some() { InvalidateRect(panel, ptr::null(), 0); side::dirty(); }
     }
 }
 

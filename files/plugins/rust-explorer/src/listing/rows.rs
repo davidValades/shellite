@@ -111,6 +111,33 @@ pub(super) fn rows_sorted_complete(dir: &PathBuf, order: (usize, bool)) -> Optio
     read_sorted(dir, order, true).ok()
 }
 
+// A directory entry already holds its metadata. Only links need a second query.
+fn visible_metadata(e: &fs::DirEntry, hidden: bool, system: bool) -> Option<Option<fs::Metadata>> {
+    let m = e.metadata().ok();
+    // A link's own marks count, not its target's: "Documents and Settings" is hidden, Users is not.
+    if m.as_ref().is_some_and(|m| concealed(m.file_attributes(), hidden, system)) { return None; }
+    Some(if m.as_ref().is_none_or(|m| m.is_symlink() || (m.file_attributes() & 0x400 != 0)) {
+        fs::metadata(e.path()).ok().or(m)
+    } else { m })
+}
+
+fn entry_name(entry: &fs::DirEntry) -> String {
+    entry.file_name().into_string().unwrap_or_else(|name| exact::show_name(&name))
+}
+
+/// In-place updates only need file names, sizes and times. Keep the directory
+/// handle open just for this pass so a rename or drive eject is never blocked between polls.
+pub(super) fn visit_files(dir: &Path, mut visit: impl FnMut(&fs::DirEntry, Option<&fs::Metadata>)) -> Option<()> {
+    let (hidden, system) = (SHOW_HIDDEN.load(Relaxed), SHOW_SYSTEM.load(Relaxed));
+    for entry in exact::read_dir(dir).ok()? {
+        let e = entry.ok()?;
+        let Some(m) = visible_metadata(&e, hidden, system) else { continue };
+        if m.as_ref().is_some_and(fs::Metadata::is_dir) { continue; }
+        visit(&e, m.as_ref());
+    }
+    Some(())
+}
+
 fn read_sorted(dir: &PathBuf, (col, asc): (usize, bool), complete: bool) -> Result<Vec<Row>, Option<i32>> {
     if this_pc(dir) { return Ok(ui::drive_rows()); }
     if crate::repos::is(dir) { return Ok(Vec::new()); }
@@ -142,6 +169,7 @@ fn read_sorted(dir: &PathBuf, (col, asc): (usize, bool), complete: bool) -> Resu
     // The desktop's system rows (user folder, This PC, Network, Recycle Bin, Control Panel) are pinned on top in a
     // fixed order, separate from the desktop's own rows; desk_sys gathers them from Windows' desktop-icon settings.
     let mut rows = vec![];
+    let (hidden, system) = (!desk() && SHOW_HIDDEN.load(Relaxed), SHOW_SYSTEM.load(Relaxed));
     for (n, d) in dirs.iter().enumerate() {
         let rd = match exact::read_dir(d) {
             Ok(rd) => rd,
@@ -154,16 +182,8 @@ fn read_sorted(dir: &PathBuf, (col, asc): (usize, bool), complete: bool) -> Resu
                 Err(e) if complete => return Err(e.raw_os_error()),
                 Err(_) => continue,
             };
-            let m = e.metadata().ok();
-            // a link's own marks count, not its target's: "Documents and Settings" is hidden, Users is not
-            let shown = !desk() && SHOW_HIDDEN.load(Relaxed);
-            if m.as_ref().is_some_and(|m| concealed(m.file_attributes(), shown, SHOW_SYSTEM.load(Relaxed))) { continue; }
-            let m = if m.as_ref().is_none_or(|m| m.is_symlink() || (m.file_attributes() & 0x400 != 0)) {
-                fs::metadata(e.path()).ok().or(m)
-            } else {
-                m
-            };
-            let name = if n == 0 { exact::show_name(&e.file_name()) } else { exact::show_name(e.path().as_os_str()) };
+            let Some(m) = visible_metadata(&e, hidden, system) else { continue };
+            let name = if n == 0 { entry_name(&e) } else { exact::show_name(e.path().as_os_str()) };
             rows.push(row(name, m.as_ref()));
         }
     }

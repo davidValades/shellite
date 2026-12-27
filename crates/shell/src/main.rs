@@ -44,13 +44,22 @@ const HELP: &str = "shellite [option]
 /// How long to wait for Explorer where there is nothing else to do.
 const PATIENCE: Duration = Duration::from_secs(2);
 
+/// What has something to say to whoever typed it, and then ends. Never `--shell`: Windows ends every program of a console
+/// whose window is closed, and that one has to outlive the terminal it was installed from.
+fn speaks(option: &str) -> bool {
+    matches!(option, "--render" | "--desktop" | "--install" | "--help" | "-h" | "/?" | "--version")
+}
+/// A program without a console can still write to the one it was started from.
+fn use_console() {
+    let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
-    if matches!(first, "--render" | "--shell" | "--desktop" | "--install" | "--help" | "-h" | "/?" | "--version") {
-        // A program without a console can still write to the one it was started from.
-        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    if speaks(first) {
+        use_console();
     }
     let end = |r: windows::core::Result<()>| {
         if let Err(e) = r {
@@ -150,5 +159,16 @@ fn run(trial: bool) {
             taskbar::give_back(PATIENCE);
             std::process::exit(guard::PANIC as i32);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn who_stays_does_not_belong_to_a_terminal() {
+        for stays in ["", "--shell", super::alone::SHELL, super::entry::SIGN_IN, "--guard", "--watch", "--handover"] {
+            assert!(!super::speaks(stays), "{stays}");
+        }
+        assert!(super::speaks("--install") && super::speaks("--help"));
     }
 }

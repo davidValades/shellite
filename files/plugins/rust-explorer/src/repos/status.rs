@@ -103,6 +103,7 @@ pub(super) fn run(git: &Path, path: &Path, args: &[&str], cancelled: &dyn Fn() -
         }
         if count > 0 { git_command.env("GIT_CONFIG_COUNT", count.to_string()); }
     }
+    if cancelled() { return None; }
     let mut child = git_command.spawn().ok()?;
     let out = child.stdout.take()?;
     // Drain in parallel: a full pipe must not keep a large working tree blocked until the timeout.
@@ -124,7 +125,10 @@ pub(super) fn run(git: &Path, path: &Path, args: &[&str], cancelled: &dyn Fn() -
                 return (exit.success() || differences).then_some((data, false));
             }
             Ok(None) if reader.is_ok() && !cancelled() && start.elapsed() < Duration::from_secs(5) => {
-                std::thread::sleep(Duration::from_millis(20));
+                use std::os::windows::io::AsRawHandle;
+                use windows_sys::Win32::System::Threading::WaitForSingleObject;
+                // Wake immediately on exit, while still observing cancellation on a slow working tree.
+                unsafe { WaitForSingleObject(child.as_raw_handle(), 20); }
             }
             _ => { let _ = child.kill(); let _ = child.wait(); return None; }
         }

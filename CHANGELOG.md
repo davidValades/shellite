@@ -5,8 +5,6 @@ those who use Shellite: what they will notice, in plain words.
 
 ## 0.2.0
 
-Not released yet.
-
 ### New
 
 - Repositories: all your Git projects under `C:\repos` in one list. What has something pending comes first.
@@ -44,6 +42,7 @@ Not released yet.
   recycle bin and with the right button.
 - In a menu, the first press of the arrow keys chose nothing. It takes the first line now.
 - When a file cannot be deleted because another program has it open, it says so.
+- Closing the terminal after installing without Explorer could also end the part of Shellite that brings the desktop back after a crash.
 - After an update, the next folder could still open in the version before.
 - Projects showed nothing with a Git older than 2.45.
 - After installing over a running Shellite, every folder opened slowly until the next sign-in.
