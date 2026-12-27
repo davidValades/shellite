@@ -8,7 +8,7 @@ Shellite agrupa las ventanas de la barra de tareas cuando ocupa el lugar de Expl
 | Win+Ctrl+← o → | Pasa al vecino sin dar la vuelta en los extremos. |
 | Win+Ctrl+F4 | Une las ventanas al vecino de la izquierda, o al de la derecha si se cierra el primero. El último escritorio se conserva. |
 
-Una ventana nueva o que vuelve a mostrarse por iniciativa de su aplicación pertenece al escritorio activo. Al cambiar se consulta la lista actual, incluso si aún no llegó el aviso de creación o cierre. Las ventanas cerradas se descartan. Las minimizadas conservan ese estado. Si una aplicación bloqueada o con más permisos impide marcar u ocultar su ventana, esta puede seguir visible al cambiar.
+Una ventana nueva o que vuelve a mostrarse por iniciativa de su aplicación pertenece al escritorio activo. Al cambiar se consulta la lista actual, incluso si aún no llegó el aviso de creación o cierre. Las ventanas cerradas se descartan. Las minimizadas conservan ese estado. Los diálogos abiertos de una ventana, que la barra no enseña, se ocultan y vuelven con ella. Si una aplicación bloqueada o con más permisos impide marcar u ocultar su ventana, esta puede seguir visible al cambiar.
 
 ## Comprobación sin Explorer
 
