@@ -160,6 +160,7 @@ pub struct App {
     rx: Receiver<Msg>,
     host: isize,
     pub to: Services,
+    dialogs: Option<desktop::FileDialogs>,
     pub screens: Vec<Overlay>,
     pub shown: Shown,
     pub dirty: u32,
@@ -289,6 +290,7 @@ impl App {
             rx,
             host,
             to,
+            dialogs: None,
             screens: vec![],
             shown: Shown::default(),
             dirty: topic::ALL,
@@ -1382,9 +1384,18 @@ impl App {
             keys::stop();
         }
     }
+    /// Our window where other programs ask for a file.
+    fn take_dialogs(&mut self) {
+        if !self.st.cfg.general.file_dialogs || self.run.trial || self.run.hands_off {
+            self.dialogs = None;
+        } else if !self.dialogs.as_mut().is_some_and(|d| d.running()) {
+            self.dialogs = desktop::FileDialogs::start();
+        }
+    }
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
         self.take_keys();
+        self.take_dialogs();
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         if on && (g.replace_taskbar || desktop::alone()) {
@@ -2197,6 +2208,9 @@ impl App {
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();
+        }
+        if was.general.file_dialogs != now.general.file_dialogs {
+            self.take_dialogs();
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();

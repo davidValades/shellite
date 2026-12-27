@@ -1,8 +1,10 @@
 //! The dialog of Windows as other programs open it, to try the picker with.
 //!
-//!     dialog <kind> <folder> [--dump] [--name x] [--times n]
+//!     dialog <kind> <folder> [--dump] [--name x] [--times n] [--answer text] [--with shellite-files.exe [--say what] [--wait ms]]
 //!
 //! `kind`: open, many, save, folder, link (a filter whose name has no mask) or old (`GetOpenFileNameW`). `folder` may be `shell:Downloads`.
+//! `--with` starts the picker for as long as this runs, answers in its window and tells how long everything took. What to
+//! say: names as in the box for the name (`'a.txt' 'b.txt'`), `cancel`, `windows` or `die` (the picker is ended at once).
 //! Run it on a desktop nobody sees (`crates/platform/examples/desk`, `on`).
 use std::time::{Duration, Instant};
 use windows::Win32::{Foundation::*, System::{Com::*, Threading::GetCurrentThreadId}, UI::{Controls::Dialogs::*, Shell::{Common::COMDLG_FILTERSPEC, *}, WindowsAndMessaging::*}};
@@ -75,6 +77,64 @@ unsafe fn walk(a: &windows::Win32::UI::Accessibility::IAccessible, d: usize) {
     }
 }
 
+/// Answers in the window of the picker, once for each dialog.
+fn drive(picker: std::sync::Arc<std::sync::Mutex<std::process::Child>>, say: String, wait: u64) {
+    let visible = |c: PCWSTR| unsafe { FindWindowW(c, None).ok().filter(|h| IsWindowVisible(*h).as_bool()) };
+    let (dialog, ours) = (w!("#32770"), w!("Shellite.OpenPicker"));
+    let turn = |limit: u64, f: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !f() { if t.elapsed().as_millis() as u64 > limit { return false; } std::thread::sleep(Duration::from_micros(300)); }
+        true
+    };
+    loop {
+        turn(u64::MAX, &|| visible(dialog).is_some());
+        let shown = Instant::now();
+        let hidden = turn(3000, &|| visible(dialog).is_none()).then(|| shown.elapsed());
+        if !turn(3000, &|| visible(ours).is_some()) {
+            println!("ours never came; the dialog of Windows was hidden after {hidden:?}, visible now {}", visible(dialog).is_some());
+            std::thread::sleep(Duration::from_millis(wait));
+            if let Some(h) = visible(dialog) { unsafe { let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(2), LPARAM(0)); } }
+            turn(5000, &|| visible(dialog).is_none());
+            continue;
+        }
+        let up = shown.elapsed();
+        let h = visible(ours).unwrap_or_default();
+        if std::env::var_os("CALM").is_some() { std::thread::sleep(Duration::from_secs(4)); }
+        unsafe {
+            let part = |id| GetDlgItem(Some(h), id).unwrap_or_default();
+            let filled = turn(3000, &|| SendMessageW(part(1003), LB_GETCOUNT, None, None).0 > 0).then(|| shown.elapsed());
+            let several = || GetWindowLongW(part(1003), GWL_STYLE) & LBS_EXTENDEDSEL != 0;
+            let several = turn(wait, &several).then(|| shown.elapsed());
+            println!("dialog visible for {hidden:?}, ours after {up:?}, {} lines after {filled:?}, title {:?}, folder {:?}, kind {:?}, several after {several:?}", SendMessageW(part(1003), LB_GETCOUNT, None, None).0,
+                text(h), text(part(1001)), text(part(1005)));
+            let press = |id: usize| { let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(id), LPARAM(0)); };
+            let answered = Instant::now();
+            match &*say {
+                "cancel" => press(2),
+                "windows" => press(1007),
+                "die" => { let _ = picker.lock().unwrap().kill(); }
+                names => {
+                    SendMessageW(part(1004), WM_SETTEXT, None, Some(LPARAM(HSTRING::from(names.replace('\'', "\"")).as_ptr() as isize)));
+                    press(1);
+                }
+            }
+            if !turn(3000, &|| visible(ours).is_none()) {
+                println!("ours stays and says {:?}", text(part(1006)));
+                press(2);
+                turn(3000, &|| visible(ours).is_none());
+            }
+            let closed = answered.elapsed();
+            let back = turn(1200, &|| visible(dialog).is_some());
+            println!("said {say:?}: ours gone after {closed:?}, the dialog of Windows {}", if back { "came back" } else { "did not come back" });
+            if back {
+                std::thread::sleep(Duration::from_millis(wait.max(1200)));
+                if let Some(h) = visible(dialog) { let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(2), LPARAM(0)); }
+            }
+        }
+    }
+}
+const LBS_EXTENDEDSEL: i32 = 0x800;
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -98,10 +158,50 @@ fn main() -> Result<()> {
                 let _ = EnumThreadWindows(me, Some(top), LPARAM(0));
             });
         }
+        if let Some(a) = after("--answer") {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1500));
+                unsafe extern "system" fn edit(h: HWND, l: LPARAM) -> BOOL {
+                    unsafe {
+                        if class(h) == "Edit" && IsWindowVisible(h).as_bool() && matches!(GetDlgCtrlID(h), 0x47c | 0x480 | 0x3e9) { *(l.0 as *mut HWND) = h; }
+                    }
+                    true.into()
+                }
+                let h = FindWindowW(w!("#32770"), None).unwrap_or_default();
+                let mut e = HWND::default();
+                let _ = EnumChildWindows(Some(h), Some(edit), LPARAM(&mut e as *mut _ as isize));
+                let _ = ShowWindow(h, SW_HIDE);
+                SendMessageW(e, WM_SETTEXT, None, Some(LPARAM(HSTRING::from(a.as_str()).as_ptr() as isize)));
+                println!("says {:?}", text(e));
+                let _ = PostMessageW(GetDlgItem(Some(h), 1).ok(), BM_CLICK, WPARAM(0), LPARAM(0));
+                std::thread::sleep(Duration::from_millis(2500));
+                if IsWindow(Some(h)).as_bool() {
+                    println!("still there, with {:?}", GetWindow(h, GW_ENABLEDPOPUP).map(|p| (class(p), text(p))));
+                    std::process::exit(3);
+                }
+            });
+        }
+        let with = after("--with").map(|exe| {
+            let child = std::process::Command::new(exe).arg("--picker").stdin(std::process::Stdio::piped()).spawn().expect("the picker");
+            std::thread::sleep(Duration::from_millis(700));
+            let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+            let (c, say, wait) = (child.clone(), after("--say").unwrap_or_else(|| "cancel".into()), after("--wait").and_then(|n| n.parse().ok()).unwrap_or(50));
+            std::thread::spawn(move || drive(c, say, wait));
+            child
+        });
         for _ in 0..times {
             let begun = Instant::now();
             let out = if kind == "old" { old(&folder) } else { new(&kind, &folder, after("--name")) };
             println!("{kind}: {} after {} ms", out.unwrap_or_else(|e| format!("nothing ({:#x})", e.code().0)), begun.elapsed().as_millis());
+            if with.is_some() { std::thread::sleep(Duration::from_millis(1500)); }
+        }
+        if let Some(c) = with {
+            let mut c = c.lock().unwrap();
+            drop(c.stdin.take());
+            let t = Instant::now();
+            while matches!(c.try_wait(), Ok(None)) && t.elapsed().as_secs() < 5 { std::thread::sleep(Duration::from_millis(5)); }
+            println!("the picker ended after {:?}: {:?}", t.elapsed(), c.try_wait());
+            let _ = c.kill();
         }
     }
     Ok(())

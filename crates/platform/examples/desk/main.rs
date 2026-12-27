@@ -6,7 +6,8 @@
 //!     cargo run -p smooth-platform --example desk -- drop C:\folder         the same for what is dropped, moved, renamed and deleted,
 //!                                                                         in a temporary folder that stands in for the desktop
 //!     cargo run -p smooth-platform --example desk -- drop-bin C:\folder     dropping on the bin what is too large for it
-//!     cargo run -p smooth-platform --example desk -- on C:\folder program …  any program there, with a picture of each window it opens
+//!     cargo run -p smooth-platform --example desk -- on C:\folder program …  any program there, with a picture of each window it opens;
+//!                                                                         none with - for the folder, so nothing holds the program up
 mod tries;
 use shellite_look::{ask, Look};
 use smooth_platform::util::{hwnd, id};
@@ -128,7 +129,7 @@ fn main() {
             let d = CreateDesktopW(w!("ShelliteDesk"), None, None, Default::default(), 0x01FF, None).expect("desktop");
             if std::env::var_os("SHELLITE_HIDDEN").is_none() {
                 let on = args[0] == "on";
-                if on {
+                if on && args[1] != "-" {
                     watch(id(HWND(d.0)), std::path::PathBuf::from(&args[1]));
                 }
                 // The rest as it was given, with its quotes.

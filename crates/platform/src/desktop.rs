@@ -448,6 +448,25 @@ pub fn file_manager() -> Option<PathBuf> {
 fn files_beside(exe: &Path) -> Option<PathBuf> {
     Some(exe.with_file_name("shellite-files.exe")).filter(|p| p.is_file())
 }
+/// The program that shows our window where others ask for a file; see `files/plugins/rust-explorer/picker/src/companion.rs`.
+/// It ends when this is dropped, and also when we end in any other way, since it only waits for the other end of a pipe.
+pub struct FileDialogs(std::process::Child);
+impl FileDialogs {
+    pub fn start() -> Option<FileDialogs> {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new(file_manager()?);
+        c.arg("--picker").stdin(std::process::Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
+        c.spawn().ok().map(FileDialogs)
+    }
+    pub fn running(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+}
+impl Drop for FileDialogs {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+    }
+}
 /// What the shell calls this computer, the page that Explorer starts with, and the recycle bin.
 pub const HOME: &str = "::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}";
 pub const COMPUTER: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";

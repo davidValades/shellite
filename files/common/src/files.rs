@@ -135,6 +135,28 @@ pub fn add_to_recent(path: &Path) {
     unsafe { SHAddToRecentDocs(SHARD_PATHW, wide.as_ptr().cast()) };
 }
 
+/// Explorer shows file sizes in KB; the bigger ones read better in MB / GB / TB.
+pub fn size_text(b: u64) -> String {
+    match b {
+        0..0x10_0000 => format!("{} KB", b.div_ceil(1024)),
+        0x10_0000..0x4000_0000 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        0x4000_0000..0x100_0000_0000 => format!("{:.2} GB", b as f64 / (1u64 << 30) as f64),
+        _ => format!("{:.2} TB", b as f64 / (1u64 << 40) as f64),
+    }
+}
+
+/// The local date and time of a file time of Windows; nothing for none.
+pub fn date_text(ft: u64) -> String {
+    use windows_sys::Win32::{Foundation::{FILETIME, SYSTEMTIME}, System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime}};
+    if ft == 0 { return String::new(); }
+    unsafe {
+        let f = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };
+        let (mut u, mut l): (SYSTEMTIME, SYSTEMTIME) = (std::mem::zeroed(), std::mem::zeroed());
+        if FileTimeToSystemTime(&f, &mut u) == 0 || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &u, &mut l) == 0 { return String::new(); }
+        format!("{:04}-{:02}-{:02} {:02}:{:02}", l.wYear, l.wMonth, l.wDay, l.wHour, l.wMinute)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
