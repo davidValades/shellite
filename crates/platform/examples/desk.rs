@@ -201,7 +201,7 @@ fn main() {
                 std::fs::write(&from, "try").unwrap();
                 let run = || -> Result<DROPEFFECT> {
                     let o: IDataObject = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(from.as_path()), None)?.BindToHandler(None, &BHID_DataObject)?;
-                    let t = door.clone().flatten().ok_or(E_NOINTERFACE)?;
+                    let t: IDropTarget = icons.view().GetItemObject(SVGIO_BACKGROUND)?;
                     let (at, mut e) = (POINTL { x: 700, y: 500 }, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
                     t.DragEnter(&o, MK_RBUTTON, at, &mut e)?;
                     e = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
@@ -209,11 +209,14 @@ fn main() {
                     Ok(e)
                 };
                 println!("dropped {:?}", run());
-                for h in [Some(h), Some(icons.window), FindWindowExW(Some(icons.window), None, w!("SysListView32"), None).ok()].into_iter().flatten() {
-                    println!("window {h:?}");
-                    EnumPropsExW(h, Some(prop), LPARAM(0));
+                for h in [Some(icons.window), FindWindowExW(Some(icons.window), None, w!("SysListView32"), None).ok()].into_iter().flatten() {
+                    let t: IDropTarget = icons.view().GetItemObject(SVGIO_BACKGROUND).unwrap();
+                    let r = RegisterDragDrop(h, &t);
+                    println!("register {h:?} {r:?}");
+                    if r.is_ok() {
+                        let _ = RevokeDragDrop(h);
+                    }
                 }
-
                 continue;
             }
             if m.message == NAME {

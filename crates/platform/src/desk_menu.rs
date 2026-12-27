@@ -67,6 +67,18 @@ unsafe extern "system" fn view(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                     return LRESULT(0);
                 }
             }
+            // The one after dragging with the right button: Windows opens it by itself.
+            WM_INITMENUPOPUP if OPEN.with_borrow(Option::is_none) => {
+                let r = DefSubclassProc(h, m, w, l);
+                OPEN.set(Some(Open { menu: None, signs: vec![] }));
+                let (face, look) = dressed();
+                menu::opened(HMENU(w.0 as _), look, &face, |_| None);
+                return r;
+            }
+            WM_EXITMENULOOP if OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| o.menu.is_none())) => {
+                OPEN.set(None);
+                menu::closed();
+            }
             WM_INITMENUPOPUP | WM_MEASUREITEM | WM_DRAWITEM | WM_MENUCHAR if OPEN.with_borrow(Option::is_some) => {
                 if let Some(r) = menu::message(m, w, l) {
                     return r;
