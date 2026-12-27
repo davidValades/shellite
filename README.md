@@ -14,7 +14,8 @@
 - **The bar.** Floating islands instead of the taskbar: apps with live previews, music, timers, clipboard, quick settings, search.
 - **Folders.** A small file manager of its own. [rustyfiles](https://github.com/gelenmedya/rustyfiles) can take its place.
 
-Settings, the Microsoft Store and its apps keep working.
+Settings, the Microsoft Store and its apps keep working. With [MiniMonitor](https://github.com/davidValades/minimonitor) there is also an
+island for temperatures and fans; turn it on under *Settings → Bar → Islands*.
 
 ## Measured
 
