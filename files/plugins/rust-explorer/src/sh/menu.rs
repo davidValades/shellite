@@ -1,6 +1,6 @@
 use std::{ffi::c_void, path::{Path, PathBuf}};
 use windows::{core::*, Win32::{Foundation::*, System::Ole::*, UI::{Shell::*, WindowsAndMessaging::*}}};
-use super::{is_portable, bg_menu::folder_bg_context_menu, clip::selection_ui, menu_util::{CMIC_MASK_ASYNCOK, CMIC_MASK_NOASYNC, QUERY_TIMEOUT_MS, MenuMessages, SHELL_MENU_BUSY, MENU_HOST_REG, MenuMessagesGuard, strip_system_zip, hide_shell_pins, insert_extra_items, MenuChoice, command_verb, shell_verb_is_read_only, invoke_shell_verb, menu_host_proc, query_shell_menu}};
+use super::{is_portable, bg_menu::folder_bg_context_menu, clip::selection_ui, menu_util::{CMIC_MASK_ASYNCOK, CMIC_MASK_NOASYNC, QUERY_TIMEOUT_MS, MenuMessages, SHELL_MENU_BUSY, MENU_HOST_REG, MenuMessagesGuard, strip_system_zip, glyphs, hide_shell_pins, insert_extra_items, MenuChoice, command_verb, shell_verb_is_read_only, invoke_shell_verb, menu_host_proc, query_shell_menu}};
 #[cfg(test)]
 use super::{clip::ui, menu_util::{is_plain_command, query_populated}};
 
@@ -32,9 +32,13 @@ impl MenuTarget {
     }
 }
 
+/// The menus of the shell look like everything else of Shellite.
+fn follows() -> bool { winrust_common::style::followed().is_some() }
+
 /// Runs the shell menu synchronously on the current thread (used for MTP portable items whose IShellItem lives in main TLS, or fallback).
 unsafe fn show_inline(hwnd: HWND, target: &MenuTarget, extra: &[(u32, &str)], pt: POINT, shift: bool, desktop: bool, themed: bool, undoable: bool) -> Result<MenuChoice> {
     unsafe {
+        let followed = follows();
         let cm: IContextMenu = target.context_menu(hwnd, desktop)?;
         let menu = CreatePopupMenu()?;
         let mut popup = crate::menu::Popup::new(menu.0);
@@ -42,7 +46,7 @@ unsafe fn show_inline(hwnd: HWND, target: &MenuTarget, extra: &[(u32, &str)], pt
         strip_system_zip(menu);
         if extra.iter().any(|&(id, _)| id == crate::MENU_PIN) { hide_shell_pins(&cm, menu); }
         insert_extra_items(menu, extra, target.extra_at_bottom());
-        if themed { popup.apply_shell_theme(); }
+        if followed { popup.follow(glyphs(&cm, menu)); } else if themed { popup.apply_shell_theme(); }
         let msg = if crate::menu::themed_shell_active() { cm.cast::<IContextMenu3>().ok().map(MenuMessages::Themed) } else { None };
         let _guard = MenuMessagesGuard::set(msg.or_else(|| cm.cast::<IContextMenu2>().ok().map(MenuMessages::Native)));
         let _ = SetForegroundWindow(hwnd);
@@ -129,6 +133,7 @@ pub(super) fn show_target(h: *mut c_void, target: MenuTarget, extra: &[(u32, &st
         let shift = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) < 0; // VK_SHIFT
         let desktop = crate::desk();
         let themed = desktop && crate::desktop_menu_theme().exists();
+        let followed = follows();
         if target.is_portable() {
             return show_inline(hwnd, &target, extra, pt, shift, desktop, themed, undoable);
         }
@@ -205,7 +210,7 @@ pub(super) fn show_target(h: *mut c_void, target: MenuTarget, extra: &[(u32, &st
             strip_system_zip(menu);
             if extra_owned.iter().any(|&(id, _)| id == crate::MENU_PIN) { hide_shell_pins(&cm, menu); }
             insert_extra_items(menu, &extra_owned, target.extra_at_bottom());
-            if themed { popup.apply_shell_theme(); }
+            if followed { popup.follow(glyphs(&cm, menu)); } else if themed { popup.apply_shell_theme(); }
             let msg = if crate::menu::themed_shell_active() { cm.cast::<IContextMenu3>().ok().map(MenuMessages::Themed) } else { None };
             let _guard = MenuMessagesGuard::set(msg.or_else(|| cm.cast::<IContextMenu2>().ok().map(MenuMessages::Native)));
 

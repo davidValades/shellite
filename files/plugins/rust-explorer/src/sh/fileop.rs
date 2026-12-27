@@ -144,7 +144,7 @@ pub(crate) fn tracked_fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &Path
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
             fo.SetOperationFlags(match op {
-                Op::Erase => FILEOPERATION_FLAGS(0), // no undo and no FOF_NOCONFIRMATION: Windows' "delete permanently?" box
+                Op::Erase => FOF_NOCONFIRMATION, // no undo; whoever calls this has asked already
                 _ => FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR,
             })?;
             let dest = if matches!(op, Op::Erase) { None } else { Some(item(to)?) };

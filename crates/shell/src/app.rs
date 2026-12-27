@@ -1249,6 +1249,7 @@ impl App {
         // Until the wallpaper has been looked at, its colour is a guess that every open window would show for a moment.
         let known = !look.accent.is_empty() || self.st.wallpaper.is_some();
         let colours = known.then(|| self.st.pal.folders((!self.solid()).then_some(look.tint)));
+        smooth_platform::desk_menu::dress(&self.gfx.shared.text_family(), colours.as_deref());
         smooth_platform::folders::share_look(&self.gfx.shared.text_family(), self.st.cfg.general.chosen_language(), colours.as_deref());
     }
     /// Without transparency in Windows there is nothing to blur.

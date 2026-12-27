@@ -104,6 +104,19 @@ pub(super) fn hide_shell_pins(cm: &IContextMenu, menu: HMENU) {
     }
 }
 
+/// The symbols for what the shell itself put into the menu.
+pub(super) fn glyphs(cm: &IContextMenu, menu: HMENU) -> Vec<(u32, char)> {
+    let mut out = vec![];
+    unsafe {
+        for pos in 0..GetMenuItemCount(Some(menu)).max(0) {
+            let mut mi = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_FTYPE | MIIM_ID | MIIM_SUBMENU, ..Default::default() };
+            if GetMenuItemInfoW(menu, pos as u32, true, &mut mi).is_err() || !is_plain_command(mi.fType.0, !mi.hSubMenu.is_invalid(), mi.wID) { continue; }
+            if let Some(g) = command_verb(cm, mi.wID as i32).and_then(|v| shellite_look::menu::glyph(&v)) { out.push((mi.wID, g)); }
+        }
+    }
+    out
+}
+
 unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
     unsafe { (*(lp.0 as *mut Vec<isize>)).push(h.0 as isize); }
     TRUE

@@ -165,7 +165,7 @@ pub(crate) use shell_transfer::{AfterTransfer, DropTransfer, ShellTransferDone, 
 pub(super) fn in_zip() -> bool { zipx::split_zip(&cur_dir()).is_some() }
 
 pub(super) fn warn(h: HWND, text: &str) {
-    unsafe { MessageBoxW(h, w(text).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING) };
+    crate::ask::tell(h, text, crate::ask::WARNING, true);
 }
 
 /// What to say when `path` did not open; `why`: Windows' own words, if there are any.

@@ -19,6 +19,9 @@ Not released yet.
   are open. Whoever has picked a theme of their own in a folder keeps it.
 - They also speak the language you pick in Settings, and everything about Git is in it. Italian, Hungarian and Vietnamese are still
   missing in the folders, which stay in English there.
+- The menus of a right click, on the desktop and in the folders, look like the rest of Shellite, and so does the box for a new name on the
+  desktop. What other programs add to them is still there.
+- So do the questions before something is deleted or the recycle bin is emptied. What cannot be taken back is red, and Enter does not do it.
 
 ### Changed
 

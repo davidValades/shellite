@@ -164,6 +164,9 @@ impl Icons {
             Some(Icons { view, window: h })
         }
     }
+    pub(crate) fn view(&self) -> &IShellView {
+        &self.view
+    }
     /// Where icons may stand: the visible part of each screen, the main one first. Coordinates are those of the window.
     pub fn place(&self, areas: &[RECT]) {
         unsafe {
@@ -206,8 +209,15 @@ impl Icons {
             }
         }
     }
+    /// Select one, by its number.
+    pub fn choose(&self, n: i32) -> Result<()> {
+        unsafe { self.view.cast::<IFolderView>()?.SelectItem(n, (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0) as u32) }
+    }
     /// F2, Delete and the like. `true` when the message has been used up.
     pub fn takes(&self, m: &MSG) -> bool {
+        if crate::desk_menu::takes(self, m) {
+            return true;
+        }
         // S_FALSE means no, although it is not a failure.
         unsafe { self.view.TranslateAccelerator(m) == S_OK }
     }
