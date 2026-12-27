@@ -10,14 +10,21 @@ unsafe fn overflow(h: HWND, l: &Layout) -> i32 {
         s.hist.pos > 0 || searching(), s.hist.pos + 1 < s.hist.v.len(), can_create(&s.dir), s.thumbs, this_pc(&s.dir)
     ));
     let m = CreatePopupMenu();
+    let repos = crate::repos::is(&cur_dir());
+    let git = crate::repos::project::browsing();
     let add = |key| menu::item(m, key as usize, toolbar_glyph(key, thumbs), tip_text(key), key == SIDE && crate::details::enabled());
     for (key, r) in l.buttons() {
-        let enabled = match key { BACK => back, FWD => fwd, NEW => new, MORE => false, _ => true };
+        let enabled = match key { BACK => back, FWD => fwd, NEW => new && !git, MORE => false, VIEW => !repos && !git, UP => !repos, _ => true };
         if enabled && r.right <= r.left { add(key); }
     }
-    add(SIDE);
+    if repos {
+        menu::item(m, UP as usize, "\u{E8B7}", &crate::repos::root().to_string_lossy(), false);
+        return menu::track(h, m);
+    }
+    if !git { add(SIDE); }
     menu::item(m, REPO_MENU as usize, REPO_GLYPH, crate::repos::title(), false);
-    if !pc && !crate::repos::is(&cur_dir()) {
+    if git { return menu::track(h, m); }
+    if !pc {
         for key in CMD..CMD_END {
             if key == CMD || key == CMD + 5 { menu::sep(m); }
             add(key);

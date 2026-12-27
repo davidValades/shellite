@@ -6,6 +6,7 @@ use std::{cell::{Cell, RefCell}, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 use windows_sys::Win32::Graphics::Gdi::*;
 use ui::{pal, sc, rc};
 mod catalog;
+pub(crate) mod project;
 mod status;
 mod view;
 pub(crate) use catalog::{root, title};
@@ -51,9 +52,27 @@ impl Page {
     }
 }
 thread_local! {
+    static FRAME: RefCell<winrust_common::backbuf::BackBuffer> = const { RefCell::new(winrust_common::backbuf::BackBuffer::new()) };
     static PAGE: RefCell<Page> = RefCell::default();
     static PANEL: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static EDIT: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+}
+
+fn release_frame() { FRAME.set(winrust_common::backbuf::BackBuffer::new()); }
+
+unsafe fn paint_frame(h: HWND, draw: impl FnOnce(HDC, RECT)) {
+    let mut ps = PAINTSTRUCT::default();
+    let wdc = BeginPaint(h, &mut ps);
+    let mut r = RECT::default();
+    GetClientRect(h, &mut r);
+    FRAME.with_borrow(|frame| {
+        let dc = frame.get(wdc, r.right, r.bottom);
+        if !dc.is_null() {
+            draw(dc, r);
+            frame.show(wdc, &r);
+        }
+    });
+    EndPaint(h, &ps);
 }
 
 pub(crate) fn count() -> Option<usize> {
@@ -64,17 +83,15 @@ fn scan(hwnd: isize, generation: u64, stop: Arc<AtomicBool>) {
     let cancelled = || stop.load(Ordering::Relaxed);
     let list = catalog::scan(root(), &cancelled);
     let paths: Vec<_> = list.rows.iter().map(|r| r.path.clone()).collect();
-    let post = |update| wm::ROWS.post(hwnd, listing::Answer::Repos(update));
-    if cancelled() { return; }
-    let _ = post(Update::Listed(generation, list));
+    let post = |update| wm::ROWS.post(hwnd, listing::Answer::Repos(update)).is_ok();
+    if cancelled() || !post(Update::Listed(generation, list)) { return; }
     let git = status::executable();
     // Two workers at most. Results can arrive out of order without moving rows.
     let inspect = |offset| {
         for i in (offset..paths.len()).step_by(2) {
             if cancelled() { break; }
             let result = git.as_ref().and_then(|exe| status::inspect(exe, &paths[i], &cancelled));
-            if cancelled() { break; }
-            let _ = post(Update::Checked(generation, i, result));
+            if cancelled() || !post(Update::Checked(generation, i, result)) { break; }
         }
     };
     std::thread::scope(|s| {
@@ -117,7 +134,7 @@ pub(crate) fn navigate(h: HWND, dir: &Path) {
                 EDIT.set(ptr::null_mut());
                 PAGE.with_borrow_mut(|p| { p.cancel.store(true, Ordering::Relaxed); p.catalog = None; p.checks.clear(); p.shown.clear(); });
                 DestroyWindow(panel);
-                if restore { SetFocus(ST.with_borrow(|s| s.list)); }
+                if restore || GetFocus().is_null() { SetFocus(ST.with_borrow(|s| s.list)); }
             }
             return;
         }
@@ -144,6 +161,11 @@ pub(crate) fn navigate(h: HWND, dir: &Path) {
         }
         InvalidateRect(panel, ptr::null(), 0);
     }
+}
+
+pub(crate) fn focus_target(list: HWND) -> HWND {
+    let panel = PANEL.get();
+    if panel.is_null() { project::focus_target(list) } else { panel }
 }
 
 pub(crate) unsafe fn place(x: i32, y: i32, width: i32, height: i32) {

@@ -200,7 +200,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             WM_DRAWITEM | WM_MEASUREITEM => sh::menu_msg(m, wp, lp)
                 .unwrap_or_else(|| DefWindowProcW(h, m, wp, lp)),
             WM_NOTIFY => on_notify(h, lp),
-            WM_SETFOCUS => { SetFocus(ST.with_borrow(|st| st.list)); 0 }
+            WM_SETFOCUS => { SetFocus(crate::repos::focus_target(ST.with_borrow(|st| st.list))); 0 }
             WM_APP => { reload(h); 0 }
             WM_RETRY => { retry_rename(h); 0 }
             WM_RENAMED => { show_renamed(wm::RENAMED.take(wp)); 0 }

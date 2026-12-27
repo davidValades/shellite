@@ -129,7 +129,8 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
     });
     if !desk() {
         unsafe {
-            if grouped_icons { ShowWindow(main_list, SW_HIDE); ShowWindow(glist, SW_SHOW); }
+            if crate::repos::is(&dir) { ShowWindow(main_list, SW_HIDE); ShowWindow(glist, SW_HIDE); }
+            else if grouped_icons { ShowWindow(main_list, SW_HIDE); ShowWindow(glist, SW_SHOW); }
             else { ShowWindow(glist, SW_HIDE); ShowWindow(main_list, SW_SHOW); }
             if old_active != list && GetFocus() == old_active { SetFocus(list); }
             let mut cr: RECT = std::mem::zeroed();
@@ -139,7 +140,13 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
     }
     unsafe { SetWindowTextW(edit, w(&address_text(&dir)).as_ptr()) };
     if !network_refresh && !crate::repos::is(&dir) { shellwin::navigated(h as isize, &dir); } // shell parsing can contact the server
-    if !desk() { list_view(list, this_pc(&dir)); if !thumbs { unsafe { ui::measure_columns(main_list, same) }; } ui::place_edit(tab); }
+    if !desk() {
+        if !crate::repos::is(&dir) {
+            list_view(list, this_pc(&dir));
+            if !thumbs { unsafe { ui::measure_columns(main_list, same) }; }
+        }
+        ui::place_edit(tab);
+    }
     tab_text(tab, active, &label(&dir), false);
     ui::nav_dirty(); // the pane highlights where we are
     if desk() {

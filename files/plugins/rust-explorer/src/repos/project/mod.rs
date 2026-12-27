@@ -1,0 +1,276 @@
+//! Repository navigation within a folder. The native file list stays intact while
+//! reading Git and is restored with its original selection and scroll position.
+#![allow(unsafe_op_in_unsafe_fn)]
+use super::*;
+use data::{Item, Request};
+pub(crate) use data::Content;
+mod data;
+mod view;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Tab { #[default] Files, Changes, History }
+
+#[derive(Default)]
+struct Project {
+    dir: PathBuf,
+    root: PathBuf,
+    branch: String,
+    stop: Arc<AtomicBool>,
+    offset: usize,
+    rows: Vec<Item>,
+    patch: data::Patch,
+    detail: bool,
+    loading: bool,
+    failed: bool,
+    selected: usize,
+    saved: usize,
+    top: usize,
+    column: usize,
+    wheel: i32,
+    hot: Option<usize>,
+}
+impl Project {
+    fn len(&self) -> usize { if self.detail { self.patch.lines.len() } else { self.rows.len() } }
+    fn request(&self) -> Option<Request> {
+        if self.detail { return self.rows.get(self.selected).cloned().map(Request::Preview); }
+        match TAB.get() {
+            Tab::Changes => Some(Request::Changes),
+            Tab::History => Some(Request::History(self.offset)),
+            Tab::Files => None,
+        }
+    }
+}
+
+thread_local! {
+    static PROJECT: RefCell<Project> = RefCell::default();
+    static WINDOW: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+    static TAB: Cell<Tab> = const { Cell::new(Tab::Files) };
+    static SERIAL: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(crate) fn browsing() -> bool { TAB.get() != Tab::Files }
+pub(crate) fn root_label() -> String { PROJECT.with_borrow(|p| p.root.to_string_lossy().into_owned()) }
+pub(super) fn focus_target(list: HWND) -> HWND { if browsing() { WINDOW.get() } else { list } }
+pub(crate) fn footer() -> Option<String> {
+    if !browsing() { return None; }
+    Some(PROJECT.with_borrow(|p| {
+        if p.loading || p.failed { return String::new(); }
+        if p.detail {
+            return if p.patch.clipped { t!("Часть изменений", "Partial preview", es: "Vista previa parcial").into() }
+                else { format!("{} {}", p.len(), t!("стр.", "lines", es: "líneas")) };
+        }
+        let count = p.rows.iter().filter(|i| !matches!(i, Item::Previous | Item::Next)).count();
+        if TAB.get() == Tab::History && count > 0 { format!("Commits  {} – {}", p.offset + 1, p.offset + count) }
+        else { format!("{}  ·  {count}", view::name(TAB.get())) }
+    }))
+}
+
+unsafe fn layout(h: HWND) {
+    let mut r = RECT::default();
+    GetClientRect(h, &mut r);
+    ui::layout_children(r.right, r.bottom);
+    let (tab, list) = ST.with_borrow(|s| (s.tab, s.list));
+    if !browsing() && !is(&cur_dir()) { ShowWindow(list, SW_SHOWNA); }
+    ui::place_edit(tab);
+    InvalidateRect(tab, ptr::null(), 0);
+    ui::status_dirty(h);
+}
+
+pub(crate) unsafe fn place(x: i32, y: i32, width: i32, height: i32) -> i32 {
+    let win = WINDOW.get();
+    if win.is_null() { return 0; }
+    let size = if browsing() { height } else { view::header().min(height) };
+    SetWindowPos(win, HWND_TOP, x, y, width.max(0), size, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    size
+}
+
+fn cancel() {
+    SERIAL.set(SERIAL.get().wrapping_add(1));
+    PROJECT.with_borrow(|p| p.stop.store(true, Ordering::Relaxed));
+}
+
+/// The tab starts empty; the folder, its repository and its branch stay.
+fn show(tab: Tab) {
+    cancel();
+    TAB.set(tab);
+    if tab == Tab::Files { release_frame(); }
+    PROJECT.with_borrow_mut(|p| {
+        *p = Project { dir: std::mem::take(&mut p.dir), root: std::mem::take(&mut p.root),
+            branch: std::mem::take(&mut p.branch), ..Default::default() };
+    });
+}
+
+pub(crate) fn leaving(h: HWND, next: Option<&Path>) {
+    let win = WINDOW.get();
+    if win.is_null() || PROJECT.with_borrow(|p| Some(p.dir.as_path()) == next) { return; }
+    // A folder further in keeps the tabs: taking them away until its branch is read would make the list jump.
+    let inside = next.filter(|dir| PROJECT.with_borrow(|p| dir.starts_with(&p.root)));
+    let focused = unsafe { GetFocus() } == win;
+    if let Some(dir) = inside {
+        PROJECT.with_borrow_mut(|p| p.dir = dir.to_owned());
+        if !browsing() { return; }
+        show(Tab::Files);
+        unsafe {
+            layout(h);
+            view::sync(win);
+            if focused { SetFocus(ST.with_borrow(|s| s.list)); }
+        }
+        return;
+    }
+    cancel();
+    WINDOW.set(ptr::null_mut());
+    TAB.set(Tab::Files);
+    PROJECT.set(Project::default());
+    unsafe {
+        DestroyWindow(win);
+        layout(h);
+        if focused && !is(&cur_dir()) { SetFocus(ST.with_borrow(|s| s.list)); }
+    }
+}
+
+pub(crate) fn detected(h: HWND, dir: PathBuf, repo: Option<(PathBuf, String)>) {
+    let Some((root, branch)) = repo else { leaving(h, None); return };
+    let (same, switched) = PROJECT.with_borrow(|p| (p.root == root, p.root == root && p.branch != branch));
+    if !same { leaving(h, None); }
+    PROJECT.with_borrow_mut(|p| { p.dir = dir; p.root = root; p.branch = branch; });
+    if switched && !WINDOW.get().is_null() {
+        // Another branch was checked out meanwhile: what the tab shows belongs to the one before.
+        show(TAB.get());
+        if browsing() { reload(); } else { unsafe { view::sync(WINDOW.get()) }; }
+    }
+    unsafe {
+        if WINDOW.get().is_null() {
+            let win = view::create(h);
+            if win.is_null() { return; }
+            WINDOW.set(win);
+            layout(h);
+        }
+    }
+}
+
+pub(crate) fn files() { if browsing() { switch(Tab::Files); } }
+
+fn switch(tab: Tab) {
+    let win = WINDOW.get();
+    if win.is_null() { return; }
+    if TAB.get() == tab {
+        if PROJECT.with_borrow(|p| p.detail) { back(); }
+        return;
+    }
+    show(tab);
+    unsafe {
+        let h = GetParent(win);
+        layout(h);
+        SetFocus(focus_target(ST.with_borrow(|s| s.list)));
+        if browsing() { reload(); } else { view::sync(win); }
+    }
+}
+
+/// F5: the branch may be another one by now, too.
+pub(crate) fn refresh(h: HWND) {
+    listing::git::refresh(h, &cur_dir());
+    reload();
+}
+
+fn reload() {
+    if !browsing() { return; }
+    cancel();
+    let id = SERIAL.get();
+    let task = PROJECT.with_borrow_mut(|p| {
+        let request = p.request()?;
+        p.stop = Arc::default();
+        p.loading = true;
+        p.failed = false;
+        p.hot = None;
+        p.patch = data::Patch::default();
+        if !p.detail { p.rows = Vec::new(); p.selected = 0; }
+        p.top = 0;
+        p.column = 0;
+        Some((request, p.root.clone(), p.stop.clone()))
+    });
+    let Some((request, root, stop)) = task else { return };
+    let h = unsafe { GetParent(WINDOW.get()) };
+    let hwnd = h as isize;
+    unsafe { view::sync(WINDOW.get()); ui::status_dirty(h); }
+    if std::thread::Builder::new().name("repo-view".into()).spawn(move || {
+        let cancelled = || stop.load(Ordering::Relaxed);
+        let result = data::read(&root, request, &cancelled).unwrap_or(Content::Failed);
+        if !cancelled() { let _ = wm::ROWS.post(hwnd, listing::Answer::Project(id, result)); }
+    }).is_err() { received(h, id, Content::Failed); }
+}
+
+pub(crate) fn received(h: HWND, id: u64, content: Content) {
+    if id != SERIAL.get() || !browsing() { return; }
+    PROJECT.with_borrow_mut(|p| {
+        p.loading = false;
+        match content {
+            Content::List(items) => p.rows = items,
+            Content::Patch(patch) => p.patch = patch,
+            Content::Failed => p.failed = true,
+        }
+    });
+    unsafe { view::sync(WINDOW.get()); ui::status_dirty(h); }
+}
+
+fn open(i: usize) {
+    if PROJECT.with_borrow_mut(|p| {
+        if p.loading || p.detail { return false; }
+        match p.rows.get(i) {
+            None => return false,
+            Some(Item::Previous) => p.offset = p.offset.saturating_sub(data::PAGE),
+            Some(Item::Next) => p.offset += data::PAGE,
+            _ => { p.selected = i; p.saved = p.top; p.detail = true; }
+        }
+        true
+    }) { reload(); }
+}
+
+fn back() {
+    if !PROJECT.with_borrow(|p| p.detail) { files(); return; }
+    cancel();
+    PROJECT.with_borrow_mut(|p| {
+        p.patch = data::Patch::default();
+        p.detail = false;
+        p.failed = false;
+        p.loading = false;
+        p.hot = None;
+        p.top = p.saved;
+    });
+    unsafe { view::sync(WINDOW.get()); ui::status_dirty(GetParent(WINDOW.get())); }
+}
+
+pub(crate) unsafe fn key(msg: &MSG) -> bool {
+    let win = WINDOW.get();
+    let list = ST.with_borrow(|s| s.list);
+    // The list behind keeps its selection. If the focus ends up there, no key may reach files that are not in sight.
+    let hidden = !win.is_null() && browsing() && msg.hwnd == list;
+    if win.is_null() || msg.message != WM_KEYDOWN { return hidden && msg.message == WM_SYSKEYDOWN && msg.wParam == 0x79; } // Shift+F10
+    let vk = msg.wParam as u32;
+    let mods = winrust_common::shortcuts::current_mods();
+    use winrust_common::shortcuts::{MOD_CONTROL, Action, get};
+    if msg.hwnd != win && msg.hwnd != list { return false; }
+    if mods == MOD_CONTROL && matches!(vk, 0x21 | 0x22) {
+        let tabs = [Tab::Files, Tab::Changes, Tab::History];
+        let index = tabs.iter().position(|&t| t == TAB.get()).unwrap_or_default();
+        switch(tabs[(index + if vk == 0x21 { 2 } else { 1 }) % 3]);
+        return true;
+    }
+    if !browsing() { return false; }
+    if get(Action::ExplorerSearch).matches(mods, vk) { search_focus(); return true; }
+    if get(Action::ExplorerAddress).matches(mods, vk) { address_focus(); return true; }
+    if get(Action::ExplorerRefresh).matches(mods, vk) {
+        if msg.lParam & (1 << 30) == 0 { refresh(GetParent(win)); }
+        return true;
+    }
+    if mods & MOD_CONTROL != 0 && matches!(vk, 0x09 | 0x31..=0x39 | 0x4e | 0x54 | 0x57) {
+        return handlers::handle_list_key(GetParent(win), vk, mods);
+    }
+    if mods != 0 { return hidden; }
+    match vk {
+        0x08 | 0x1b => back(),
+        0x0d => open(PROJECT.with_borrow(|p| p.selected)),
+        0x21..=0x28 => view::step(win, vk),
+        _ => return hidden,
+    }
+    true
+}

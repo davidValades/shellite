@@ -24,6 +24,8 @@ pub(super) unsafe fn create(h: HWND) -> HWND {
     let panel = CreateWindowExW(0, class.as_ptr(), w(title()).as_ptr(), WS_CHILD | WS_CLIPCHILDREN | WS_VSCROLL,
         0, 0, 0, 0, h, ptr::null_mut(), inst, ptr::null());
     if panel.is_null() { return panel; }
+    let light = winrust_common::style::style().light();
+    SetWindowTheme(panel, w(if light { "Explorer" } else { "DarkMode_Explorer" }).as_ptr(), ptr::null());
     let edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
         0, 0, 0, 0, panel, ptr::null_mut(), inst, ptr::null());
     EDIT.set(edit);
@@ -73,7 +75,7 @@ fn hit(r: RECT, x: i32, y: i32) -> Option<usize> {
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
-        WM_PAINT => paint(h),
+        WM_PAINT => paint_frame(h, |dc, r| PAGE.with_borrow(|p| draw(dc, r, p))),
         WM_ERASEBKGND => return 1,
         WM_SIZE => {
             let r = search_box(client(h).right);
@@ -91,7 +93,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             SetDCBrushColor(dc, ui::pill());
             return GetStockObject(DC_BRUSH) as isize;
         }
-        WM_COMMAND if wp >> 16 == 0x0300 => {
+        WM_COMMAND if wp >> 16 == 0x0300 && PANEL.get() == h => {
             let mut input = [0u16; 512];
             let n = GetWindowTextW(lp as HWND, input.as_mut_ptr(), input.len() as i32).max(0) as usize;
             PAGE.with_borrow_mut(|p| { p.query = String::from_utf16_lossy(&input[..n]); p.filter(true); });
@@ -137,29 +139,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 }
             } else { SetFocus(h); }
         }
-        WM_CHAR if wp >= 32 && wp < 0x10000 => {
+        WM_CHAR if (32..0x10000).contains(&wp) => {
             let edit = EDIT.get();
             SetFocus(edit);
             SendMessageW(edit, WM_CHAR, wp, lp);
         }
         WM_XBUTTONUP => nav(GetParent(h), wp >> 16 == 1),
-        WM_DESTROY => PAGE.with_borrow(|p| p.cancel.store(true, Ordering::Relaxed)),
+        WM_DESTROY => {
+            PAGE.with_borrow(|p| p.cancel.store(true, Ordering::Relaxed));
+            release_frame();
+        }
         _ => return DefWindowProcW(h, m, wp, lp),
     }
     0
-}
-
-unsafe fn paint(h: HWND) {
-    let mut ps = PAINTSTRUCT::default();
-    let wdc = BeginPaint(h, &mut ps);
-    let r = client(h);
-    thread_local!(static FRAME: winrust_common::backbuf::BackBuffer = const { winrust_common::backbuf::BackBuffer::new() });
-    let dc = FRAME.with(|f| f.get(wdc, r.right, r.bottom));
-    if !dc.is_null() {
-        PAGE.with_borrow(|p| draw(dc, r, p));
-        FRAME.with(|f| f.show(wdc, &r));
-    }
-    EndPaint(h, &ps);
 }
 
 unsafe fn draw(dc: HDC, r: RECT, p: &Page) {
@@ -244,17 +236,20 @@ unsafe fn draw_row(dc: HDC, r: RECT, row: &catalog::Repo, check: Check) {
     SelectObject(dc, kept_font(12, 400, ui_face()) as _);
     if full {
         text(dc, &row.parent, rc(left, y, x - sc(8), y + sc(21)), pal().dim, DT_LEFT);
-        let ink = pal().dim;
-        fill(dc, rc(x, y - sc(5), x + sc(1), y + sc(6)), ink, 0);
-        fill(dc, rc(x, y, x + sc(8), y + sc(1)), ink, 0);
-        fill(dc, rc(x + sc(7), y - sc(5), x + sc(8), y), ink, 0);
-        for (dx, dy) in [(0, -5), (0, 5), (7, -5)] {
-            let (cx, cy) = (x + sc(dx), y + sc(dy));
-            fill(dc, rc(cx - sc(2), cy - sc(2), cx + sc(2), cy + sc(2)), ink, sc(2));
-        }
+        fork(dc, x, y, pal().dim);
         text(dc, &branch, rc(x + sc(17), r.top, end, r.bottom), pal().text, DT_LEFT);
     } else {
         text(dc, &branch, rc(left, y, end, y + sc(21)), pal().dim, DT_LEFT);
     }
     fill(dc, rc(r.left + sc(8), r.bottom - 1, right, r.bottom), pal().line, 0);
+}
+
+pub(super) unsafe fn fork(dc: HDC, x: i32, y: i32, ink: u32) {
+    fill(dc, rc(x, y - sc(5), x + sc(1), y + sc(6)), ink, 0);
+    fill(dc, rc(x, y, x + sc(8), y + sc(1)), ink, 0);
+    fill(dc, rc(x + sc(7), y - sc(5), x + sc(8), y), ink, 0);
+    for (dx, dy) in [(0, -5), (0, 5), (7, -5)] {
+        let (cx, cy) = (x + sc(dx), y + sc(dy));
+        fill(dc, rc(cx - sc(2), cy - sc(2), cx + sc(2), cy + sc(2)), ink, sc(2));
+    }
 }

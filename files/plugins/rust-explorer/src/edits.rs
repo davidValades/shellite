@@ -26,6 +26,7 @@ pub(super) fn update_search_hint() {
 /// Address box in search mode: empty, a grey hint says what typing does (a "?" in front still works, for those used to it).
 pub(super) fn search_focus() {
     if crate::repos::focus_search(None) { return; }
+    crate::repos::project::files();
     let edit = ST.with_borrow(|st| st.edit);
     ui::set_asking(true);
     unsafe {

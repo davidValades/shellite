@@ -77,7 +77,7 @@ pub unsafe fn paint_status(h: HWND) {
             (s, 0) => format!("{}  \u{00B7}  {}", items_text(n), selected(s)),
             (s, b) => format!("{}  \u{00B7}  {}  \u{00B7}  {}", items_text(n), selected(s), size_text(b)),
         };
-        let left = crate::jobs::status_text().unwrap_or(left); // a copy, packing or unpacking in progress
+        let left = crate::jobs::status_text().or_else(crate::repos::project::footer).unwrap_or(left);
         let by = [
             t!("Имя", "Name", ar: "الاسم", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre", fr: "Nom", tr: "Ad", tw: "名稱", ko: "이름", uk: "Ім'я", de: "Name", pl: "Nazwa"),
             t!("Дата", "Date", ar: "التاريخ", ja: "日付", pt: "Data", zh: "日期", es: "Fecha", de: "Datum", tr: "Tarih", tw: "日期", ko: "날짜", uk: "Дата", pl: "Data"),
@@ -91,15 +91,11 @@ pub unsafe fn paint_status(h: HWND) {
         text(dc, &left, rc(strip.left + sc(14), strip.top, strip.right / 2, strip.bottom), pal().dim, DT_LEFT);
         if crate::repos::count().is_some() {
             text(dc, &crate::repos::root().to_string_lossy(), rc(strip.right / 2, strip.top, strip.right - sc(14), strip.bottom), pal().dim, DT_RIGHT);
+        } else if crate::repos::project::browsing() {
+            text(dc, &crate::repos::project::root_label(), rc(strip.right / 2, strip.top, strip.right - sc(14), strip.bottom), pal().dim, DT_RIGHT);
         } else if !drives {
             let r = rc(strip.right / 2 + sc(6), strip.top, strip.right - sc(14), strip.bottom);
-            crate::listing::git::with_label(|branch| {
-                if let Some(label) = branch.filter(|_| !searching()) {
-                    text(dc, label, r, mix(pal().text, pal().accent, 0.45), DT_RIGHT);
-                } else {
-                    text(dc, &right, r, pal().dim, DT_RIGHT);
-                }
-            });
+            text(dc, &right, r, pal().dim, DT_RIGHT);
         }
         SelectObject(dc, of);
     }

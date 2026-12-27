@@ -44,26 +44,81 @@ pub(super) fn executable() -> Option<PathBuf> {
 }
 
 pub(super) fn inspect(git: &Path, path: &Path, cancelled: &dyn Fn() -> bool) -> Option<Summary> {
-    const LIMIT: u64 = 4 * 1024 * 1024;
-    let mut child = Command::new(git)
-        .arg("-C").arg(path)
-        .args(["--no-optional-locks", "--no-lazy-fetch", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL",
-               "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal", "--ignore-submodules=all"])
+    parse(&run(git, path, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal", "--ignore-submodules=all"], cancelled)?.0)
+}
+
+fn command(git: &Path, path: &Path) -> Option<Command> {
+    // An incomplete .git must not make Git silently report the enclosing project's status.
+    let ceiling = env::join_paths([path.parent()?]).ok()?;
+    let mut run = Command::new(git);
+    run.arg("-C").arg(path)
+        .args(["--no-optional-locks", "--no-lazy-fetch", "--literal-pathspecs", "--no-pager",
+               "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL", "-c", "log.showSignature=false",
+               "-c", "core.quotepath=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false"])
+        .env("GIT_CEILING_DIRECTORIES", ceiling)
         .env("GIT_TERMINAL_PROMPT", "0").env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
-        .stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+        .stdin(Stdio::null()).stderr(Stdio::null());
+    Some(run)
+}
+
+/// The filters a repository brings in its own configuration. Git would run them to compare a file, so looking at a
+/// downloaded folder could start a program of its author. Those of the user, such as Git LFS, are not among them.
+fn own_filters(git: &Path, path: &Path) -> Option<Vec<String>> {
+    let out = command(git, path)?.args(["config", "--show-scope", "--name-only", "-z", "--get-regexp", r"^filter\."]).output().ok()?;
+    match out.status.code() {
+        Some(0) => {}
+        Some(1) => return Some(Vec::new()), // none at all
+        _ => return None,
+    }
+    let fields: Vec<_> = out.stdout.strip_suffix(&[0])?.split(|&b| b == 0).collect();
+    let mut found = Vec::new();
+    for pair in fields.chunks(2) {
+        let [scope, name] = pair else { return None };
+        if matches!(*scope, b"system" | b"global") { continue; }
+        let filter = std::str::from_utf8(name).ok()?.rsplit_once('.')?.0.to_owned();
+        if !found.contains(&filter) { found.push(filter); }
+    }
+    Some(found)
+}
+
+// Bound both the time and the captured bytes. Only previews may be partial.
+pub(super) fn run(git: &Path, path: &Path, args: &[&str], cancelled: &dyn Fn() -> bool) -> Option<(Vec<u8>, bool)> {
+    let preview = matches!(args.first(), Some(&"diff" | &"show"));
+    let limit = if preview { 512 * 1024 } else { 4 * 1024 * 1024 };
+    if cancelled() { return None; }
+    let mut git_command = command(git, path)?;
+    git_command.args(args).stdout(Stdio::piped());
+    if matches!(args.first(), Some(&"status" | &"diff")) {
+        let mut count = 0;
+        for filter in own_filters(git, path)? {
+            for (key, value) in [("clean", ""), ("process", ""), ("required", "false")] {
+                git_command.env(format!("GIT_CONFIG_KEY_{count}"), format!("{filter}.{key}")).env(format!("GIT_CONFIG_VALUE_{count}"), value);
+                count += 1;
+            }
+        }
+        if count > 0 { git_command.env("GIT_CONFIG_COUNT", count.to_string()); }
+    }
+    let mut child = git_command.spawn().ok()?;
     let out = child.stdout.take()?;
     // Drain in parallel: a full pipe must not keep a large working tree blocked until the timeout.
     let reader = std::thread::Builder::new().spawn(move || {
         let mut data = Vec::new();
-        out.take(LIMIT + 1).read_to_end(&mut data).ok()?;
-        (data.len() as u64 <= LIMIT).then(|| parse(&data)).flatten()
+        out.take(limit + 1).read_to_end(&mut data).ok()?;
+        Some(data)
     });
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(exit)) if exit.success() => return reader.ok()?.join().ok()?,
-            Ok(Some(_)) => return None,
+            Ok(Some(exit)) => {
+                let mut data = reader.ok()?.join().ok()??;
+                if data.len() as u64 > limit {
+                    data.pop();
+                    return preview.then_some((data, true));
+                }
+                let differences = args.contains(&"--no-index") && exit.code() == Some(1);
+                return (exit.success() || differences).then_some((data, false));
+            }
             Ok(None) if reader.is_ok() && !cancelled() && start.elapsed() < Duration::from_secs(5) => {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -81,6 +136,48 @@ mod tests {
         let data = b"# branch.head feature/x\x00# branch.ab +3 -2\x001 MM file\x002 R. dest\x00? original\x00? new\xff\x00u UU conflict\x00";
         assert_eq!(parse(data), Some(Summary { changed: 4, conflicts: 1, ahead: 3, behind: 2 }));
     }
+    #[test]
+    fn incomplete_nested_checkout_does_not_inherit_the_outer_status() {
+        let Some(git) = executable() else { return };
+        let outer = env::temp_dir().join(format!("shellite-outer-{}", std::process::id()));
+        std::fs::create_dir(&outer).unwrap();
+        let inner = outer.join("inner");
+        for dir in [outer.join(".git/objects"), outer.join(".git/refs"), inner.join(".git")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for path in [&outer, &inner] {
+            std::fs::write(path.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+        let parent = inspect(&git, &outer, &|| false);
+        let child = inspect(&git, &inner, &|| false);
+        std::fs::remove_dir_all(outer).unwrap();
+        assert!(parent.is_some());
+        assert_eq!(child, None);
+    }
+
+    #[test]
+    fn a_filter_of_the_repository_itself_never_runs() {
+        let Some(git) = executable() else { return };
+        let root = env::temp_dir().join(format!("shellite-filter-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let own = |args: &[&str]| assert!(Command::new(&git).arg("-C").arg(&root).args(args).creation_flags(0x08000000).output().unwrap().status.success());
+        own(&["init", "-q"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        own(&["-c", "core.autocrlf=false", "add", "a.txt"]);
+        std::fs::write(root.join(".gitattributes"), "* filter=a.b=c\n").unwrap();
+        // Both straight in the configuration and by way of a file it includes.
+        std::fs::write(root.join(".git/more"), "[filter \"a.b=c\"]\n\tclean = echo ran > ran.txt; cat\n\trequired = true\n").unwrap();
+        own(&["config", "include.path", "more"]);
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        let summary = inspect(&git, &root, &|| false);
+        let diff = run(&git, &root, &["diff", "--", "a.txt"], &|| false);
+        let ran = root.join("ran.txt").exists();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!ran);
+        assert_eq!(summary.map(|s| s.changed), Some(2)); // a.txt and .gitattributes
+        assert!(String::from_utf8_lossy(&diff.unwrap().0).contains("+two"));
+    }
+
     #[test]
     fn incomplete_output_is_not_clean() {
         assert_eq!(parse(b""), None);

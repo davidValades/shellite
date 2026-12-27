@@ -15,7 +15,8 @@ const WAIT: std::time::Duration = std::time::Duration::from_millis(60);
 /// What the reader sends back in `WM_ROWS`.
 pub(crate) enum Answer {
     Opened(Opened), Again(Again), Changed(refresh::Changed), Gone(View), Recent(finding::Recent), Found(finding::Found),
-    Branch(PathBuf, Option<String>),
+    Branch(PathBuf, Option<(PathBuf, String)>),
+    Project(u64, crate::repos::project::Content),
     Repos(crate::repos::Update),
     Capacity(ui::Capacities),
 }
@@ -198,6 +199,7 @@ pub(crate) fn answered(h: HWND, a: Answer) {
         Answer::Found(f) => finding::drives_searched(h, f),
         Answer::Branch(dir, branch) => super::git::received(h, dir, branch),
         Answer::Repos(update) => crate::repos::received(h, update),
+        Answer::Project(id, data) => crate::repos::project::received(h, id, data),
         Answer::Capacity(batch) => refresh::capacity_ready(batch),
     }
 }

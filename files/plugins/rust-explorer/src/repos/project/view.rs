@@ -1,0 +1,309 @@
+use super::*;
+use ui::{fill, text, mix, kept_font, ui_face};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent};
+
+const TABS: [Tab; 3] = [Tab::Files, Tab::Changes, Tab::History];
+pub(super) fn name(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Files => t!("Файлы", "Files", es: "Archivos"),
+        Tab::Changes => t!("Изменения", "Changes", es: "Cambios"),
+        Tab::History => t!("История", "History", es: "Historial"),
+    }
+}
+
+pub(super) fn header() -> i32 { sc(44) }
+fn tab_width(w: i32) -> i32 { ((w - sc(16)) / 3).clamp(1, sc(116)) }
+fn start(p: &Project) -> i32 { header() + sc(if p.detail { 44 } else { 6 }) }
+fn height(p: &Project) -> i32 { sc(if p.detail { 21 } else if TAB.get() == Tab::History { 62 } else { 48 }) }
+fn visible(p: &Project, r: RECT) -> usize { ((r.bottom - start(p)) / height(p)).max(1) as usize }
+unsafe fn client(h: HWND) -> RECT {
+    let mut r = RECT::default();
+    GetClientRect(h, &mut r);
+    r
+}
+
+pub(super) unsafe fn create(h: HWND) -> HWND {
+    let inst = GetModuleHandleW(ptr::null());
+    let class = w("ShelliteGitProject");
+    RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: class.as_ptr(),
+        hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW), ..Default::default() });
+    let win = CreateWindowExW(0, class.as_ptr(), w("Git").as_ptr(), WS_CHILD | WS_VSCROLL, 0, 0, 0, 0,
+        h, ptr::null_mut(), inst, ptr::null());
+    if !win.is_null() {
+        let light = winrust_common::style::style().light();
+        SetWindowTheme(win, w(if light { "Explorer" } else { "DarkMode_Explorer" }).as_ptr(), ptr::null());
+    }
+    win
+}
+
+pub(super) unsafe fn sync(h: HWND) {
+    let r = client(h);
+    let bar = PROJECT.with_borrow_mut(|p| {
+        let page = visible(p, r);
+        p.top = p.top.min(p.len().saturating_sub(page));
+        SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_POS | SIF_PAGE,
+            nMax: p.len().saturating_sub(1) as i32, nPage: page as u32, nPos: p.top as i32, ..Default::default() }
+    });
+    SetScrollInfo(h, SB_VERT, &bar, 1);
+    InvalidateRect(h, ptr::null(), 0);
+}
+
+pub(super) unsafe fn step(h: HWND, vk: u32) {
+    let r = client(h);
+    PROJECT.with_borrow_mut(|p| {
+        let page = visible(p, r);
+        let last = p.len().saturating_sub(1);
+        let pos = if p.detail { p.top } else { p.selected };
+        let next = match vk {
+            0x24 => 0, 0x23 => last,
+            0x21 => pos.saturating_sub(page), 0x22 => (pos + page).min(last),
+            0x26 => pos.saturating_sub(1), 0x28 => (pos + 1).min(last),
+            0x25 if p.detail => { p.column = p.column.saturating_sub(12); return; }
+            0x27 if p.detail => {
+                let max = p.patch.width;
+                p.column = (p.column + 12).min(max.saturating_sub(12));
+                return;
+            }
+            _ => return,
+        };
+        if p.detail { p.top = next; }
+        else { p.selected = next; p.top = p.top.clamp((next + 1).saturating_sub(page), next); }
+        p.hot = None;
+    });
+    sync(h);
+}
+
+fn hit(p: &Project, y: i32) -> Option<usize> {
+    if y < start(p) || p.detail { return None; }
+    let i = p.top + ((y - start(p)) / height(p)) as usize;
+    (i < p.len()).then_some(i)
+}
+
+unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let x = lp as i16 as i32;
+    let y = (lp >> 16) as i16 as i32;
+    match m {
+        WM_PAINT => paint_frame(h, |dc, r| PROJECT.with_borrow(|p| draw(dc, r, p))),
+        WM_ERASEBKGND => return 1,
+        WM_SIZE => sync(h),
+        WM_LBUTTONUP => {
+            if y < header() {
+                if x >= sc(8) {
+                    let i = ((x - sc(8)) / tab_width(client(h).right)) as usize;
+                    if let Some(tab) = TABS.get(i) { switch(*tab); }
+                }
+            } else if browsing() {
+                SetFocus(h);
+                if PROJECT.with_borrow(|p| p.detail && y < start(p)) { back(); }
+                else if let Some(i) = PROJECT.with_borrow(|p| hit(p, y)) { open(i); }
+            }
+        }
+        WM_MOUSEMOVE | ui::WM_MOUSELEAVE => {
+            let hot = if m == WM_MOUSEMOVE {
+                TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
+                PROJECT.with_borrow(|p| hit(p, y))
+            } else { None };
+            if PROJECT.with_borrow_mut(|p| std::mem::replace(&mut p.hot, hot)) != hot { InvalidateRect(h, ptr::null(), 0); }
+        }
+        WM_MOUSEWHEEL | WM_VSCROLL if browsing() => {
+            let r = client(h);
+            PROJECT.with_borrow_mut(|p| {
+                let top = p.top as i32;
+                let page = visible(p, r) as i32;
+                let next = if m == WM_MOUSEWHEEL {
+                    let (steps, rest) = wheel_steps(p.wheel, (wp >> 16) as i16 as i32 * 3);
+                    p.wheel = rest;
+                    top - steps
+                } else {
+                    match wp as u16 as i32 {
+                        SB_LINEUP => top - 1, SB_LINEDOWN => top + 1,
+                        SB_PAGEUP => top - page, SB_PAGEDOWN => top + page,
+                        SB_THUMBTRACK | SB_THUMBPOSITION => {
+                            let mut info = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_TRACKPOS, ..Default::default() };
+                            GetScrollInfo(h, SB_VERT, &mut info);
+                            info.nTrackPos
+                        }
+                        SB_TOP => 0, SB_BOTTOM => p.len() as i32, _ => top,
+                    }
+                };
+                p.top = next.max(0) as usize;
+                p.hot = None;
+            });
+            sync(h);
+        }
+        WM_XBUTTONUP if wp >> 16 == 1 && PROJECT.with_borrow(|p| p.detail) => back(),
+        WM_XBUTTONUP => nav(GetParent(h), wp >> 16 == 1),
+        WM_DESTROY => { cancel(); release_frame(); }
+        _ => return DefWindowProcW(h, m, wp, lp),
+    }
+    0
+}
+
+unsafe fn font(dc: HDC, size: i32, bold: bool) {
+    SelectObject(dc, kept_font(size, if bold { 600 } else { 400 }, ui_face()) as _);
+}
+unsafe fn icon(dc: HDC, glyph: &str, r: RECT, color: u32) {
+    SelectObject(dc, kept_font(15, 400, winrust_common::style::icon_face()) as _);
+    text(dc, glyph, r, color, DT_CENTER);
+}
+fn link() -> u32 { mix(pal().text, pal().accent, if winrust_common::style::style().light() { 0.7 } else { 0.5 }) }
+fn green() -> u32 { if winrust_common::style::style().light() { 0x337219 } else { 0x71C051 } }
+unsafe fn draw(dc: HDC, r: RECT, p: &Project) {
+    let bg = ui::listbg();
+    fill(dc, r, bg, 0);
+    SetBkMode(dc, TRANSPARENT as i32);
+    let old = SelectObject(dc, kept_font(13, 400, ui_face()) as _);
+    let width = tab_width(r.right);
+    let bottom = header();
+    fill(dc, rc(0, bottom - 1, r.right, bottom), pal().line, 0);
+    for (i, tab) in TABS.into_iter().enumerate() {
+        let x = sc(8) + width * i as i32;
+        let active = TAB.get() == tab;
+        let color = if active { pal().text } else { pal().dim };
+        let with_icon = width >= sc(103);
+        if with_icon { icon(dc, ["\u{E8B7}", "\u{E70F}", "\u{E81C}"][i], rc(x, 0, x + sc(34), bottom), color); }
+        font(dc, 13, active);
+        text(dc, name(tab), rc(x + if with_icon { sc(34) } else { 0 }, 0, x + width, bottom), color, if with_icon { DT_LEFT } else { DT_CENTER });
+        if active { fill(dc, rc(x + sc(4), bottom - sc(3), x + width - sc(6), bottom), pal().accent, sc(2)); }
+    }
+    let right = r.right - sc(18);
+    let room = right - sc(20) - width * 3;
+    if room > sc(76) {
+        font(dc, 12, true);
+        let mut size = RECT::default();
+        DrawTextW(dc, w(&p.branch).as_ptr(), -1, &mut size, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        let left = right - (size.right + sc(42)).min(room);
+        fill(dc, rc(left, sc(9), right, sc(35)), mix(bg, pal().accent, 0.12), sc(8));
+        super::super::view::fork(dc, left + sc(12), sc(22), link());
+        text(dc, &p.branch, rc(left + sc(29), 0, right - sc(8), bottom), link(), DT_LEFT);
+    }
+    if browsing() { body(dc, r, p); }
+    SelectObject(dc, old);
+}
+
+unsafe fn body(dc: HDC, r: RECT, p: &Project) {
+    let start = start(p);
+    if p.detail {
+        icon(dc, "\u{E72B}", rc(sc(10), header(), sc(46), start), link());
+        if let Some(item) = p.rows.get(p.selected) {
+            font(dc, 14, true);
+            let stats = p.patch.added + p.patch.removed > 0 && !p.patch.clipped;
+            let end = r.right - sc(if stats { 126 } else { 16 });
+            text(dc, item.title(), rc(sc(50), header(), end, start), pal().text, DT_LEFT);
+            if stats {
+                font(dc, 13, true);
+                text(dc, &format!("+{}", p.patch.added), rc(end, header(), end + sc(52), start), green(), DT_RIGHT);
+                text(dc, &format!("−{}", p.patch.removed), rc(end + sc(56), header(), r.right - sc(20), start), red(), DT_RIGHT);
+            }
+        }
+        fill(dc, rc(0, start - 1, r.right, start), pal().line, 0);
+    }
+    if p.len() == 0 {
+        let message = if p.loading { t!("Загрузка…", "Loading…", es: "Cargando…") }
+            else if p.failed && p.detail { t!("Нет просмотра", "Preview unavailable", es: "Vista previa no disponible") }
+            else if p.failed { t!("Ошибка Git", "Cannot read Git data", es: "No se pudo leer Git") }
+            else if p.detail { t!("Нет различий", "No differences", es: "Sin diferencias") }
+            else if TAB.get() == Tab::History { t!("Нет коммитов", "No commits yet", es: "Todavía no hay commits") }
+            else { t!("Нет изменений", "No local changes", es: "Sin cambios locales") };
+        font(dc, 14, false);
+        text(dc, message, rc(0, start, r.right, start + sc(90)), pal().dim, DT_CENTER);
+    }
+    for i in p.top..(p.top + visible(p, r) + 1).min(p.len()) {
+        let top = start + (i - p.top) as i32 * height(p);
+        let row = rc(sc(10), top, r.right - sc(10), top + height(p));
+        if p.detail { line(dc, row, &p.patch.lines[i], p.column); continue; }
+        if i == p.selected || p.hot == Some(i) {
+            let color = if i == p.selected { mix(ui::listbg(), pal().accent, 0.11) } else { pal().hover };
+            fill(dc, rc(row.left, top + sc(2), row.right, row.bottom - sc(2)), color, sc(7));
+        }
+        entry(dc, row, &p.rows[i]);
+        fill(dc, rc(sc(18), row.bottom - 1, row.right - sc(8), row.bottom), pal().line, 0);
+    }
+}
+
+unsafe fn entry(dc: HDC, r: RECT, item: &Item) {
+    let y = (r.top + r.bottom) / 2;
+    let left = r.left + sc(44);
+    let right = r.right - sc(12);
+    let wide = right > sc(510);
+    match item {
+        Item::File { path, old, code, staged } => {
+            let (symbol, color) = match code {
+                b'?' => ("?", green()), b'A' => ("A", green()), b'D' => ("D", ui::error_red()),
+                b'U' => ("!", ui::error_red()), b'R' => ("R", link()), b'C' => ("C", link()),
+                _ => ("M", if winrust_common::style::style().light() { 0x005987 } else { 0x53BFE3 }),
+            };
+            let tag = match code {
+                b'?' => t!("Новый", "Untracked", es: "Sin seguimiento"),
+                b'U' => t!("Конфликт", "Conflict", es: "En conflicto"),
+                _ if *staged => t!("В индексе", "Staged", es: "Preparado"),
+                _ => t!("Изменён", "Unstaged", es: "Sin preparar"),
+            };
+            font(dc, 14, true);
+            text(dc, symbol, rc(r.left, r.top, left, r.bottom), color, DT_CENTER);
+            let pill = rc(right - sc(116), y - sc(12), right, y + sc(12));
+            fill(dc, pill, mix(ui::listbg(), color, 0.12), sc(12));
+            font(dc, 12, true);
+            text(dc, tag, pill, color, DT_CENTER);
+            let (parent, file) = path.rsplit_once('/').unwrap_or(("", path));
+            let folder = old.as_deref().unwrap_or(parent);
+            let end = pill.left - sc(8);
+            font(dc, 14, true);
+            text(dc, if file.is_empty() { path } else { file }, rc(left, r.top, end, if folder.is_empty() { r.bottom } else { y + sc(3) }), pal().text, DT_LEFT);
+            if !folder.is_empty() {
+                font(dc, 12, false);
+                text(dc, folder, rc(left, y, end, r.bottom - sc(2)), pal().dim, DT_LEFT);
+            }
+        }
+        Item::Commit { hash, author, date, subject } => {
+            let x = r.left + sc(22);
+            fill(dc, rc(x, r.top, x + sc(1), r.bottom), pal().line, 0);
+            fill(dc, rc(x-sc(5), y-sc(5), x+sc(5), y+sc(5)), link(), sc(5));
+            fill(dc, rc(x-sc(3), y-sc(3), x+sc(3), y+sc(3)), ui::listbg(), sc(3));
+            let end = if wide { right - sc(100) } else { right };
+            font(dc, 14, true);
+            text(dc, subject, rc(left, y - sc(22), end, y), pal().text, DT_LEFT);
+            font(dc, 12, false);
+            let meta = if wide { format!("{author}  ·  {date}") } else { format!("{}  ·  {date}  ·  {author}", &hash[..8]) };
+            text(dc, &meta, rc(left, y, end, y + sc(22)), pal().dim, DT_LEFT);
+            if wide {
+                let badge = rc(right - sc(86), y - sc(13), right, y + sc(13));
+                fill(dc, badge, pal().active, sc(7));
+                SelectObject(dc, kept_font(13, 400, "Consolas") as _);
+                text(dc, &hash[..8], badge, link(), DT_CENTER);
+            }
+        }
+        _ => { font(dc, 13, true); text(dc, item.title(), r, link(), DT_CENTER); }
+    }
+}
+
+fn red() -> u32 { if winrust_common::style::style().light() { ui::error_red() } else { 0x8585ff } }
+
+unsafe fn line(dc: HDC, r: RECT, line: &data::Line, column: usize) {
+    let code = line.old.is_some() || line.new.is_some();
+    let (color, tint) = match (line.old, line.new) {
+        (None, None) if line.file => (pal().text, 0.09),
+        (None, None) if line.text.starts_with("@@") => (link(), 0.12),
+        (None, Some(_)) => (green(), 0.13),
+        (Some(_), None) => (red(), 0.12),
+        (Some(_), Some(_)) => (pal().text, 0.0),
+        _ => (pal().dim, 0.0),
+    };
+    if tint > 0.0 { fill(dc, r, mix(ui::listbg(), color, tint), 0); }
+    let mut left = r.left + sc(10);
+    if code {
+        SelectObject(dc, kept_font(12, 400, "Consolas") as _);
+        for n in [line.old, line.new] {
+            if let Some(n) = n {
+                text(dc, &n.to_string(), rc(left, r.top, left + sc(38), r.bottom), pal().dim, DT_RIGHT);
+            }
+            left += sc(44);
+        }
+        fill(dc, rc(left, r.top, left + 1, r.bottom), pal().line, 0);
+        left += sc(12);
+    }
+    let mut chars = line.text.chars();
+    if column > 0 && code { chars.nth(column - 1); }
+    if line.file { font(dc, 13, true); } else { SelectObject(dc, kept_font(14, 400, "Consolas") as _); }
+    text(dc, chars.as_str(), rc(left, r.top, r.right, r.bottom), color, DT_LEFT);
+}

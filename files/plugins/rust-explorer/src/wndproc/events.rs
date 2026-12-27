@@ -4,6 +4,7 @@ use super::*;
 
 pub(crate) unsafe fn dispatch_loop_key(msg: &MSG, list: HWND) -> bool {
     if crate::repos::key(msg) { return true; }
+    if crate::repos::project::key(msg) { return true; }
     if desk() && desk::context_key(msg) { return true; }
     // Shift+F10 arrives as WM_SYSKEYDOWN, which the list never reports as LVN_KEYDOWN: open the same menu as VK_APPS.
     // Only the list or the window itself: while an edit has focus its own menu must stay untouched (#670).
@@ -136,7 +137,7 @@ pub(super) unsafe fn on_go(h: HWND, wp: WPARAM) -> LRESULT {
         }
     }
     SetWindowTextW(edit, w(&address_text(&cur_dir())).as_ptr()); // also undoes a bad path / Esc
-    SetFocus(list);
+    SetFocus(crate::repos::focus_target(list));
     0
 }
 

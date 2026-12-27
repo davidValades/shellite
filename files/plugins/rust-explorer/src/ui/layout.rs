@@ -84,9 +84,10 @@ pub(crate) fn layout(cw: i32, n: usize) -> Layout {
         rc(x - bs, by0, x, by1)
     };
     let more = if slots == 0 { rc(0, by0, cw, by1) } else { take_right(1) };
-    let view = take_right(7);
+    let git = crate::repos::project::browsing();
+    let view = if git || ST.with(|s| s.try_borrow().is_ok_and(|s| crate::repos::is(&s.dir))) { hidden } else { take_right(7) };
     let search = take_right(3);
-    let can_new = ST.with(|s| s.try_borrow().is_ok_and(|s| can_create(&s.dir)));
+    let can_new = !git && ST.with(|s| s.try_borrow().is_ok_and(|s| can_create(&s.dir)));
     let start = left + gap;
     let reserve = if separate_address(cw) { 0 } else { sc(200) };
     let new = if can_new && slots >= 8 {

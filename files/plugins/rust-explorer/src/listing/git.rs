@@ -6,23 +6,18 @@ use windows_sys::Win32::{Foundation::HWND, Storage::FileSystem::{FILE_ATTRIBUTE_
 #[derive(Default)]
 struct State {
     shown: PathBuf,
-    label: Option<String>,
     running: bool,
     pending: Option<PathBuf>,
 }
 
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 
-pub(crate) fn with_label(f: impl FnOnce(Option<&str>)) {
-    STATE.with_borrow(|s| f(s.label.as_deref()));
-}
-
 pub(crate) fn refresh(h: HWND, dir: &Path) {
     let local = dir.is_absolute() && super::poll::network_path(dir, ui::known_local_drive) == Some(false) && !ui::searching();
+    crate::repos::project::leaving(h, local.then_some(dir));
     let start = STATE.with_borrow_mut(|s| {
         if local && s.running && s.shown == dir { return false; }
         if s.shown != dir || !local {
-            s.label = None;
             s.shown = dir.to_owned();
         }
         // A fast sequence of folder changes leaves at most the last one waiting.
@@ -36,20 +31,21 @@ fn next(h: HWND) {
     let Some(dir) = STATE.with_borrow_mut(|s| s.pending.take()) else { return };
     let hw = h as isize;
     let started = std::thread::Builder::new().name("folder-branch".into()).spawn(move || {
-        let label = branch(&dir).map(|name| format!("Git  ·  {name}"));
-        let _ = wm::ROWS.post(hw, super::Answer::Branch(dir, label));
+        let project = branch(&dir);
+        let _ = wm::ROWS.post(hw, super::Answer::Branch(dir, project));
     }).is_ok();
     STATE.with_borrow_mut(|s| s.running = started);
 }
 
-pub(super) fn received(h: HWND, dir: PathBuf, label: Option<String>) {
+pub(super) fn received(h: HWND, dir: PathBuf, project: Option<(PathBuf, String)>) {
     let changed = STATE.with_borrow_mut(|s| {
         s.running = false;
-        if dir != s.shown || s.pending.is_some() || s.label == label { return false; }
-        s.label = label;
-        true
+        dir == s.shown && s.pending.is_none()
     });
-    if changed { unsafe { ui::status_dirty(h) }; }
+    if changed {
+        if !ui::searching() && dir == crate::cur_dir() { crate::repos::project::detected(h, dir, project); }
+        unsafe { ui::status_dirty(h) };
+    }
     next(h);
 }
 
@@ -71,13 +67,13 @@ fn drive(path: &Path) -> Option<u8> {
     }
 }
 
-fn branch(dir: &Path) -> Option<String> {
+fn branch(dir: &Path) -> Option<(PathBuf, String)> {
     // Even identifying an archive can touch disk, so do that on the worker too.
     if crate::zipx::split_zip(dir).is_some() { return None; }
     for root in dir.ancestors() {
         let marker = root.join(".git");
         let Ok(meta) = fs::symlink_metadata(&marker) else { continue };
-        return at_marker(root, marker, meta);
+        return at_marker(root, marker, meta).map(|name| (root.to_path_buf(), name));
     }
     None
 }
@@ -130,11 +126,11 @@ mod tests {
         fs::create_dir(&sub).unwrap();
         fs::create_dir(&git).unwrap();
         fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        assert_eq!(branch(&sub).as_deref(), Some("main"));
+        assert_eq!(branch(&sub), Some((root.clone(), "main".into())));
         fs::create_dir(git.join("worktree")).unwrap();
         fs::write(git.join("worktree/HEAD"), "ref: refs/heads/side\n").unwrap();
         fs::write(sub.join(".git"), "gitdir: ../.git/worktree\n").unwrap();
-        assert_eq!(branch(&sub).as_deref(), Some("side"));
+        assert_eq!(branch(&sub), Some((sub.clone(), "side".into())));
         fs::write(sub.join(".git"), "gitdir: //example.invalid/share\n").unwrap();
         assert_eq!(branch(&sub), None);
         fs::remove_dir_all(root).unwrap();
