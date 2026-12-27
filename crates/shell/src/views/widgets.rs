@@ -85,7 +85,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
             title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
             big(ui, &mut a, v, tr("in use"));
-            ui.button(foot, None, tr("Keep the basics…"), Kind::Primary, Act::Basics);
+            // The name is the same in every language, like the command it takes after.
+            ui.button(foot, None, "Clean…", Kind::Primary, Act::Basics).detail = tr("Choose which programs to close").into();
             ui.out.body = Some((a, 34.0 + TOP as f32 * 38.0));
         }
         Island::Cpu => {
@@ -642,7 +643,7 @@ fn basics(ui: &mut Ui, mut a: Rect, mut foot: Rect, b: &Basics) {
             ui.out.body = Some((a, OPEN * b.rows.len() as f32))
         }
     } else {
-        title(ui, &mut a, tr("Keep the basics"), tr("Choose what to close"));
+        title(ui, &mut a, "Clean", tr("Choose which programs to close"));
         let n = b.rows.iter().filter(|p| p.checked).count();
         let cancel = foot.cut_left(110.0);
         foot.cut_left(8.0);
