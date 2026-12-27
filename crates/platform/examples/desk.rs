@@ -86,15 +86,6 @@ fn main() {
         RegisterClassW(&class);
         let h = CreateWindowExW(Default::default(), w!("DeskTry"), w!("Desk"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 900, 700, None, None, None, None).expect("window");
         let icons = Icons::new(h).expect("icons");
-        unsafe extern "system" fn prop(h: HWND, name: PCWSTR, v: HANDLE, _: usize) -> BOOL {
-            unsafe {
-                let mut words = [0usize; 1];
-                let ok = windows::Win32::System::Diagnostics::Debug::ReadProcessMemory(windows::Win32::System::Threading::GetCurrentProcess(), v.0, words.as_mut_ptr().cast(), 8, None).is_ok();
-                let n = if (name.0 as usize) < 0x10000 { format!("#{}", name.0 as usize) } else { name.to_string().unwrap_or_default() };
-                println!("prop {:?} {n} {:?} {ok} {:x}", h, v, words[0]);
-            }
-            true.into()
-        }
         desk_menu::begin(&icons);
         if let (Some(dir), Some(desk)) = (pictures, desk) {
             let (view, main) = (id(icons.window), id(h));
@@ -201,7 +192,7 @@ fn main() {
                 std::fs::write(&from, "try").unwrap();
                 let run = || -> Result<DROPEFFECT> {
                     let o: IDataObject = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(from.as_path()), None)?.BindToHandler(None, &BHID_DataObject)?;
-                    let t: IDropTarget = icons.view().GetItemObject(SVGIO_BACKGROUND)?;
+                    let t: IDropTarget = SHGetDesktopFolder()?.CreateViewObject(icons.window)?;
                     let (at, mut e) = (POINTL { x: 700, y: 500 }, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
                     t.DragEnter(&o, MK_RBUTTON, at, &mut e)?;
                     e = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
@@ -210,7 +201,7 @@ fn main() {
                 };
                 println!("dropped {:?}", run());
                 for h in [Some(icons.window), FindWindowExW(Some(icons.window), None, w!("SysListView32"), None).ok()].into_iter().flatten() {
-                    let t: IDropTarget = icons.view().GetItemObject(SVGIO_BACKGROUND).unwrap();
+                    let t: IDropTarget = SHGetDesktopFolder().and_then(|f| f.CreateViewObject(icons.window)).unwrap();
                     let r = RegisterDragDrop(h, &t);
                     println!("register {h:?} {r:?}");
                     if r.is_ok() {
