@@ -1028,6 +1028,7 @@ impl App {
 
     pub fn key(&mut self, k: keys::Key) {
         use keys::Key;
+        use smooth_core::desktops::Command;
         let toggle = |a: &mut App, w: What, any: bool| {
             let here = a.here();
             let open = a.shown.panel.as_ref().filter(|_| !a.soft).map(|p| (&p.what, p.monitor));
@@ -1082,6 +1083,10 @@ impl App {
                 }
             }
             Key::Desktop => self.show_desktop(),
+            Key::CreateDesktop => self.workspace(Command::Create),
+            Key::PreviousDesktop => self.workspace(Command::Left),
+            Key::NextDesktop => self.workspace(Command::Right),
+            Key::CloseDesktop => self.workspace(Command::Close),
             Key::Throw(right) => {
                 let h = wins::foreground();
                 if self.st.wins.iter().any(|w| w.hwnd == h) {

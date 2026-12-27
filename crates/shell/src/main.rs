@@ -115,6 +115,10 @@ fn run(trial: bool) {
             _ => std::thread::sleep(Duration::from_millis(50)),
         }
     }
+    // Only the instance that owns the data folder may undo a previous hide.
+    if !trial {
+        smooth_platform::desktops::recover();
+    }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
     let how = app::Run { trial, hands_off: var("SMOOTH_TEST").is_some(), screens };

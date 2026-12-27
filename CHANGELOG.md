@@ -14,6 +14,9 @@ Not released yet.
 - A folder of a Git project opens like any other, with its branches on the right, however you got there.
 - From there one click shows what has changed, or a commit. The history shows where branches part and where they meet.
 - Looking at a repository never changes it, and never runs a program that came with it.
+- Several desktops when Shellite is your desktop: `Win`+`Ctrl`+`D` makes one, `Win`+`Ctrl`+`←` and `→` switch, `Win`+`Ctrl`+`F4` closes
+  the one you are on and hands its windows to its neighbour. `Win`+`Tab` shows the windows of the one you are on.
+- If Shellite ends or fails, the windows of the other desktops come back, all on one desktop.
 - A cleaner bar in the folders: cut, copy, paste and the rest are in the menu.
 - The folders look like the bar now. Light or dark, the colour and the transparency under Settings change them too, also those that
   are open. Whoever has picked a theme of their own in a folder keeps it.

@@ -11,6 +11,7 @@ pub mod desk_files;
 pub mod desk_icons;
 pub mod desk_menu;
 pub mod desktop;
+pub mod desktops;
 pub mod files;
 pub mod folders;
 pub mod image;

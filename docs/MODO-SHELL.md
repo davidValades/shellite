@@ -76,7 +76,7 @@ En la sesión real, con el valor `Shell` puesto y Explorer cerrado a mano: arran
 - Barras de otros programas que piden espacio en la pantalla (AppBar).
 - Programas de inicio de la Tienda y entradas `RunOnce` del equipo.
 - Copiar al empezar la disposición de iconos que tenía Explorer.
-- Escritorios virtuales en `Win+Tab`: solo muestra las ventanas abiertas.
+- Vista de los escritorios virtuales: `Win+Tab` solo muestra las ventanas del escritorio actual.
 
 ## Medición
 

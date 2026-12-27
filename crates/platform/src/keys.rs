@@ -38,6 +38,10 @@ pub enum Key {
     Files,
     Run,
     Desktop,
+    CreateDesktop,
+    PreviousDesktop,
+    NextDesktop,
+    CloseDesktop,
     Settings,
     /// Win+Shift+S.
     Snip,
@@ -284,9 +288,19 @@ impl Machine {
         }
         if self.win {
             let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
-            if !self.alt && ctrl && !self.shift && vk == 0x56 && on.win {
-                self.kept = true;
-                return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::Sound) };
+            if !self.alt && ctrl && !self.shift {
+                let key = match v {
+                    VK_V if on.win => Some(Key::Sound),
+                    VK_D if on.alone => Some(Key::CreateDesktop),
+                    VK_LEFT if on.alone => Some(Key::PreviousDesktop),
+                    VK_RIGHT if on.alone => Some(Key::NextDesktop),
+                    VK_F4 if on.alone => Some(Key::CloseDesktop),
+                    _ => None,
+                };
+                if let Some(k) = key {
+                    self.kept = true;
+                    return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(k) };
+                }
             }
             if !self.alt && !ctrl {
                 let k = match vk {
@@ -475,6 +489,20 @@ mod tests {
     const LWIN: u16 = VK_LWIN.0;
     const ALT: u16 = VK_LMENU.0;
     const TAB: u16 = VK_TAB.0;
+
+    #[test]
+    fn desktop_shortcuts_are_only_ours_without_explorer() {
+        for (vk, key) in [(VK_D, Key::CreateDesktop), (VK_LEFT, Key::PreviousDesktop), (VK_RIGHT, Key::NextDesktop), (VK_F4, Key::CloseDesktop)] {
+            for (first, second) in [(LWIN, VK_LCONTROL.0), (VK_RCONTROL.0, LWIN)] {
+                let events = [(first, true), (second, true), (vk.0, true), (vk.0, true), (second, false), (vk.0, false), (first, false)];
+                let native = run(&mut Machine::default(), &ALL, &events);
+                assert!(native.iter().all(|v| !v.swallow && v.key.is_none()));
+                let ours = run(&mut Machine::default(), &On { alone: true, win: false, ..ALL }, &events);
+                assert_eq!(ours.iter().filter_map(|v| v.key).collect::<Vec<_>>(), [key]);
+                assert!(ours[2].swallow && ours[3].swallow && ours[5].swallow);
+            }
+        }
+    }
 
     #[test]
     fn win_alone_opens_start_and_hides_it_from_windows() {
