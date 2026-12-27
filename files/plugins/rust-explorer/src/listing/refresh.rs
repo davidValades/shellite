@@ -12,8 +12,8 @@ use std::cell::Cell;
 use std::sync::atomic::AtomicU32;
 use std::time::{Duration, Instant, SystemTime};
 
-/// A fresh snapshot of the folder on screen; `print`: of its files' sizes and times.
-pub(crate) struct Changed { view: View, now: Option<SystemTime>, rows: Vec<Row>, network: bool, print: u64 }
+/// An in-place refresh carries a fingerprint and may omit all folders. Never load it as a complete list.
+pub(crate) struct Changed { view: View, now: Option<SystemTime>, rows: Vec<Row>, network: bool, in_place: Option<u64> }
 
 thread_local! {
     static LAST_NETWORK_SCAN: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -28,12 +28,26 @@ fn look_due(last: Option<Instant>, now: Instant, took_ms: u32) -> bool {
     last.is_none_or(|last| now.duration_since(last) >= Duration::from_millis(took_ms as u64 * 100))
 }
 
-/// Tells one state of the files from another. Folders are left out: their sizes are counted apart, by their time.
 fn print_of(rows: &[Row]) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     for r in rows.iter().filter(|r| !r.dir) { (&r.name, r.size, r.time).hash(&mut h); }
     h.finish()
+}
+
+/// Fingerprint in directory order. A different order can cause an extra pass,
+/// but never changes the visual order. No rows or sort keys are kept while idle.
+fn file_print(dir: &Path, mut rows: Option<&mut Vec<Row>>) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    super::rows::visit_files(dir, |e, m| {
+        let name = e.file_name();
+        (&name, m.map(fs::Metadata::len), m.map(|m| m.last_write_time())).hash(&mut h);
+        if let Some(v) = &mut rows {
+            v.push(row(name.into_string().unwrap_or_else(|n| exact::show_name(&n)), m));
+        }
+    })?;
+    Some(h.finish())
 }
 
 /// `dir` was deleted or renamed. A share or a drive that is away with all its folders does not count: it can come back.
@@ -48,17 +62,35 @@ fn run_local_poll(job: LocalPoll) {
     let LocalPoll { _guard, view, look, shown, hw, seen } = job;
     if !wm::LISTING.is_live(view.era) { return; }
     let start = Instant::now();
-    let Some((now, rows)) = snapshot(false, look, seen, || changed_at(&view.dir), || rows_sorted(&view.dir, view.sort)) else {
+    let now = changed_at(&view.dir);
+    if now.is_some() && now == seen && !look { return; }
+    let updates = !desk() && now.is_some() && now == seen;
+    if updates {
+        if shown.0 == view.era && file_print(&view.dir, None) == Some(shown.1) {
+            LOOK_MS.store(start.elapsed().as_millis() as u32, Relaxed);
+            return;
+        }
+        let mut rows = Vec::new();
+        let Some(print) = file_print(&view.dir, Some(&mut rows)) else { return };
+        LOOK_MS.store(start.elapsed().as_millis() as u32, Relaxed);
+        if wm::LISTING.is_live(view.era) {
+            let _ = wm::ROWS.post(hw, Answer::Changed(Changed { view, now, rows, network: false, in_place: Some(print) }));
+        }
+        return;
+    }
+    let rows = rows_sorted(&view.dir, view.sort);
+    let Some(rows) = rows else {
         if !gone(&view.dir) { return; }
         std::thread::sleep(Duration::from_secs(1)); // a build can delete its folder only to make it again
         if gone(&view.dir) && wm::LISTING.is_live(view.era) { let _ = wm::ROWS.post(hw, Answer::Gone(view)); }
         return;
     };
     LOOK_MS.store(start.elapsed().as_millis() as u32, Relaxed);
-    let print = print_of(&rows);
-    if now == seen && shown == (view.era, print) { return; } // the usual case: nothing happened
+    // The desktop combines several sources and still needs its full list.
+    let in_place = (now == seen).then(|| print_of(&rows));
+    if in_place == Some(shown.1) && shown.0 == view.era { return; }
     if wm::LISTING.is_live(view.era) {
-        let _ = wm::ROWS.post(hw, Answer::Changed(Changed { view, now, rows, network: false, print }));
+        let _ = wm::ROWS.post(hw, Answer::Changed(Changed { view, now, rows, network: false, in_place }));
     }
 }
 
@@ -156,9 +188,8 @@ pub(crate) unsafe fn refresh_if_changed(h: HWND) { unsafe {
             if gone(&view.dir) && wm::LISTING.is_live(view.era) { let _ = wm::ROWS.post(hw, Answer::Gone(view)); }
             return;
         };
-        let print = print_of(&rows);
         if wm::LISTING.is_live(view.era) {
-            let _ = wm::ROWS.post(hw, Answer::Changed(Changed { view, now, rows, network: true, print }));
+            let _ = wm::ROWS.post(hw, Answer::Changed(Changed { view, now, rows, network: true, in_place: None }));
         }
     });
 }}
@@ -224,8 +255,9 @@ pub(super) unsafe fn changed(h: HWND, mut c: Changed) { unsafe {
     // the window went on while the folder was read: the next tick looks again
     let current = ST.with_borrow(|st| c.view.matches(wm::LISTING.current(), &st.dir, sorted_by()));
     if !current || RENAMING.load(Relaxed) || jobs::busy() || ui::searching() { return; }
-    if !c.network && c.now == SEEN_CHANGE.get() {
-        SHOWN.set((c.view.era, c.print));
+    if let Some(print) = c.in_place {
+        if c.now != SEEN_CHANGE.get() { return; } // A full refresh became due while the answer was in flight.
+        SHOWN.set((c.view.era, print));
         return take_in_place(h, &c.rows);
     }
     if !c.network && ABSORB_POLLS.get() > 0 && same_names(&c.rows) { // our own rename's folder time landing late: take it, do not reload
@@ -283,6 +315,23 @@ mod tests {
         assert_eq!(st.rows.iter().map(|r| (r.name.as_str(), r.size, r.thumb)).collect::<Vec<_>>(), [("b", 1, 4), ("a", 9, -2)]);
         assert_eq!(st.hidden[0][0].size, 7);
         assert!(update(st, &fresh).is_empty());
+    }
+
+    #[test]
+    fn idle_poll_matches_the_rows_and_notices_an_in_place_write() {
+        let dir = env::temp_dir().join(format!("rx-in-place-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("sub")).unwrap();
+        let file = dir.join("nota de prueba.txt");
+        fs::write(&file, "first").unwrap();
+        let mut rows = Vec::new();
+        let first = file_print(&dir, Some(&mut rows)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].size, 5);
+        assert_eq!(file_print(&dir, None), Some(first));
+        fs::write(&file, "more words").unwrap();
+        assert_ne!(file_print(&dir, None), Some(first));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
