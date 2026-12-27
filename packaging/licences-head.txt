@@ -1,10 +1,10 @@
-Oxibolt - licences
+Shellite - licences
 
-Oxibolt is a modified version of Smooth (https://github.com/fursonek/smooth), changed since December 2026.
+Shellite is a modified version of Smooth (https://github.com/fursonek/smooth), changed since December 2026.
 Copyright (c) Smooth contributors and David Valades. Licence: GNU General Public License, version 3.
-Source code: https://github.com/davidValades/oxibolt
+Source code: https://github.com/davidValades/shellite
 
-=== oxibolt-files.exe ===
+=== shellite-files.exe ===
 rust-explorer of WinRust (https://github.com/HuhDept/WinRust), built unchanged from commit c0e43e7.
 Used here under the MIT licence:
 
@@ -30,7 +30,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== GNU General Public License, version 3 (oxibolt.exe) ===
+=== GNU General Public License, version 3 (shellite.exe) ===
 
                     GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007

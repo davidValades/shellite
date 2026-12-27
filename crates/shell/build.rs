@@ -2,13 +2,13 @@
 fn main() {
     println!("cargo:rerun-if-changed=res");
     let mut r = winresource::WindowsResource::new();
-    r.set_icon("res/oxibolt.ico")
+    r.set_icon("res/shellite.ico")
         .set_manifest_file("res/smooth.manifest")
-        .set("ProductName", "Oxibolt")
-        .set("FileDescription", "Oxibolt")
-        .set("CompanyName", "Oxibolt, based on Smooth")
-        .set("OriginalFilename", "oxibolt.exe")
-        .set("InternalName", "oxibolt")
+        .set("ProductName", "Shellite")
+        .set("FileDescription", "Shellite")
+        .set("CompanyName", "Shellite, based on Smooth")
+        .set("OriginalFilename", "shellite.exe")
+        .set("InternalName", "shellite")
         .set("LegalCopyright", "Smooth contributors and David Valadés, GPL-3.0");
     if let Err(e) = r.compile() {
         // The program works without it, for those who build without the resource compiler.

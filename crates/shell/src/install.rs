@@ -23,9 +23,9 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 /// How Smooth was started with Windows before this took its place, to be put back on the way out.
-const EARLIER: &str = r"Software\Oxibolt";
+const EARLIER: &str = r"Software\Shellite";
 const THEIRS: &str = "Smooth";
-const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Oxibolt";
+const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Shellite";
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -52,10 +52,10 @@ fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
 fn home() -> PathBuf {
-    folder("LOCALAPPDATA", r"Programs\Oxibolt")
+    folder("LOCALAPPDATA", r"Programs\Shellite")
 }
 fn shortcut() -> PathBuf {
-    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Oxibolt.lnk")
+    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Shellite.lnk")
 }
 
 /// Ask the running copy to leave, and wait until its file is free.
@@ -67,11 +67,11 @@ fn stop(file: &Path) -> Done {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(wrong(tr("Oxibolt is still running")))
+    Err(wrong(tr("Shellite is still running")))
 }
 
 /// What comes with this program and may lie next to it: the small file manager, rustyfiles and the licences.
-const FILES: [&str; 2] = ["oxibolt-files.exe", "oxibolt-licences.txt"];
+const FILES: [&str; 2] = ["shellite-files.exe", "shellite-licences.txt"];
 const FOLDER: &str = "rustyfiles";
 fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
@@ -107,7 +107,7 @@ fn bring_along(from: &Path) {
 pub fn install() -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let (from, to) = (exe(), home().join("oxibolt.exe"));
+    let (from, to) = (exe(), home().join("shellite.exe"));
     if from != to {
         stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
@@ -148,7 +148,7 @@ pub fn install() -> Done {
 
 /// After an update: *Installed apps* in Windows should show the version that is there now.
 pub fn refresh() {
-    let to = home().join("oxibolt.exe");
+    let to = home().join("shellite.exe");
     if exe() != to || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
         return;
     }
@@ -160,10 +160,10 @@ pub fn refresh() {
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Done {
     let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
-    if ask(tr("Remove Oxibolt from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if ask(tr("Remove Shellite from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
-    let to = home().join("oxibolt.exe");
+    let to = home().join("shellite.exe");
     // First of all: without it, leaving the desktop would keep the switch as it is.
     crate::entry::disable();
     call(Call::Quit);
@@ -197,7 +197,7 @@ pub fn uninstall() -> Done {
     } else if ours {
         smooth_core::store::forget(&util::data_dir());
     }
-    ask(tr("Oxibolt has been removed."), MB_OK | MB_ICONINFORMATION);
+    ask(tr("Shellite has been removed."), MB_OK | MB_ICONINFORMATION);
     if exe() == to {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.
@@ -215,7 +215,7 @@ pub fn failed(e: &Error) {
         return eprintln!("{e}");
     }
     unsafe {
-        MessageBoxW(None, &HSTRING::from(e.message()), w!("Oxibolt"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(e.message()), w!("Shellite"), MB_OK | MB_ICONERROR);
     }
 }
 

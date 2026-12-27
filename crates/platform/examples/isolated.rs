@@ -1,9 +1,9 @@
 //! Runs `smooth --shell` on a desktop of its own that nobody sees, where there is no Explorer. The desktop in use is not
 //! touched: windows, keys and messages of one desktop do not reach another.
 //!
-//!     cargo run -p smooth-platform --example isolated -- target\fast\oxibolt.exe
+//!     cargo run -p smooth-platform --example isolated -- target\fast\shellite.exe
 //!
-//! With `--folders` after it, other programs open folders there as well. For that, folders belong to `oxibolt-files.exe` in
+//! With `--folders` after it, other programs open folders there as well. For that, folders belong to `shellite-files.exe` in
 //! all of the user's session until the check is over.
 use smooth_platform::util::{hwnd, id, text};
 use smooth_platform::wins::{snap, throw, Arrow};
@@ -157,12 +157,12 @@ fn opens(kind: PCWSTR) -> String {
 /// at the windows that the Explorer of the session knows, and it knows none of this desktop.
 fn others(exe: &str) {
     use smooth_platform::folders;
-    let files = std::path::Path::new(exe).with_file_name("oxibolt-files.exe");
+    let files = std::path::Path::new(exe).with_file_name("shellite-files.exe");
     println!("  taken over: {}", folders::take_over(&files));
     let all = [w!("Directory"), w!("Drive"), w!("Folder")].map(opens);
     println!("  {all:?}");
     // Otherwise a window would open on the desktop in use.
-    if all.iter().all(|c| c.contains("oxibolt-files.exe")) {
+    if all.iter().all(|c| c.contains("shellite-files.exe")) {
         let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
         for what in [r"C:\Windows\Web", r"C:\"] {
             let p = start(&me, &format!("--open {what}"));
@@ -261,7 +261,7 @@ fn main() {
         return other(&std::env::args().nth(2).unwrap_or_default());
     }
     let folders = std::env::args().nth(2).as_deref() == Some("--folders");
-    let exe = std::env::args().nth(1).expect("path of oxibolt.exe");
+    let exe = std::env::args().nth(1).expect("path of shellite.exe");
     let exe = std::fs::canonicalize(exe).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string();
     let home = std::env::temp_dir().join("smooth-isolated");
     let _ = std::fs::remove_dir_all(&home);

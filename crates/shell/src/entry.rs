@@ -18,7 +18,7 @@ const WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const SHELL: &str = "Shell";
 /// How Windows starts us.
 pub const SIGN_IN: &str = "--sign-in";
-const TASK: &str = "Oxibolt desktop check";
+const TASK: &str = "Shellite desktop check";
 
 fn explorer() -> PathBuf {
     PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("explorer.exe")
