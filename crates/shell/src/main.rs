@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
 
-const HELP: &str = "smooth [option]
+const HELP: &str = "oxibolt [option]
   (nothing)     start, or open the settings of the running copy
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
@@ -73,7 +73,7 @@ fn main() {
             } else if arg(1) == "off" {
                 entry::disable();
             }
-            println!("signing in starts {}", if entry::enabled() { "Smooth" } else { "Explorer" });
+            println!("signing in starts {}", if entry::enabled() { smooth_core::APP } else { "Explorer" });
         }
         alone::SHELL => alone::shell(),
         "--render" => {
@@ -117,6 +117,9 @@ fn run(trial: bool) {
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
     let how = app::Run { trial, hands_off: var("SMOOTH_TEST").is_some(), screens };
+    if !trial && var("SMOOTH_HOME").is_none() {
+        win::quit_smooth();
+    }
     if !trial && !desktop::alone() {
         // A copy that did not end properly may have left the taskbar hidden.
         taskbar::give_back(PATIENCE);

@@ -423,14 +423,14 @@ pub fn file_manager() -> Option<std::path::PathBuf> {
         all.push(exe.with_file_name("rustyfiles").join(r"current\rustyfiles.exe"));
         all.extend(std::env::var_os("LOCALAPPDATA").map(|d| std::path::Path::new(&d).join(r"rustyfiles\current\rustyfiles.exe")));
     }
-    all.push(exe.with_file_name("smooth-files.exe"));
+    all.push(exe.with_file_name("oxibolt-files.exe"));
     all.into_iter().find(|p| p.is_file())
 }
-/// Give rustyfiles our colours. It has them in a theme of its own called Smooth, and only who made that folder wants this.
+/// Give rustyfiles our colours. It has them in a theme of its own called Oxibolt, and only who made that folder wants this.
 pub fn files_look(theme: &str) {
     let beside = std::env::current_exe().ok().map(|e| e.with_file_name("rustyfiles").join("data"));
     let own = std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("rustyfiles"));
-    for dir in [beside, own].into_iter().flatten().map(|d| d.join(r"themes\Smooth")).filter(|d| d.is_dir()) {
+    for dir in [beside, own].into_iter().flatten().map(|d| d.join(r"themes\Oxibolt")).filter(|d| d.is_dir()) {
         let file = dir.join("theme.toml");
         if std::fs::read_to_string(&file).ok().as_deref() != Some(theme) {
             let _ = smooth_core::store::write_atomic(&file, theme.as_bytes());
@@ -446,7 +446,7 @@ pub fn folder(path: &str) -> bool {
     let Some(exe) = file_manager() else { return false };
     let args = match path {
         COMPUTER | HOME => "shell:MyComputerFolder".into(),
-        BIN if exe.ends_with("smooth-files.exe") => "--bin".into(),
+        BIN if exe.ends_with("oxibolt-files.exe") => "--bin".into(),
         BIN => "shell:RecycleBinFolder".into(),
         // A quotation mark after a backslash would belong to the path.
         p => format!("\"{}{}\"", p, if p.ends_with('\\') { "\\" } else { "" }),
@@ -610,7 +610,7 @@ pub fn startup() {
     unsafe {
         let (mut k, mut how) = (HKEY::default(), REG_CREATE_KEY_DISPOSITION::default());
         // This key is gone by itself when the user signs out.
-        let made = RegCreateKeyExW(HKEY_CURRENT_USER, w!(r"Software\Smooth Session"), None, None, REG_OPTION_VOLATILE, KEY_WRITE, None, &mut k, Some(&mut how));
+        let made = RegCreateKeyExW(HKEY_CURRENT_USER, w!(r"Software\Oxibolt Session"), None, None, REG_OPTION_VOLATILE, KEY_WRITE, None, &mut k, Some(&mut how));
         if made.is_err() {
             return;
         }

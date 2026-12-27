@@ -22,7 +22,10 @@ type Done = windows::core::Result<()>;
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
+/// How Smooth was started with Windows before this took its place, to be put back on the way out.
+const EARLIER: &str = r"Software\Oxibolt";
+const THEIRS: &str = "Smooth";
+const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Oxibolt";
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -49,10 +52,10 @@ fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
 fn home() -> PathBuf {
-    folder("LOCALAPPDATA", r"Programs\Smooth")
+    folder("LOCALAPPDATA", r"Programs\Oxibolt")
 }
 fn shortcut() -> PathBuf {
-    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smooth.lnk")
+    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Oxibolt.lnk")
 }
 
 /// Ask the running copy to leave, and wait until its file is free.
@@ -64,19 +67,53 @@ fn stop(file: &Path) -> Done {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(wrong(tr("Smooth is still running")))
+    Err(wrong(tr("Oxibolt is still running")))
+}
+
+/// What comes with this program and may lie next to it: the small file manager, rustyfiles and the licences.
+const FILES: [&str; 2] = ["oxibolt-files.exe", "oxibolt-licences.txt"];
+const FOLDER: &str = "rustyfiles";
+fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for f in std::fs::read_dir(from)?.flatten() {
+        let (a, b) = (f.path(), to.join(f.file_name()));
+        if a.is_dir() {
+            copy_all(&a, &b)?;
+        } else {
+            std::fs::copy(a, b)?;
+        }
+    }
+    Ok(())
+}
+/// None of it is needed for the bar, so nothing here stops the installation.
+fn bring_along(from: &Path) {
+    let Some(dir) = from.parent().filter(|d| *d != home()) else { return };
+    for f in FILES.iter().filter(|f| dir.join(f).is_file()) {
+        let _ = std::fs::copy(dir.join(f), home().join(f));
+    }
+    // One that is there already has settings of its own, and looks after itself.
+    if dir.join(FOLDER).join(r"current\rustyfiles.exe").is_file() && !home().join(FOLDER).exists() {
+        let _ = copy_all(&dir.join(FOLDER), &home().join(FOLDER));
+    }
+    // Whoever comes from Smooth finds everything as it was. Its own folder stays as it is.
+    let theirs = folder("LOCALAPPDATA", r"Smooth\config.toml");
+    let ours = util::data_dir().join("config.toml");
+    if std::env::var_os("SMOOTH_HOME").is_none() && theirs.is_file() && !ours.exists() {
+        let _ = std::fs::create_dir_all(util::data_dir()).and_then(|_| std::fs::copy(theirs, ours));
+    }
 }
 
 /// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
 pub fn install() -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let (from, to) = (exe(), home().join("smooth.exe"));
+    let (from, to) = (exe(), home().join("oxibolt.exe"));
     if from != to {
         stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
         std::fs::copy(&from, &to).map_err(wrong)?;
     }
+    bring_along(&from);
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
@@ -94,6 +131,12 @@ pub fn install() -> Done {
         util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, k, v)?;
     }
     if from != to {
+        // One bar at a time: when Smooth starts with Windows, this does so instead.
+        if let Some(line) = util::reg_text(HKEY_CURRENT_USER, RUN, THEIRS).filter(|_| std::env::var_os("SMOOTH_HOME").is_none()) {
+            util::reg_set_text(HKEY_CURRENT_USER, EARLIER, "SmoothRun", &line)?;
+            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &line)?;
+            util::reg_delete(HKEY_CURRENT_USER, RUN, THEIRS);
+        }
         // From now on Windows starts the installed copy, not the downloaded one.
         if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
             util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
@@ -105,7 +148,7 @@ pub fn install() -> Done {
 
 /// After an update: *Installed apps* in Windows should show the version that is there now.
 pub fn refresh() {
-    let to = home().join("smooth.exe");
+    let to = home().join("oxibolt.exe");
     if exe() != to || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
         return;
     }
@@ -117,10 +160,12 @@ pub fn refresh() {
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Done {
     let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
-    if ask(tr("Remove Smooth from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if ask(tr("Remove Oxibolt from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
-    let to = home().join("smooth.exe");
+    let to = home().join("oxibolt.exe");
+    // First of all: without it, leaving the desktop would keep the switch as it is.
+    crate::entry::disable();
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
@@ -130,10 +175,20 @@ pub fn uninstall() -> Done {
             let _ = std::fs::remove_file(f);
         }
     }
-    crate::entry::disable();
     set_autostart(false)?;
+    if let Some(line) = util::reg_text(HKEY_CURRENT_USER, EARLIER, "SmoothRun") {
+        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, THEIRS, &line);
+    }
+    util::reg_delete_tree(HKEY_CURRENT_USER, EARLIER);
     let _ = std::fs::remove_file(shortcut());
     crate::update::clean_beside(&to);
+    for p in smooth_platform::wins::running_below(&home().join(FOLDER)) {
+        smooth_platform::wins::end(p);
+    }
+    for f in FILES {
+        let _ = std::fs::remove_file(home().join(f));
+    }
+    let _ = std::fs::remove_dir_all(home().join(FOLDER));
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
     // A folder chosen by a variable may hold more than our files.
     let ours = std::env::var_os("SMOOTH_HOME").is_none() && util::data_dir().exists();
@@ -142,7 +197,7 @@ pub fn uninstall() -> Done {
     } else if ours {
         smooth_core::store::forget(&util::data_dir());
     }
-    ask(tr("Smooth has been removed."), MB_OK | MB_ICONINFORMATION);
+    ask(tr("Oxibolt has been removed."), MB_OK | MB_ICONINFORMATION);
     if exe() == to {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.
@@ -160,7 +215,7 @@ pub fn failed(e: &Error) {
         return eprintln!("{e}");
     }
     unsafe {
-        MessageBoxW(None, &HSTRING::from(e.message()), w!("Smooth"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(e.message()), w!("Oxibolt"), MB_OK | MB_ICONERROR);
     }
 }
 

@@ -2071,8 +2071,8 @@ impl App {
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
         match news {
-            Some(News::Updated) => self.say_update(&tr("Smooth is now {}").replace("{}", &own), tr("Click to see what is new")),
-            Some(News::Failed(v)) => self.say_update(&tr("Smooth {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
+            Some(News::Updated) => self.say_update(&tr("Oxibolt is now {}").replace("{}", &own), tr("Click to see what is new")),
+            Some(News::Failed(v)) => self.say_update(&tr("Oxibolt {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
             None => {}
         }
     }
@@ -2084,10 +2084,10 @@ impl App {
             t.until += Duration::from_secs(6);
         }
     }
-    /// The published program knows nothing of the cooling island, so this build never replaces itself with it.
+    /// It cannot replace itself while it is the desktop yet, so for now the installer brings new versions.
     pub fn look_for_update(&mut self) {
         if smooth_core::OWN_BUILD {
-            self.st.update.stage = Stage::Failed(tr("The one from GitHub would take the cooling island away.").into());
+            self.st.update.stage = Stage::Failed(tr("For now, run the installer again to get a new version.").into());
             self.dirty |= topic::UPDATE;
         } else if !self.st.update.busy() {
             self.st.update.stage = Stage::Looking;
@@ -2121,7 +2121,7 @@ impl App {
             if looking {
                 return;
             }
-            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
+            self.say_update(&tr("Oxibolt {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
         }
     }
     /// A timer goes on in the next copy.

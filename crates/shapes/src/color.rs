@@ -121,7 +121,7 @@ pub fn readable(mut out: Color) -> Color {
 /// The same colours for the file manager rustyfiles, as one of its theme folders wants them. Its windows are opaque, so what is
 /// see-through here is worked out over the ground it lies on.
 pub fn folder_theme(accent: Color) -> String {
-    let mut out = String::from("# Written by Smooth whenever its colours change.\n");
+    let mut out = String::from("# Written by Oxibolt whenever its colours change.\n");
     for (name, dark) in [("dark", true), ("light", false)] {
         let p = Palette::new(dark, accent, 0.8);
         let over = |c: Color, ground: Color| ground.mix(c.alpha(1.0), c.a).alpha(1.0).hex();

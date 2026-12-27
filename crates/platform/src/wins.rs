@@ -414,6 +414,19 @@ pub fn is_shell(pid: u32) -> bool {
 pub fn end_task(pid: u32) -> bool {
     !is_shell(pid) && end(pid)
 }
+/// Every process whose program lies in this folder or below it.
+pub fn running_below(dir: &std::path::Path) -> Vec<u32> {
+    use windows::Win32::System::ProcessStatus::EnumProcesses;
+    let (mut all, mut bytes) = (vec![0u32; 8192], 0);
+    let size = (all.len() * 4) as u32;
+    if unsafe { EnumProcesses(all.as_mut_ptr(), size, &mut bytes) }.is_err() {
+        return vec![];
+    }
+    all.truncate(bytes as usize / 4);
+    let dir = dir.to_string_lossy().to_lowercase() + "\\";
+    all.retain(|p| util::process_path(*p).is_some_and(|e| e.to_lowercase().starts_with(&dir)));
+    all
+}
 pub fn end(pid: u32) -> bool {
     unsafe {
         let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, pid) else { return false };

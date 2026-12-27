@@ -488,8 +488,19 @@ pub fn there() -> bool {
 }
 /// Send a request to the instance that is already running.
 pub fn call(c: Call) -> Option<u32> {
+    call_at(&home(), c)
+}
+/// Ask Smooth itself to leave, if it runs. Two bars cannot both take the place of the taskbar.
+pub fn quit_smooth() {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
+    let theirs: HSTRING = std::path::Path::new(&base).join("Smooth").as_os_str().into();
+    if let Some(pid) = call_at(&theirs, Call::Quit) {
+        crate::guard::ended(pid, std::time::Duration::from_secs(10));
+    }
+}
+fn call_at(home: &HSTRING, c: Call) -> Option<u32> {
     unsafe {
-        let h = FindWindowW(HOST, &home()).ok()?;
+        let h = FindWindowW(HOST, home).ok()?;
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));

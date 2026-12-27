@@ -1,6 +1,7 @@
 //! The first run: three short questions and nothing else.
 use crate::state::*;
 use crate::ui::*;
+use smooth_compose::Bitmap;
 use smooth_core::config::{Edge, Theme};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
@@ -85,11 +86,9 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
     ui.text(sub, a.cut_top(24.0), 13.5, 400, ui.c.dim);
     a.cut_top(18.0);
 }
-/// The mark of the app: four drops around a point.
+/// The mark of the app: a window that lightning runs through.
 pub fn mark(ui: &Ui, r: Rect) {
-    let c = ui.c;
-    let (s, gap) = (r.w * 0.46, r.w * 0.08);
-    for (i, col) in [c.accent, c.accent.mix(c.text, 0.55), c.accent.mix(c.text, 0.55), c.accent].into_iter().enumerate() {
-        ui.p.fill(rect(r.x + (i % 2) as f32 * (s + gap), r.y + (i / 2) as f32 * (s + gap), s, s), s * 0.38, col);
-    }
+    const SIDE: u32 = 96;
+    thread_local!(static MARK: Rc<Bitmap> = Bitmap::new(SIDE, SIDE, include_bytes!("../../res/mark.bgra").to_vec()));
+    MARK.with(|m| ui.p.image_fit(m, r, 1.0));
 }

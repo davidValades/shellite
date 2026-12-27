@@ -37,7 +37,7 @@ impl Rescue {
 /// Whether the `Shell` value of the user names this program, wherever it is.
 pub fn is_ours(value: &str) -> bool {
     let (program, args) = split(value);
-    args == "--sign-in" && program.rsplit(['\\', '/']).next().is_some_and(|f| f.eq_ignore_ascii_case("smooth.exe"))
+    args == "--sign-in" && program.rsplit(['\\', '/']).next().is_some_and(|f| f.eq_ignore_ascii_case("oxibolt.exe"))
 }
 /// Signing in failed that often in a row. After the second time it is over.
 pub fn trusted(failed: u32) -> bool {
@@ -46,7 +46,7 @@ pub fn trusted(failed: u32) -> bool {
 /// Sets up the task that looks after signing in. It ends by itself when either desktop is there.
 pub fn check_task(name: &str) -> String {
     let look = "Start-Sleep 30; $s = (Get-Process -Id $PID).SessionId; \
-        $there = Get-CimInstance Win32_Process | Where-Object { $_.SessionId -eq $s -and ($_.Name -eq 'explorer.exe' -or ($_.Name -eq 'smooth.exe' -and $_.CommandLine -match '--shell-run')) }; \
+        $there = Get-CimInstance Win32_Process | Where-Object { $_.SessionId -eq $s -and ($_.Name -eq 'explorer.exe' -or ($_.Name -eq 'oxibolt.exe' -and $_.CommandLine -match '--shell-run')) }; \
         if (-not $there) { \
         Remove-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' Shell -ErrorAction SilentlyContinue; \
         Start-Process explorer.exe }";
@@ -248,8 +248,8 @@ mod tests {
     }
     #[test]
     fn whose_shell() {
-        assert!(is_ours(r#""C:\Users\a b\Programs\Smooth\Smooth.exe" --sign-in"#));
-        assert!(![r"explorer.exe", r"C:\x\smooth.exe", r#""C:\x\notsmooth.exe" --sign-in"#, "", "--sign-in"].iter().any(|v| is_ours(v)));
+        assert!(is_ours(r#""C:\Users\a b\Programs\Oxibolt\Oxibolt.exe" --sign-in"#));
+        assert!(![r"explorer.exe", r"C:\x\oxibolt.exe", r#""C:\x\notoxibolt.exe" --sign-in"#, "", "--sign-in"].iter().any(|v| is_ours(v)));
         assert_eq!([0, 1, 2, 3].map(trusted), [true, true, false, false]);
     }
     #[test]
@@ -271,7 +271,7 @@ mod tests {
     }
     #[test]
     fn whose_command() {
-        let exe = r"C:\Program Files\Smooth\smooth-files.exe";
+        let exe = r"C:\Program Files\Oxibolt\oxibolt-files.exe";
         assert!(same_program(&format!("\"{}\" \"%1\"", exe.to_uppercase()), exe));
         assert!(!same_program("\"C:\\dopus.exe\" \"%1\"", exe) && !same_program("", exe));
     }
