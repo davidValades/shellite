@@ -25,6 +25,11 @@ impl Glyph {
     }
 
     pub fn draw(self, p: &Painter, pose: Pose) {
+        if gesture(self.ch).in_place() && pose.degrees != 0. {
+            if let Some((x, y, down)) = p.ink(self.ch, self.r, self.size) {
+                return p.transformed((x, y), pose.degrees, pose.scale, || p.icon(self.ch, self.r.offset(0., down), self.size, self.color));
+            }
+        }
         let r = self.r.offset(pose.x, pose.y);
         p.transformed((r.cx(), r.cy() + pose.pivot_y), pose.degrees, pose.scale, || p.icon(self.ch, r, self.size, self.color));
     }
@@ -33,9 +38,15 @@ impl Glyph {
         // Integer pixel origin preserves the exact text rasterization at fractional DPI.
         let (x, y) = (((self.r.cx() - self.size) * k).floor(), ((self.r.cy() - self.size) * k).floor());
         let side = 2. * self.size + 2. / k;
-        layer.paint(side, side, k, |p| p.icon(self.ch, self.r.offset(-x / k, -y / k), self.size, self.color))?;
-        let pivot = gesture(self.ch).pose(0., self.size).pivot_y;
-        layer.visual.SetCenterPoint(Vector3 { X: self.r.cx() * k - x, Y: (self.r.cy() + pivot) * k - y, Z: 0. })?;
+        let (g, r) = (gesture(self.ch), self.r.offset(-x / k, -y / k));
+        let mut pivot = (r.cx(), r.cy() + g.pose(0., self.size).pivot_y);
+        layer.paint(side, side, k, |p| {
+            p.icon(self.ch, r, self.size, self.color);
+            if let Some((x, y, _)) = p.ink(self.ch, r, self.size).filter(|_| g.in_place()) {
+                pivot = (x, y);
+            }
+        })?;
+        layer.visual.SetCenterPoint(Vector3 { X: pivot.0 * k, Y: pivot.1 * k, Z: 0. })?;
         Ok(Vector3 { X: x, Y: y, Z: 0. })
     }
 }
@@ -237,6 +248,66 @@ mod tests {
             assert_eq!(host.Children()?.Count()?, 0);
             assert!(a.deadline().is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn what_turns_stays_in_its_place() -> Result<()> {
+        unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+        let _queue =
+            unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+        let gfx = Gfx::new()?;
+        let mut worst = vec![];
+        for (ch, size) in [(g::CLOSE, 15.), (g::CLOSE, 12.), (g::ADD, 15.), (g::SETTINGS, 15.), (g::REFRESH, 15.), (g::RESTART, 14.)] {
+            for k in [1f32, 1.25, 1.5, 2.] {
+                let glyph = Glyph { ch, r: smooth_core::rect(4., 4., 32., 32.), size, color: Color::BLACK };
+                let side = (40. * k) as u32;
+                // The middle of the ink. Of a round arrow, that of its circle: the head weighs on one side.
+                let middle = |degrees: f32| -> Result<(f32, f32)> {
+                    let px = gfx.offscreen(side, side, k, |p| glyph.draw(p, Pose { degrees, ..gesture(ch).pose(0., size) }))?;
+                    let ink: Vec<_> = px.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > 0).map(|(i, p)| ((i as u32 % side) as f32, (i as u32 / side) as f32, p[3] as f32)).collect();
+                    let mean = |v: &[(f32, f32, f32)]| {
+                        let all: f32 = v.iter().map(|p| p.2).sum();
+                        (v.iter().map(|p| p.0 * p.2).sum::<f32>() / all, v.iter().map(|p| p.1 * p.2).sum::<f32>() / all)
+                    };
+                    let mut c = mean(&ink);
+                    if gesture(ch) == Gesture::Spin {
+                        // Pull towards the ring until what lies on it is equally far on all sides.
+                        for _ in 0..200 {
+                            let far = |p: &(f32, f32, f32)| (p.0 - c.0).hypot(p.1 - c.1);
+                            let mut all: Vec<_> = ink.iter().map(far).collect();
+                            all.sort_by(f32::total_cmp);
+                            let ring = all[all.len() / 2];
+                            let on: Vec<_> = ink
+                                .iter()
+                                .filter(|p| (far(p) - ring).abs() < 1.2 * k)
+                                .map(|p| {
+                                    let d = far(p);
+                                    ((p.0 - c.0) * (1. - ring / d), (p.1 - c.1) * (1. - ring / d), p.2)
+                                })
+                                .collect();
+                            let m = mean(&on);
+                            c = (c.0 + m.0, c.1 + m.1);
+                        }
+                    }
+                    Ok(c)
+                };
+                let still = middle(0.)?;
+                let mut far = 0f32;
+                for i in 1..=24 {
+                    let at = middle(15. * i as f32)?;
+                    far = far.max((at.0 - still.0).hypot(at.1 - still.1));
+                }
+                // The layer the compositor turns has the same middle.
+                let layer = gfx.layer()?;
+                let origin = glyph.paint(&layer, k)?;
+                let c = layer.visual.CenterPoint()?;
+                let live = (origin.X + c.X - 0.5 - still.0).hypot(origin.Y + c.Y - 0.5 - still.1);
+                println!("{:04X} {size} at {k}: {far:.2} px, layer {live:.2} px", ch as u32);
+                worst.push(far.max(live));
+            }
+        }
+        assert!(worst.iter().all(|far| *far <= 0.5), "{worst:.2?}");
         Ok(())
     }
 }

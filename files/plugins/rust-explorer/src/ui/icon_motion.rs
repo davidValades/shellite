@@ -94,27 +94,85 @@ impl Frame {
     pub(super) unsafe fn draw(&mut self, dc: HDC, key: Option<i32>, glyph: &str, r: RECT, color: u32, size: i32) {
         let pose = key.zip(glyph.chars().next()).and_then(|id| self.pose(id, sc(size) as f32));
         unsafe {
-            if let Some(p) = pose {
-                let saved = SaveDC(dc);
-                if saved != 0 {
-                    let (sin, cos) = p.degrees.to_radians().sin_cos();
-                    let (a, b) = (p.scale * cos, p.scale * sin);
-                    let x = (r.left + r.right) as f32 * 0.5;
-                    let y = (r.top + r.bottom) as f32 * 0.5 + p.pivot_y;
-                    let transform = XFORM {
-                        eM11: a, eM12: b, eM21: -b, eM22: a,
-                        eDx: x + p.x - a * x + b * y, eDy: y + p.y - b * x - a * y,
-                    };
-                    if SetGraphicsMode(dc, GM_ADVANCED) != 0 && SetWorldTransform(dc, &transform) != 0 {
-                        text(dc, glyph, r, color, DT_CENTER | DT_NOCLIP);
-                        RestoreDC(dc, saved);
-                        return;
-                    }
-                    RestoreDC(dc, saved);
-                }
-            }
-            text(dc, glyph, r, color, DT_CENTER);
+            if !pose.is_some_and(|p| moved(dc, glyph, r, color, p)) { text(dc, glyph, r, color, DT_CENTER); }
         }
+    }
+}
+
+unsafe fn moved(dc: HDC, glyph: &str, r: RECT, color: u32, p: Pose) -> bool {
+    let in_place = p.degrees != 0. && glyph.chars().next().is_some_and(|c| gesture(c).in_place());
+    unsafe { in_place && turned(dc, glyph, r, color, p) || posed(dc, glyph, r, color, p) }
+}
+
+/// The outline of the glyph turned around the middle of what is seen of it. GDI starts a glyph on a whole
+/// pixel, also a turned one, and that alone makes it tremble.
+unsafe fn turned(dc: HDC, glyph: &str, r: RECT, color: u32, p: Pose) -> bool {
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    unsafe {
+        let wide: Vec<u16> = glyph.encode_utf16().collect();
+        // where DrawText puts it at rest
+        let (mut tm, mut size) = (std::mem::zeroed::<TEXTMETRICW>(), SIZE { cx: 0, cy: 0 });
+        if GetTextMetricsW(dc, &mut tm) == 0 || GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32, &mut size) == 0 { return false; }
+        let x = (r.left + (r.right - r.left - size.cx) / 2) as f32;
+        let base = (r.top + (r.bottom - r.top - tm.tmHeight) / 2 + tm.tmAscent) as f32;
+        let (mut g, mut font, mut family, mut format, mut path, mut matrix, mut brush) =
+            (ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        let (mut em, mut ascent, mut units, mut b) = (0., 0, 0, RectF { X: 0., Y: 0., Width: 0., Height: 0. });
+        let argb = 0xFF00_0000 | (color & 255) << 16 | (color & 0xFF00) | (color >> 16 & 255);
+        let ready = GdipCreateFromHDC(dc, &mut g) == 0
+            && GdipCreateFontFromDC(dc, &mut font) == 0
+            && GdipGetFamily(font, &mut family) == 0
+            && GdipGetFontSize(font, &mut em) == 0
+            && GdipGetCellAscent(family, FontStyleRegular, &mut ascent) == 0
+            && GdipGetEmHeight(family, FontStyleRegular, &mut units) == 0 && units > 0
+            && GdipStringFormatGetGenericTypographic(&mut format) == 0
+            && GdipCreatePath(FillModeWinding, &mut path) == 0
+            && {
+                let at = RectF { X: x, Y: base - em * ascent as f32 / units as f32, Width: 0., Height: 0. };
+                GdipAddPathString(path, wide.as_ptr(), wide.len() as i32, family, FontStyleRegular, em, &at, format) == 0
+            }
+            && GdipGetPathWorldBounds(path, &mut b, ptr::null_mut(), ptr::null_mut()) == 0 && b.Width > 0.
+            && {
+                let (sin, cos) = p.degrees.to_radians().sin_cos();
+                let (m, n) = (p.scale * cos, p.scale * sin);
+                let (cx, cy) = (b.X + b.Width / 2., b.Y + b.Height / 2.);
+                GdipCreateMatrix2(m, n, -n, m, cx - m * cx + n * cy, cy - n * cx - m * cy, &mut matrix) == 0
+            }
+            && GdipTransformPath(path, matrix) == 0
+            && GdipCreateSolidFill(argb, &mut brush) == 0;
+        let done = ready && {
+            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+            GdipFillPath(g, brush as *mut GpBrush, path) == 0
+        };
+        if !brush.is_null() { GdipDeleteBrush(brush as *mut GpBrush); }
+        if !matrix.is_null() { GdipDeleteMatrix(matrix); }
+        if !path.is_null() { GdipDeletePath(path); }
+        if !format.is_null() { GdipDeleteStringFormat(format); }
+        if !family.is_null() { GdipDeleteFontFamily(family); }
+        if !font.is_null() { GdipDeleteFont(font); }
+        if !g.is_null() { GdipDeleteGraphics(g); }
+        done
+    }
+}
+
+/// The glyph moved by GDI, which starts it on a whole pixel.
+unsafe fn posed(dc: HDC, glyph: &str, r: RECT, color: u32, p: Pose) -> bool {
+    unsafe {
+        let saved = SaveDC(dc);
+        if saved == 0 { return false; }
+        let (sin, cos) = p.degrees.to_radians().sin_cos();
+        let (a, b) = (p.scale * cos, p.scale * sin);
+        let x = (r.left + r.right) as f32 * 0.5;
+        let y = (r.top + r.bottom) as f32 * 0.5 + p.pivot_y;
+        let transform = XFORM {
+            eM11: a, eM12: b, eM21: -b, eM22: a,
+            eDx: x + p.x - a * x + b * y, eDy: y + p.y - b * x - a * y,
+        };
+        let set = SetGraphicsMode(dc, GM_ADVANCED) != 0 && SetWorldTransform(dc, &transform) != 0;
+        if set { text(dc, glyph, r, color, DT_CENTER | DT_NOCLIP); }
+        RestoreDC(dc, saved);
+        set
     }
 }
 
@@ -154,9 +212,10 @@ mod tests {
 
     #[test]
     fn gdi_rotates_only_the_symbol_and_restores_the_dc() {
+        gdiplus_start();
         unsafe {
             let dc = CreateCompatibleDC(ptr::null_mut());
-            let bmp = CreateBitmap(48, 48, 1, 1, ptr::null());
+            let bmp = CreateBitmap(48, 48, 1, 32, ptr::null());
             let old = SelectObject(dc, bmp);
             let font = SelectObject(dc, kept_font(12, 400, winrust_common::style::icon_face()) as HFONT);
             SetBkMode(dc, TRANSPARENT as i32);
@@ -200,5 +259,73 @@ mod tests {
             assert_eq!(start, end);
             assert!(s.moving.is_empty());
         }
+    }
+
+    /// The middle of the ink. Of a round arrow, that of its circle: the head weighs on one side.
+    fn middle(ink: &[(f32, f32, f32)], ring: Option<f32>) -> (f32, f32) {
+        let mean = |v: &[(f32, f32, f32)]| {
+            let all: f32 = v.iter().map(|p| p.2).sum();
+            (v.iter().map(|p| p.0 * p.2).sum::<f32>() / all, v.iter().map(|p| p.1 * p.2).sum::<f32>() / all)
+        };
+        let mut c = mean(ink);
+        let Some(width) = ring else { return c };
+        for _ in 0..200 {
+            let far = |p: &(f32, f32, f32)| (p.0 - c.0).hypot(p.1 - c.1);
+            let mut all: Vec<_> = ink.iter().map(far).collect();
+            all.sort_by(f32::total_cmp);
+            let r = all[all.len() / 2];
+            let on: Vec<_> = ink.iter().filter(|p| (far(p) - r).abs() < width)
+                .map(|p| (1. - r / far(p), p)).map(|(k, p)| ((p.0 - c.0) * k, (p.1 - c.1) * k, p.2)).collect();
+            let m = mean(&on);
+            c = (c.0 + m.0, c.1 + m.1);
+        }
+        c
+    }
+
+    #[test]
+    fn what_turns_stays_in_its_place() {
+        gdiplus_start();
+        let before = SCALE.get();
+        let mut worst = vec![];
+        for (glyph, px) in [("\u{E711}", 12), ("\u{E710}", 12), ("\u{E72C}", 16), ("\u{E777}", 16), ("\u{E713}", 16)] {
+            let kind = gesture(glyph.chars().next().unwrap());
+            for scale in [1f32, 1.25, 1.5, 2.] {
+                SCALE.set(scale);
+                let side = sc(48);
+                unsafe {
+                    let dc = CreateCompatibleDC(ptr::null_mut());
+                    let mut info: BITMAPINFO = std::mem::zeroed();
+                    info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: side, biHeight: -side, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+                    let mut bits = ptr::null_mut();
+                    let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+                    let old = SelectObject(dc, bmp);
+                    let font = SelectObject(dc, kept_font(px, 400, winrust_common::style::icon_face()) as HFONT);
+                    SetBkMode(dc, TRANSPARENT as i32);
+                    let r = rc(sc(12), sc(12), sc(36), sc(36));
+                    let at = |degrees: Option<f32>| {
+                        PatBlt(dc, 0, 0, side, side, BLACKNESS);
+                        match degrees {
+                            Some(d) => assert!(moved(dc, glyph, r, 0xffffff, kind.pose(d, sc(px) as f32))),
+                            None => text(dc, glyph, r, 0xffffff, DT_CENTER),
+                        }
+                        GdiFlush();
+                        let ink: Vec<_> = std::slice::from_raw_parts(bits as *const u32, (side * side) as usize).iter().enumerate()
+                            .map(|(i, c)| (i as i32 % side, i as i32 / side, (c & 255) + (c >> 8 & 255) + (c >> 16 & 255)))
+                            .filter(|p| p.2 > 0).map(|(x, y, c)| (x as f32, y as f32, c as f32)).collect();
+                        middle(&ink, (kind == Gesture::Spin).then_some(1.2 * scale))
+                    };
+                    let still = at(None);
+                    let far = (1..=24).map(|i| at(Some(15. * i as f32))).map(|p| (p.0 - still.0).hypot(p.1 - still.1)).fold(0., f32::max);
+                    println!("{:04X} {px} at {scale}: {far:.2} px", glyph.chars().next().unwrap() as u32);
+                    worst.push(far);
+                    SelectObject(dc, font);
+                    SelectObject(dc, old);
+                    DeleteObject(bmp);
+                    DeleteDC(dc);
+                }
+            }
+        }
+        SCALE.set(before);
+        assert!(worst.iter().all(|far| *far <= 0.5), "{worst:.2?}");
     }
 }

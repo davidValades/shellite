@@ -392,6 +392,25 @@ impl<'a> Painter<'a> {
         unsafe { self.dc.SetTransform(&self.base) };
     }
 
+    /// The middle of what is seen of a glyph that `icon` draws in `a`, and how far down its
+    /// baseline went there to stand on a whole pixel. Turned glyphs do not get that by themselves.
+    pub fn ink(&self, glyph: char, a: Rect, size: f32) -> Option<(f32, f32, f32)> {
+        let sh = &self.gfx.shared;
+        let f = sh.format(size, 400, Align::Center, false, true).ok()?;
+        let grow = a.inset(-size, -size);
+        let mut buf = [0u16; 2];
+        unsafe {
+            let l = sh.dwrite.CreateTextLayout(glyph.encode_utf16(&mut buf), &f, grow.w, grow.h).ok()?;
+            let o = l.GetOverhangMetrics().ok()?;
+            let mut line = [DWRITE_LINE_METRICS::default()];
+            let mut n = 0;
+            l.GetLineMetrics(Some(&mut line), &mut n).ok()?;
+            let base = grow.y + (grow.h - line[0].height) / 2.0 + line[0].baseline;
+            let (k, dy) = (self.base.M22, self.base.M32);
+            let down = ((base * k + dy).round() - dy) / k - base;
+            Some((a.cx() + (o.right - o.left) / 2.0, a.cy() + (o.bottom - o.top) / 2.0 + down, down))
+        }
+    }
     /// A glyph from the system icon font, centred in `a`.
     pub fn icon(&self, glyph: char, a: Rect, size: f32, col: Color) {
         if !self.sees(a) {

@@ -102,6 +102,12 @@ impl Gesture {
         }
     }
 
+    /// Turns in place, so around the middle of what is seen of the symbol. Fonts
+    /// leave uneven room around it: around the middle of its box a cross ends beside itself.
+    pub fn in_place(self) -> bool {
+        matches!(self, Self::Gear | Self::Spin | Self::Quarter)
+    }
+
     pub fn home(self, value: f32) -> f32 {
         match self {
             Self::Spin if value > 180. => 360.,
