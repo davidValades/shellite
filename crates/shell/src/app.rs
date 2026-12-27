@@ -256,9 +256,6 @@ impl App {
         let (link, rx) = Link::new(host);
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
-        if !run.hands_off && !run.trial {
-            smooth_platform::folders::share_look(&gfx.shared.text_family(), cfg.general.chosen_language(), None);
-        }
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
@@ -345,6 +342,7 @@ impl App {
             a.after(Tick::Save, 1000);
         }
         a.look();
+        a.tell_folders();
         a.windows();
         a.build()?;
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
@@ -1249,7 +1247,14 @@ impl App {
         // Until the wallpaper has been looked at, its colour is a guess that every open window would show for a moment.
         let known = !look.accent.is_empty() || self.st.wallpaper.is_some();
         let colours = known.then(|| self.st.pal.folders((!self.solid()).then_some(look.tint)));
-        smooth_platform::folders::share_look(&self.gfx.shared.text_family(), self.st.cfg.general.chosen_language(), colours.as_deref());
+        let icons = if look.animated_icons && !self.motion.reduced {
+            let style = if self.motion.style == Style::Calm { "calm" } else { "normal" };
+            let ms = |back| (self.motion.glyph(back).as_secs_f64() * 1000.).round() as u32;
+            format!("{style} {} {}", ms(false), ms(true))
+        } else {
+            "off".into()
+        };
+        smooth_platform::folders::share_look(&self.gfx.shared.text_family(), self.st.cfg.general.chosen_language(), colours.as_deref(), &icons);
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -2176,6 +2181,9 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
+            if was.look.animated_icons != now.look.animated_icons || was.look.style != now.look.style || was.look.speed != now.look.speed {
+                self.tell_folders();
+            }
             if was.look.glass != now.look.glass {
                 self.wallpaper();
             }
