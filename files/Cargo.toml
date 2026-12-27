@@ -1,0 +1,37 @@
+# The file manager, a workspace of its own: other editions, lints and versions than the shell. Where it comes from: ORIGIN.md.
+[workspace]
+resolver = "3"
+members = ["common", "plugins/rust-explorer", "plugins/rust-explorer/picker"]
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+panic = "abort"
+strip = true
+
+[profile.release.package.rust-explorer]
+opt-level = 3 # its own ZIP engine: packing 6 % and unpacking 11 % faster, the exe grows by 0.9 MB
+
+[workspace.lints.clippy]
+# Handles are raw pointers everywhere in this WinAPI code; the rest are layout taste, not bugs.
+not_unsafe_ptr_arg_deref = "allow"
+collapsible_if = "allow"
+collapsible_match = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+large_enum_variant = "allow"
+needless_range_loop = "allow"
+upper_case_acronyms = "allow"
+ptr_arg = "allow"
+missing_transmute_annotations = "allow"
+field_reassign_with_default = "allow"
+manual_c_str_literals = "allow"
+tabs_in_doc_comments = "allow"
+doc_lazy_continuation = "allow"
+unnecessary_fold = "allow"
+filter_map_bool_then = "allow"
+chunks_exact_to_as_chunks = "allow"
+manual_checked_ops = "allow"
+if_same_then_else = "allow"
+vec_box = "allow"
+unnecessary_sort_by = "allow"
