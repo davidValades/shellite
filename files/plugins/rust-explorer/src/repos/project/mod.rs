@@ -5,6 +5,7 @@ use super::*;
 use data::{Item, Request};
 pub(crate) use data::Content;
 mod data;
+mod graph;
 mod view;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -26,6 +27,7 @@ struct Project {
     saved: usize,
     top: usize,
     column: usize,
+    lanes: usize,
     wheel: i32,
     hot: Option<usize>,
 }
@@ -204,7 +206,10 @@ pub(crate) fn received(h: HWND, id: u64, content: Content) {
     PROJECT.with_borrow_mut(|p| {
         p.loading = false;
         match content {
-            Content::List(items) => p.rows = items,
+            Content::List(items) => {
+                p.lanes = items.iter().map(|i| if let Item::Commit { graph, .. } = i { graph.lanes() } else { 1 }).max().unwrap_or(1);
+                p.rows = items;
+            }
             Content::Patch(patch) => p.patch = patch,
             Content::Failed => p.failed = true,
         }

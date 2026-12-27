@@ -1,5 +1,5 @@
 //! Read-only, on-demand Git views. File names in porcelain v2 are NUL-delimited.
-use super::super::status;
+use super::{graph, super::status};
 use std::path::Path;
 use winrust_common::t;
 
@@ -8,7 +8,7 @@ pub(super) const PAGE: usize = 50;
 #[derive(Clone, Debug)]
 pub(crate) enum Item {
     File { path: String, old: Option<String>, code: u8, staged: bool },
-    Commit { hash: String, subject: String, author: String, date: String },
+    Commit { hash: String, subject: String, author: String, date: String, names: Vec<(graph::Kind, String)>, graph: graph::Row },
     Previous,
     Next,
 }
@@ -62,19 +62,23 @@ fn changes(bytes: &[u8]) -> Option<Vec<Item>> {
     Some(list)
 }
 
+// From the first commit on, whatever the page: only so the lines of its first row are known.
 fn history(bytes: &[u8], offset: usize) -> Option<Vec<Item>> {
     let mut list = Vec::new();
     if offset > 0 { list.push(Item::Previous); }
     if bytes.is_empty() { return Some(list); }
     let raw = bytes.strip_suffix(&[0])?;
     let fields = raw.split(|b| *b == 0).collect::<Vec<_>>();
-    if fields.len() % 4 != 0 { return None; }
-    for (i, row) in fields.chunks_exact(4).enumerate() {
-        if i == PAGE { list.push(Item::Next); break; }
+    if fields.len() % 6 != 0 { return None; }
+    let mut lanes = graph::Lanes::default();
+    for (i, row) in fields.chunks_exact(6).enumerate() {
+        if i == offset + PAGE { list.push(Item::Next); break; }
         let hash = std::str::from_utf8(row[0]).ok()?;
         if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+        let graph = lanes.next(hash, std::str::from_utf8(row[1]).ok()?);
+        if i < offset { continue; }
         let field = |n: usize| String::from_utf8_lossy(row[n]).into_owned();
-        list.push(Item::Commit { hash: hash.into(), author: field(1), date: field(2), subject: field(3) });
+        list.push(Item::Commit { hash: hash.into(), author: field(2), date: field(3), names: graph::names(&field(4)), subject: field(5), graph });
     }
     Some(list)
 }
@@ -135,9 +139,11 @@ pub(super) fn read(root: &Path, request: Request, stop: &dyn Fn() -> bool) -> Op
             Some(Content::List(changes(&raw)?))
         }
         Request::History(offset) => {
-            let count = format!("--max-count={}", PAGE + 1);
-            let skip = format!("--skip={offset}");
-            let result = run(&["log", &count, &skip, "-z", "--format=%H%x00%an%x00%as%x00%s", "--no-decorate", "--"]);
+            let count = format!("--max-count={}", offset + PAGE + 1);
+            let log = |tips: &[&str]| run(&[&["log", &count, "-z", "--topo-order", "--decorate=full",
+                "--format=%H%x00%P%x00%an%x00%as%x00%D%x00%s", "HEAD"], tips, &["--"]].concat());
+            // One broken name must not hide the history of the branch in use.
+            let result = log(&["--branches", "--remotes", "--tags"]).or_else(|| log(&[]));
             if result.is_none() && offset == 0 {
                 let (head, _) = run(&["status", "--porcelain=v2", "--branch", "--untracked-files=no", "--ignore-submodules=all"])?;
                 if head.starts_with(b"# branch.oid (initial)") { return Some(Content::List(Vec::new())); }
@@ -224,11 +230,15 @@ mod tests {
 
     #[test]
     fn page_boundaries_and_literal_subjects() {
-        let entry = format!("{}\0A B\x002026-01-01\0fix: a|b\0", "a".repeat(40));
-        let page = history(entry.repeat(PAGE + 1).as_bytes(), PAGE).unwrap();
+        let entry = |i: usize| format!("{i:040x}\0{:040x}\0A B\x002026-01-01\0refs/heads/x\0fix: a|b\0", i + 1);
+        let all: String = (0..=2 * PAGE).map(entry).collect();
+        let page = history(all.as_bytes(), PAGE).unwrap();
+        assert_eq!(page.len(), PAGE + 2);
+        // The line goes on from the page before.
+        assert!(matches!(&page[1], Item::Commit { graph, names, .. } if graph.above == [(0, 0)] && names.len() == 1));
         assert!(matches!(page.first(), Some(Item::Previous)));
         assert_eq!(page[1].title(), "fix: a|b");
         assert!(matches!(page.last(), Some(Item::Next)));
-        assert!(history(b"--bad\0a\0b\0c\0", 0).is_none());
+        assert!(history(b"--bad\0\0a\0b\0\0c\0", 0).is_none());
     }
 }

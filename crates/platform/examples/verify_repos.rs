@@ -73,6 +73,23 @@ fn main() {
         std::fs::write(project.join("src/main.rs"), "fn main() {\n    println!(\"Archivos\");\n}\n").unwrap();
         git(&["add", "src/main.rs"]);
         git(&["commit", "-qm", "Mostrar los archivos del proyecto"]);
+        git(&["tag", "v0.1.0"]);
+        // Branches that part, meet and stay open, for the lines beside the history.
+        let commit = |file: &str, message: &str| {
+            std::fs::write(project.join(file), format!("{message}\n")).unwrap();
+            git(&["add", file]);
+            git(&["commit", "-qm", message]);
+        };
+        git(&["switch", "-qc", "vista-rapida"]);
+        commit("vista.md", "Abrir la vista rápida con Espacio");
+        commit("fotos.md", "Enseñar fotos y PDF");
+        git(&["switch", "-qc", "airdrop"]);
+        commit("airdrop.md", "Buscar dispositivos cercanos");
+        git(&["switch", "-q", "main"]);
+        commit("barra.md", "Limpiar la barra de herramientas");
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["merge", "-q", "--no-ff", "-m", "Unir la vista rápida", "vista-rapida"]);
+        commit("ajustes.md", "Reunir los ajustes en seis páginas");
         std::fs::write(project.join("README.md"), "# Shellite\n\nExplorador de archivos\n").unwrap();
         git(&["add", "README.md"]);
         std::fs::write(project.join("src/main.rs"), "fn main() {\n    println!(\"Archivos, Cambios e Historial\");\n}\n").unwrap();

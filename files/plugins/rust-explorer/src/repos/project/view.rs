@@ -14,7 +14,7 @@ pub(super) fn name(tab: Tab) -> &'static str {
 pub(super) fn header() -> i32 { sc(44) }
 fn tab_width(w: i32) -> i32 { ((w - sc(16)) / 3).clamp(1, sc(116)) }
 fn start(p: &Project) -> i32 { header() + sc(if p.detail { 44 } else { 6 }) }
-fn height(p: &Project) -> i32 { sc(if p.detail { 21 } else if TAB.get() == Tab::History { 62 } else { 48 }) }
+fn height(p: &Project) -> i32 { sc(if p.detail { 21 } else if TAB.get() == Tab::History { 52 } else { 48 }) }
 fn visible(p: &Project, r: RECT) -> usize { ((r.bottom - start(p)) / height(p)).max(1) as usize }
 unsafe fn client(h: HWND) -> RECT {
     let mut r = RECT::default();
@@ -146,7 +146,7 @@ unsafe fn icon(dc: HDC, glyph: &str, r: RECT, color: u32) {
     SelectObject(dc, kept_font(15, 400, winrust_common::style::icon_face()) as _);
     text(dc, glyph, r, color, DT_CENTER);
 }
-fn link() -> u32 { mix(pal().text, pal().accent, if winrust_common::style::style().light() { 0.7 } else { 0.5 }) }
+pub(super) fn link() -> u32 { mix(pal().text, pal().accent, if winrust_common::style::style().light() { 0.7 } else { 0.5 }) }
 fn green() -> u32 { if winrust_common::style::style().light() { 0x337219 } else { 0x71C051 } }
 unsafe fn draw(dc: HDC, r: RECT, p: &Project) {
     let bg = ui::listbg();
@@ -216,12 +216,49 @@ unsafe fn body(dc: HDC, r: RECT, p: &Project) {
             let color = if i == p.selected { mix(ui::listbg(), pal().accent, 0.11) } else { pal().hover };
             fill(dc, rc(row.left, top + sc(2), row.right, row.bottom - sc(2)), color, sc(7));
         }
-        entry(dc, row, &p.rows[i]);
-        fill(dc, rc(sc(18), row.bottom - 1, row.right - sc(8), row.bottom), pal().line, 0);
+        let lanes = graph::shown(p.lanes, row.right - row.left);
+        // The line between two rows leaves the graph alone.
+        let from = if TAB.get() == Tab::History { row.left + graph::width(lanes) } else { sc(18) };
+        fill(dc, rc(from, row.bottom - 1, row.right - sc(8), row.bottom), pal().line, 0);
+        entry(dc, row, &p.rows[i], lanes);
     }
 }
 
-unsafe fn entry(dc: HDC, r: RECT, item: &Item) {
+unsafe fn measure(dc: HDC, s: &str) -> i32 {
+    let mut size = RECT::default();
+    DrawTextW(dc, w(s).as_ptr(), -1, &mut size, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+    size.right
+}
+
+/// The names on a commit, in front of what it says. Returns where that starts. `room` is the most they may take.
+unsafe fn names(dc: HDC, mut x: i32, y: i32, room: i32, names: &[(graph::Kind, String)], color: u32) -> i32 {
+    use graph::Kind;
+    let end = x + room;
+    font(dc, 12, true);
+    for (i, (kind, name)) in names.iter().enumerate() {
+        let left = names.len() - i;
+        let more = if left > 1 { sc(34) } else { 0 };
+        let wanted = measure(dc, name) + sc(16);
+        // The first one is always there, shortened if need be; the rest only whole.
+        if i > 0 && x + wanted + more > end {
+            text(dc, &format!("+{left}"), rc(x, y - sc(9), x + sc(30), y + sc(9)), pal().dim, DT_LEFT);
+            return x + sc(30);
+        }
+        let pill = rc(x, y - sc(9), x + wanted.min((end - x - more).max(sc(40))), y + sc(9));
+        let (back, ink) = match kind {
+            Kind::Head => (color, ui::listbg()),
+            Kind::Branch => (mix(ui::listbg(), color, 0.18), color),
+            Kind::Remote => (pal().active, pal().dim),
+            Kind::Tag => (pal().active, pal().text),
+        };
+        fill(dc, pill, back, sc(if *kind == Kind::Tag { 5 } else { 18 }));
+        text(dc, name, rc(pill.left + sc(8), pill.top, pill.right - sc(6), pill.bottom), ink, DT_LEFT);
+        x = pill.right + sc(6);
+    }
+    x + if names.is_empty() { 0 } else { sc(2) }
+}
+
+unsafe fn entry(dc: HDC, r: RECT, item: &Item, lanes: usize) {
     let y = (r.top + r.bottom) / 2;
     let left = r.left + sc(44);
     let right = r.right - sc(12);
@@ -255,14 +292,13 @@ unsafe fn entry(dc: HDC, r: RECT, item: &Item) {
                 text(dc, folder, rc(left, y, end, r.bottom - sc(2)), pal().dim, DT_LEFT);
             }
         }
-        Item::Commit { hash, author, date, subject } => {
-            let x = r.left + sc(22);
-            fill(dc, rc(x, r.top, x + sc(1), r.bottom), pal().line, 0);
-            fill(dc, rc(x-sc(5), y-sc(5), x+sc(5), y+sc(5)), link(), sc(5));
-            fill(dc, rc(x-sc(3), y-sc(3), x+sc(3), y+sc(3)), ui::listbg(), sc(3));
+        Item::Commit { hash, author, date, subject, names: on, graph: lines } => {
+            graph::draw(dc, r, lines, lanes, on.iter().any(|n| n.0 == graph::Kind::Head));
+            let left = r.left + graph::width(lanes);
             let end = if wide { right - sc(100) } else { right };
+            let from = names(dc, left, y - sc(11), (end - left) / 2, on, graph::ink(lines.color));
             font(dc, 14, true);
-            text(dc, subject, rc(left, y - sc(22), end, y), pal().text, DT_LEFT);
+            text(dc, subject, rc(from, y - sc(22), end, y), pal().text, DT_LEFT);
             font(dc, 12, false);
             let meta = if wide { format!("{author}  ·  {date}") } else { format!("{}  ·  {date}  ·  {author}", &hash[..8]) };
             text(dc, &meta, rc(left, y, end, y + sc(22)), pal().dim, DT_LEFT);
