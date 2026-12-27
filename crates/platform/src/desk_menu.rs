@@ -1,9 +1,9 @@
 //! What a right click on the desktop opens, and what is asked before something there is thrown away. The view with the icons
 //! has menus for both, with all that other programs add to them. They are asked for here instead of by the view, which would
 //! paint them itself and ask its own question before it deletes anything.
-use crate::{desk_drop, desk_files};
 use crate::desk_icons::Icons;
 use crate::util;
+use crate::{desk_drop, desk_files};
 pub use shellite_look::ask;
 use shellite_look::{menu, Look};
 use smooth_core::i18n::{plural, tr};

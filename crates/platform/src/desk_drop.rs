@@ -95,7 +95,11 @@ impl Door {
             let _ = ScreenToClient(l, &mut hit.pt);
             let n = SendMessageW(l, LVM_HITTEST, None, Some(LPARAM(&raw mut hit as isize))).0 as i32;
             let chosen = n >= 0 && SendMessageW(l, LVM_GETITEMSTATE, Some(WPARAM(n as usize)), Some(LPARAM(LVIS_SELECTED.0 as isize))).0 != 0;
-            if chosen && HELD.get().is_some() { -1 } else { n }
+            if chosen && HELD.get().is_some() {
+                -1
+            } else {
+                n
+            }
         }
     }
     fn light(&self, n: i32, on: bool) {

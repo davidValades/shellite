@@ -127,6 +127,15 @@ fn main() {
                         post(q, WM_KEYDOWN, 0x0D);
                         std::thread::sleep(Duration::from_secs(2));
                     };
+                    // On a folder: it goes in there.
+                    let folder = desktop().join("shellite-try");
+                    std::fs::create_dir(&folder).unwrap();
+                    std::thread::sleep(Duration::from_secs(3));
+                    post(hwnd(main), DROP, 1);
+                    std::thread::sleep(Duration::from_secs(2));
+                    println!("in the folder: {:?}", std::fs::read_to_string(folder.join(&tries()[0])));
+                    let _ = std::fs::remove_dir_all(&folder);
+                    std::thread::sleep(Duration::from_secs(1));
                     post(hwnd(main), DROP, 0);
                     look("dropped");
                     menu(1);
@@ -177,7 +186,7 @@ fn main() {
                 std::process::exit(0);
             });
         }
-        let door = drop.then(|| {
+        let door = (drop || args.iter().any(|a| a == "own")).then(|| {
             let _ = RevokeDragDrop(icons.window);
             smooth_platform::desk_drop::door(&icons)
         });
@@ -196,10 +205,26 @@ fn main() {
                 let run = || -> Result<DROPEFFECT> {
                     let o: IDataObject = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(from.as_path()), None)?.BindToHandler(None, &BHID_DataObject)?;
                     let t = door.clone().flatten().ok_or(E_NOINTERFACE)?;
-                    let (at, mut e) = (POINTL { x: 700, y: 500 }, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
-                    t.DragEnter(&o, MK_RBUTTON, at, &mut e)?;
+                    let (mut at, mut e) = (POINTL { x: 900, y: 650 }, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+                    let mut keys = MK_RBUTTON;
+                    if m.wParam.0 == 1 {
+                        let v: IFolderView = icons.view().cast()?;
+                        let mut p = POINT::default();
+                        for n in 0..v.ItemCount(SVGIO_ALLVIEW)? {
+                            let i: IShellItem = v.cast::<IFolderView2>()?.GetItem(n)?;
+                            if smooth_platform::util::take(i.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)?) == "shellite-try" {
+                                p = v.GetItemPosition(v.Item(n)?)?;
+                                println!("folder at {p:?}");
+                            }
+                        }
+                        let _ = ClientToScreen(icons.window, &mut p);
+                        (at, keys) = (POINTL { x: p.x + 24, y: p.y + 24 }, MK_LBUTTON | MK_CONTROL);
+                    }
+                    t.DragEnter(&o, keys, at, &mut e)?;
+                    t.DragOver(keys, at, &mut e)?;
+                    println!("offers {e:?}");
                     e = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
-                    t.Drop(&o, Default::default(), at, &mut e)?;
+                    t.Drop(&o, keys & !(MK_LBUTTON | MK_RBUTTON), at, &mut e)?;
                     Ok(e)
                 };
                 println!("dropped {:?}", run());
