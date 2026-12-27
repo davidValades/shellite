@@ -8,6 +8,17 @@
 > **Estado: 0.1, un experimento.** De momento lo usa una sola persona a diario. Arranca junto a Explorer.
 > Prescindir de Explorer es un ajuste, y viene apagado.
 
+## De cerca
+
+![Inicio, el panel y los ajustes rápidos sobre una imagen de colinas](docs/images/panels.jpg)
+
+| Carpetas, el gestor de Shellite | Carpetas con rustyfiles |
+|---|---|
+| ![Una carpeta en el gestor de Shellite](docs/images/folders.png) | ![Fotos en rustyfiles, con los colores de Shellite](docs/images/photos.png) |
+
+rustyfiles trae **Ferry**: envía archivos a tus otros ordenadores con rustyfiles en la misma red, cifrados y sin servidor. Viene apagado;
+se activa en *Settings → Add-ons → Ferry*. No llega a los móviles.
+
 ## Medido
 
 Los mismos pasos en el mismo ordenador, primero con Windows tal cual y después con Shellite. Medianas. Menos es mejor.

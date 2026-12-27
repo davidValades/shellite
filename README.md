@@ -17,6 +17,19 @@
 Settings, the Microsoft Store and its apps keep working. With [MiniMonitor](https://github.com/davidValades/minimonitor) there is also an
 island for temperatures and fans; turn it on under *Settings → Bar → Islands*.
 
+## A closer look
+
+![Start, the home panel and the quick settings over a picture of hills](docs/images/panels.jpg)
+
+| Folders, Shellite's own | Folders with rustyfiles |
+|---|---|
+| ![A folder in Shellite's own file manager](docs/images/folders.png) | ![Pictures in rustyfiles, in Shellite's colours](docs/images/photos.png) |
+
+rustyfiles brings **Ferry**, which sends files to your other computers with rustyfiles on the same network, encrypted and without a
+server. It is off until you turn it on under *Settings → Add-ons → Ferry*. It does not reach phones.
+
+<img src="docs/images/ferry.png" width="640" alt="The settings of Ferry in rustyfiles">
+
 ## Measured
 
 The same steps on the same computer, first with Windows as it comes, then with Shellite. Medians. Lower is better.
