@@ -732,6 +732,7 @@ dependencies = [
 name = "winrust-picker"
 version = "0.1.0"
 dependencies = [
+ "windows",
  "windows-sys",
  "winrust-common",
 ]
