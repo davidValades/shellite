@@ -8,7 +8,6 @@ pub mod cooling;
 pub mod date;
 pub mod edit;
 pub mod feeds;
-pub mod glyphs;
 pub mod i18n;
 pub mod ics;
 pub mod layout;

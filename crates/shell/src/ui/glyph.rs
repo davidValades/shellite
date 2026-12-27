@@ -2,8 +2,8 @@
 //! do we leave that spot blank and put a small transparent layer over it.
 use smooth_compose::{play, Gfx, Layer, Painter};
 use smooth_core::color::Color;
-use smooth_core::glyphs::{gesture, Gesture, Pose};
 use smooth_core::Rect;
+use smooth_motion::glyphs::{gesture, Gesture, Pose};
 use smooth_motion::{Motion, Style};
 use std::rc::Rc;
 use std::time::{Duration, Instant};

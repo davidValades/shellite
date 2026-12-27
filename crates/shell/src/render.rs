@@ -91,7 +91,7 @@ pub fn run(args: &[String]) -> Result<()> {
 /// Five instants of the actual Fluent glyph and easing, at a scale suitable
 /// for inspection without needing to capture the user's desktop.
 fn icon_motion(gfx: &Gfx, dir: &str, scale: f32, calm: bool) -> Result<()> {
-    use smooth_core::glyphs::gesture;
+    use smooth_motion::glyphs::gesture;
     use smooth_motion::{Motion, Style};
     let duration = Motion { style: if calm { Style::Calm } else { Style::Springy }, ..Motion::default() }.glyph(false);
     let themes = [demo(false, None, None), demo(true, None, None)];
