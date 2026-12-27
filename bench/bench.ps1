@@ -104,11 +104,13 @@ public static class B {
   // Pegar con el teclado, como una persona, lo que ya esta en el portapapeles. Milisegundos desde Ctrl+V hasta que el ultimo archivo esta entero y cerrado.
   public static string With = "";
   public static double Paste(string to, int files, long bytes) {
-    var b = Window(to); if (b == IntPtr.Zero) return -3; Combo(0x56); var t = Stopwatch.StartNew(); double ms = -1;
+    var b = Window(to); if (b == IntPtr.Zero) return -3; var born = DateTime.UtcNow; Combo(0x56); var t = Stopwatch.StartNew(); double ms = -1;
     while (t.Elapsed.TotalSeconds < 40) {
-      try { long n = 0; int c = 0; string last = null; foreach (var f in new System.IO.DirectoryInfo(to).EnumerateFiles()) { n += f.Length; c++; last = f.FullName; }
-        if (c == files && n == bytes) { using (new System.IO.FileStream(last, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None)) { } ms = t.Elapsed.TotalMilliseconds; break; } } catch (System.IO.IOException) { } catch (UnauthorizedAccessException) { }
-      Thread.Sleep(3); }
+      // Solo se mira la lista de la carpeta. Abrir el archivo para ver si ya esta frenaba la copia a la mitad, en todos.
+      // La fecha del original se pone lo ultimo, al cerrar cada archivo.
+      try { long n = 0; int c = 0; bool old = true; foreach (var f in new System.IO.DirectoryInfo(to).EnumerateFiles()) { n += f.Length; c++; old &= f.LastWriteTimeUtc < born; }
+        if (c == files && n == bytes && old) { ms = t.Elapsed.TotalMilliseconds; break; } } catch (System.IO.IOException) { } catch (UnauthorizedAccessException) { }
+      Thread.Sleep(10); }
     Thread.Sleep(600); Close(b); return ms;
   }
   static List<IntPtr> away = new List<IntPtr>();

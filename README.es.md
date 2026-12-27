@@ -1,0 +1,44 @@
+<p align="center"><img src="docs/images/logo.png" width="160" alt="El caparazón de un cangrejo sobre dos cristales azules"></p>
+<h1 align="center">Shellite</h1>
+<p align="center">Windows 11 sin Explorer. Escritorio, barra, Inicio y carpetas, en Rust.<br>Y Explorer siempre está a un paso.</p>
+<p align="center"><a href="README.md">English</a></p>
+
+![La barra, Inicio, el panel y los ajustes rápidos, en oscuro](docs/images/dark.jpg)
+
+> **Estado: 0.1, un experimento.** De momento lo usa una sola persona a diario. Arranca junto a Explorer.
+> Prescindir de Explorer es un ajuste, y viene apagado.
+
+## Medido
+
+Los mismos pasos en el mismo ordenador, primero con Windows tal cual y después con Shellite. Medianas. Menos es mejor.
+
+@@TABLA_ES@@
+
+Ryzen 7 PRO 6850U, 32 GB, NVMe, Windows 11 compilación 26300, una pantalla 1440p, 27 de diciembre de 2026.
+Lo mide [`bench/bench.ps1`](bench/bench.ps1). Pruébalo en el tuyo y cuéntalo, también si gana Windows.
+
+## Instalar
+
+> Aún no hay una versión publicada.
+
+En PowerShell, sin permisos de administrador:
+
+```powershell
+irm https://raw.githubusercontent.com/davidValades/shellite/main/install.ps1 | iex
+```
+
+## Explorer siempre vuelve
+
+- Mantén <kbd>Mayús</kbd> al iniciar sesión: Explorer, solo esa vez.
+- Dos arranques fallidos seguidos: el ajuste se apaga solo.
+- Medio minuto después de iniciar sesión, Windows lo comprueba. Si no están ni Shellite ni Explorer, abre Explorer.
+- Al salir de Shellite, o si falla tres veces en un minuto, Explorer arranca al momento.
+- El modo seguro y las demás cuentas no cambian. No se toca ningún archivo del sistema.
+
+## Gracias
+
+Shellite es una versión modificada de **[Smooth](https://github.com/fursonek/smooth)** (GPL-3.0), de fursonek. Las carpetas son de
+**[WinRust](https://github.com/HuhDept/WinRust)** (MIT o Apache-2.0), y **[rustyfiles](https://github.com/gelenmedya/rustyfiles)** (MIT)
+es el gestor opcional. El resto está en el [README en inglés](README.md).
+
+[GNU GPL, versión 3](LICENSE). Sin relación con Microsoft, la Rust Foundation ni los proyectos citados.

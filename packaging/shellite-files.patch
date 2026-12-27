@@ -1,0 +1,448 @@
+diff --git a/common/src/launch/mod.rs b/common/src/launch/mod.rs
+index 9dba1d3..7184e27 100644
+--- a/common/src/launch/mod.rs
++++ b/common/src/launch/mod.rs
+@@ -38,8 +38,15 @@ const NO_WINDOW: u32 = 0x0800_0000;
+ 
+ /// `std::env::args`, but a name with half a surrogate pair (NTFS allows it) does not end the program: that half becomes U+FFFD.
+ pub fn args() -> impl Iterator<Item = String> {
+-    std::env::args_os().map(|a| a.to_string_lossy().into_owned())
++    match GIVEN.get() {
++        Some(given) => given.clone(),
++        None => std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect(),
++    }
++    .into_iter()
+ }
++static GIVEN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
++/// A process that was started ahead of time gets the command line of the one it stands in for. Once only.
++pub fn give_args(args: Vec<String>) -> bool { GIVEN.set(args).is_ok() }
+ 
+ #[derive(Debug, PartialEq, Eq)]
+ enum ProgramAction {
+diff --git a/plugins/rust-explorer/src/actions/paste.rs b/plugins/rust-explorer/src/actions/paste.rs
+index 034b538..d1ca1c5 100644
+--- a/plugins/rust-explorer/src/actions/paste.rs
++++ b/plugins/rust-explorer/src/actions/paste.rs
+@@ -80,7 +80,7 @@ pub(crate) fn start_transfer(
+     after: AfterTransfer,
+     async_drop: Option<u64>,
+ ) -> bool {
+-    let fast = direct_copy(&paths, &dir, cut);
++    let fast = crate::exact::remembering(&paths, &dir, || direct_copy(&paths, &dir, cut));
+     let seq = cut.then_some(clipboard);
+     if fast && !jobs::busy() {
+         if jobs::copy(h as isize, paths, dir, seq) {
+diff --git a/plugins/rust-explorer/src/ahead.rs b/plugins/rust-explorer/src/ahead.rs
+new file mode 100644
+index 0000000..134a11a
+--- /dev/null
++++ b/plugins/rust-explorer/src/ahead.rs
+@@ -0,0 +1,93 @@
++//! A window made ahead of time. Most of what a start costs is the same for every folder: the libraries, the fonts, the lists and
++//! the panes. A process started with `--ahead` does all of that, keeps its window hidden and waits. The next start only tells it
++//! what to show, and it starts another one for the time after that.
++//!
++//! The one that is told belongs to the session of whoever began the chain: without a first `--ahead` nothing here does anything.
++use super::*;
++use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
++
++/// The command line that begins the chain.
++pub(super) const FLAG: &str = "--ahead";
++const CLASS: &str = "ShelliteFilesAhead";
++const TOLD: usize = 0x5348_4C41;
++/// How long a new window has the computer for itself before the next one is made.
++const PAUSE: std::time::Duration = std::time::Duration::from_millis(1500);
++
++thread_local! { static LINE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) }; }
++static OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++static AHEAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++pub(super) fn wanted() -> bool {
++    let yes = winrust_common::launch::args().nth(1).as_deref() == Some(FLAG);
++    AHEAD.store(yes, Relaxed);
++    yes
++}
++pub(super) fn running() -> bool { AHEAD.load(Relaxed) }
++
++/// Let the one that waits show what this start was for.
++pub(super) fn tell() -> bool {
++    let mut line: Vec<String> = winrust_common::launch::args().collect();
++    // A name without a folder means the folder this process was started in, which the other one does not know.
++    line.push(env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
++    let text = w(&line.join("\u{1}"));
++    unsafe {
++        let h = FindWindowW(w(CLASS).as_ptr(), ptr::null());
++        if h.is_null() { return false; }
++        let mut pid = 0;
++        GetWindowThreadProcessId(h, &mut pid);
++        AllowSetForegroundWindow(pid);
++        let c = COPYDATASTRUCT { dwData: TOLD, cbData: (text.len() * 2) as u32, lpData: text.as_ptr() as *mut _ };
++        let mut r = 0usize;
++        SendMessageTimeoutW(h, WM_COPYDATA, 0, &c as *const _ as isize, SMTO_ABORTIFHUNG, 500, &mut r) != 0 && r == 1
++    }
++}
++
++unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
++    unsafe {
++        if m == WM_COPYDATA {
++            let c = &*(lp as *const COPYDATASTRUCT);
++            if c.dwData != TOLD || c.lpData.is_null() || LINE.with_borrow(Option::is_some) { return 0; }
++            let t: Vec<u16> = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize).as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
++            LINE.set(Some(String::from_utf16_lossy(&t).trim_end_matches('\0').split('\u{1}').map(str::to_string).collect()));
++            return 1;
++        }
++        DefWindowProcW(h, m, wp, lp)
++    }
++}
++
++/// Called when the window is complete but for its folder. Returns when there is one to show; the process ends if there never is.
++pub(super) fn wait() {
++    unsafe {
++        let (cls, inst) = (w(CLASS), GetModuleHandleW(ptr::null()));
++        // Only one waits. The others were started by two windows at the same moment.
++        if !FindWindowW(cls.as_ptr(), ptr::null()).is_null() { std::process::exit(0); }
++        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: cls.as_ptr(), ..std::mem::zeroed() });
++        let h = CreateWindowExW(WS_EX_TOOLWINDOW, cls.as_ptr(), ptr::null(), WS_POPUP, 0, 0, 0, 0, 0 as _, 0 as _, inst, ptr::null());
++        if h.is_null() { std::process::exit(1); }
++        let mut msg: MSG = std::mem::zeroed();
++        // What is sent arrives while this looks for messages, so look at the line after each of them and also without any.
++        let line = loop {
++            if let Some(l) = LINE.take() { break l; }
++            if MsgWaitForMultipleObjects(0, ptr::null(), 0, u32::MAX, QS_ALLINPUT) == u32::MAX { std::process::exit(1); }
++            while PeekMessageW(&mut msg, 0 as _, 0, 0, PM_REMOVE) != 0 {
++                if msg.message == WM_QUIT || msg.message == WM_CLOSE && msg.hwnd == h { std::process::exit(0); }
++                DispatchMessageW(&msg);
++            }
++        };
++        DestroyWindow(h);
++        let mut line = line;
++        if let Some(d) = line.pop().filter(|d| !d.is_empty()) { let _ = env::set_current_dir(d); }
++        winrust_common::launch::give_args(line);
++        AHEAD.store(false, Relaxed);
++        OWED.store(true, Relaxed);
++        std::thread::spawn(|| {
++            std::thread::sleep(PAUSE);
++            next();
++        });
++    }
++}
++/// The one for the next time. Also called when this window closes, which may be before the pause is over.
++pub(super) fn next() {
++    if !OWED.swap(false, Relaxed) { return; }
++    if let Ok(exe) = env::current_exe() { let _ = std::process::Command::new(exe).arg(FLAG).spawn(); }
++}
+diff --git a/plugins/rust-explorer/src/exact.rs b/plugins/rust-explorer/src/exact.rs
+index 4e47aab..af470b7 100644
+--- a/plugins/rust-explorer/src/exact.rs
++++ b/plugins/rust-explorer/src/exact.rs
+@@ -43,9 +43,60 @@ pub(crate) fn beyond_shell(p: &Path) -> bool { matches!(exact(p), Cow::Owned(_))
+ macro_rules! same_as_std {
+     ($($name:ident -> $out:ty),*) => { $(pub(crate) fn $name(p: impl AsRef<Path>) -> io::Result<$out> { std::fs::$name(exact(p.as_ref())) })* };
+ }
+-same_as_std!(metadata -> Metadata, symlink_metadata -> Metadata, read_dir -> ReadDir, canonicalize -> PathBuf, read -> Vec<u8>,
++same_as_std!(read_dir -> ReadDir, canonicalize -> PathBuf, read -> Vec<u8>,
+     create_dir -> (), create_dir_all -> (), remove_file -> (), remove_dir -> (), remove_dir_all -> ());
+ 
++pub(crate) fn metadata(p: impl AsRef<Path>) -> io::Result<Metadata> {
++    remembered(p.as_ref()).unwrap_or_else(|| std::fs::metadata(exact(p.as_ref())))
++}
++pub(crate) fn symlink_metadata(p: impl AsRef<Path>) -> io::Result<Metadata> {
++    remembered(p.as_ref()).unwrap_or_else(|| std::fs::symlink_metadata(exact(p.as_ref())))
++}
++
++/// What is in some folders, read at once. Asking for each of 2,000 files by itself, four times before a copy begins, took as long as
++/// copying them.
++#[derive(Default)]
++struct Seen { from: Option<Folder>, to: Option<Folder> }
++struct Folder { dir: PathBuf, files: std::collections::HashMap<String, Metadata> }
++impl Folder {
++    /// None if it holds much more than what is of interest: then asking for those by themselves is faster.
++    fn read(dir: &Path, wanted: usize) -> Option<Folder> {
++        let mut files = std::collections::HashMap::with_capacity(wanted);
++        for (i, e) in std::fs::read_dir(exact(dir)).ok()?.enumerate() {
++            if i > wanted * 8 { return None; }
++            let e = e.ok()?;
++            files.insert(e.file_name().to_string_lossy().to_lowercase(), e.metadata().ok()?);
++        }
++        Some(Folder { dir: dir.to_path_buf(), files })
++    }
++}
++thread_local! { static SEEN: std::cell::RefCell<Seen> = std::cell::RefCell::default(); }
++
++/// Runs `f`, which is about many files of one folder on their way to `to`. Nobody else is told: only this thread remembers, and only
++/// until `f` returns. Copying itself never replaces a file, should one appear meanwhile.
++pub(crate) fn remembering<T>(from: &[PathBuf], to: &Path, f: impl FnOnce() -> T) -> T {
++    let one = from.first().and_then(|p| p.parent()).filter(|d| from.len() >= 64 && from.iter().all(|p| p.parent() == Some(d)));
++    if let Some(dir) = one {
++        SEEN.set(Seen { from: Folder::read(dir, from.len()), to: Folder::read(to, from.len()) });
++    }
++    let r = f();
++    SEEN.take();
++    r
++}
++/// None: ask Windows. So it is for links, folders, short names (`LONGNA~1`) and names that are written in more than one way.
++fn remembered(p: &Path) -> Option<io::Result<Metadata>> {
++    SEEN.with_borrow(|s| {
++        if s.from.is_none() && s.to.is_none() { return None; }
++        let (dir, name) = (p.parent()?, p.file_name()?.to_str().filter(|n| !n.contains(['~', '\u{FFFD}']) && !odd(OsStr::new(n)))?.to_lowercase());
++        let look = |f: &Option<Folder>| f.as_ref().filter(|f| f.dir == dir).map(|f| f.files.get(&name).cloned());
++        match (look(&s.from), look(&s.to)) {
++            (Some(Some(m)), _) | (_, Some(Some(m))) => m.is_file().then(|| Ok(m)),
++            (_, Some(None)) => Some(Err(io::ErrorKind::NotFound.into())),
++            _ => None,
++        }
++    })
++}
++
+ pub(crate) struct File;
+ impl File {
+     pub(crate) fn open(p: impl AsRef<Path>) -> io::Result<std::fs::File> { std::fs::File::open(exact(p.as_ref())) }
+@@ -136,6 +187,26 @@ mod tests {
+         assert_eq!(std::fs::read_to_string(d.0.join("fixed.txt")).unwrap(), "surrogate");
+     }
+ 
++    #[test]
++    fn what_is_remembered_is_what_windows_says() {
++        let (a, b) = (temp_dir("seen-a"), temp_dir("seen-b"));
++        let from: Vec<PathBuf> = (0..70).map(|i| a.0.join(format!("File {i}.txt"))).collect();
++        for (i, p) in from.iter().enumerate() { std::fs::write(p, vec![0; i]).unwrap(); }
++        std::fs::create_dir(a.0.join("folder")).unwrap();
++        std::fs::write(b.0.join("file 3.TXT"), "there").unwrap();
++        remembering(&from, &b.0, || {
++            assert!(remembered(&from[9]).unwrap().is_ok());
++            assert_eq!(metadata(&from[9]).unwrap().len(), 9);
++            assert!(symlink_metadata(b.0.join("File 3.txt")).is_ok(), "whatever its letters");
++            assert_eq!(symlink_metadata(b.0.join("File 4.txt")).unwrap_err().kind(), io::ErrorKind::NotFound);
++            assert!(remembered(&b.0.join("FILE~1.TXT")).is_none() && remembered(&a.0.join("folder")).is_none(), "Windows is asked");
++            assert!(is_dir(&a.0.join("folder")) && is_dir(&b.0));
++            std::fs::write(b.0.join("File 4.txt"), "").unwrap();
++        });
++        assert!(symlink_metadata(b.0.join("File 4.txt")).is_ok(), "nothing is remembered afterwards");
++        remembering(&from[..5], &b.0, || assert!(remembered(&from[1]).is_none(), "not worth it for a few"));
++    }
++
+     #[test]
+     fn rename_in_place_returns_trimmed_name_for_beyond_shell_source() {
+         let d = temp_dir("trimmed-rename");
+diff --git a/plugins/rust-explorer/src/handlers/mod.rs b/plugins/rust-explorer/src/handlers/mod.rs
+index 8c43a8b..c9b15a1 100644
+--- a/plugins/rust-explorer/src/handlers/mod.rs
++++ b/plugins/rust-explorer/src/handlers/mod.rs
+@@ -142,6 +142,7 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
+             shellwin::register_resident(&dirs);
+             classic::start(h);
+         } else {
++            if ahead::running() { ahead::wait(); }
+             listing::start(h);
+         }
+         0
+diff --git a/plugins/rust-explorer/src/jobs/copy.rs b/plugins/rust-explorer/src/jobs/copy.rs
+index adc845f..a2dbe6d 100644
+--- a/plugins/rust-explorer/src/jobs/copy.rs
++++ b/plugins/rust-explorer/src/jobs/copy.rs
+@@ -176,14 +176,18 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
+         }
+     }
+     let mut skipped_link: Option<PathBuf> = None;
++    let listed = fs::remembering(if then_delete { &[] } else { from }, to, || -> Result<bool, MoveError> {
+     for src in from {
+-        if !p.wait() { return Ok(Copied::Cancelled); }
++        if !p.wait() { return Ok(false); }
+         let name = src.file_name().ok_or_else(|| format!("{}: no name", src.display()))?.to_string_lossy().into_owned();
+         let top = free_name_beside(to, &name, fs::is_dir(src), &mut taken);
+         tops.push((src.clone(), top.clone()));
+         walk_in_with(src, PathBuf::from(top.file_name().unwrap()), &mut entries, Some(&p.cancel), false, Some(&mut skipped_link)).map_err(|e| format!("{}: {e}", src.display()))?;
+-        if !p.wait() { return Ok(Copied::Cancelled); }
++        if !p.wait() { return Ok(false); }
+     }
++    Ok(true)
++    })?;
++    if !listed { return Ok(Copied::Cancelled); }
+     p.total_files.store(entries.iter().filter(|e| e.2.is_some()).count() as u64, Relaxed);
+     p.total_bytes.store(entries.iter().filter_map(|e| e.2).sum(), Relaxed);
+     let tracker = crate::undo::copies::Tracker::default();
+@@ -209,8 +213,8 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
+     std::thread::scope(|s| {
+         for _ in 0..threads {
+             s.spawn(|| {
+-                background_io(); // the copy threads themselves, not only the job thread, must yield the disks
+                 while p.wait() {
++                    ease(p); // the copy threads themselves, not only the job thread, must yield the disks
+                     let Some(e) = files.get(next.fetch_add(1, Relaxed) as usize) else { break; };
+                     if !p.wait() { break; }
+                     p.set_current(&e.1);
+diff --git a/plugins/rust-explorer/src/jobs/delete.rs b/plugins/rust-explorer/src/jobs/delete.rs
+index 12df323..cad5e78 100644
+--- a/plugins/rust-explorer/src/jobs/delete.rs
++++ b/plugins/rust-explorer/src/jobs/delete.rs
+@@ -12,6 +12,7 @@ use crate::undo::{UndoAction, copies::CopyRecord};
+ pub fn delete(h: isize, from: Vec<PathBuf>) -> bool {
+     let what = t!("Удаление", "Deleting", ar: "جارٍ الحذف", ja: "削除中", pt: "Excluindo", zh: "正在删除", es: "Eliminando", de: "Löschen", fr: "Suppression", tr: "Siliniyor", tw: "正在刪除", uk: "Видалення", pl: "Usuwanie").to_string();
+     spawn(h, what, move |p| {
++        foreground_io();
+         let from = outermost(&from); // else what is inside a chosen folder is listed twice and reported as not deleted
+         let mut entries = vec![];
+         for src in &from {
+@@ -30,8 +31,8 @@ pub fn delete(h: isize, from: Vec<PathBuf>) -> bool {
+         std::thread::scope(|s| {
+             for _ in 0..threads {
+                 s.spawn(|| {
+-                    background_io();
+                     while p.wait() {
++                        ease(p);
+                         let Some((path, len)) = files.get(next.fetch_add(1, Relaxed) as usize) else { break; };
+                         if !p.wait() { break; }
+                         p.set_current(path);
+diff --git a/plugins/rust-explorer/src/jobs/mod.rs b/plugins/rust-explorer/src/jobs/mod.rs
+index fab923e..5a128f9 100644
+--- a/plugins/rust-explorer/src/jobs/mod.rs
++++ b/plugins/rust-explorer/src/jobs/mod.rs
+@@ -126,6 +126,16 @@ pub fn busy() -> bool {
+ 
+ /// Puts a job thread into background mode: its disk I/O gets the lowest priority and its CPU priority is lowered, so a
+ /// long copy or delete yields to the window, the taskbar and other programs instead of starving them.
++/// Only once the job has run for a while: what is done in a few seconds is waited for, and starves nobody. In background mode one
++/// file of 1 GB took 1.2 s where Windows needs 0.3 s, most of it because reads and writes at the lowest priority are spaced out.
++fn ease(p: &Progress) {
++    thread_local! { static EASED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
++    if !EASED.get() && p.started.elapsed() > PATIENCE {
++        EASED.set(true);
++        background_io();
++    }
++}
++const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+ fn background_io() {
+     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+diff --git a/plugins/rust-explorer/src/jobs/volume.rs b/plugins/rust-explorer/src/jobs/volume.rs
+index d8ecbce..8b575aa 100644
+--- a/plugins/rust-explorer/src/jobs/volume.rs
++++ b/plugins/rust-explorer/src/jobs/volume.rs
+@@ -198,6 +198,7 @@ pub(super) fn copy_file(src: &Path, dst: &Path, size: u64, unbuffered: bool, p:
+     unsafe extern "system" fn cb(_total: i64, done: i64, _st: i64, _sd: i64, _id: u32, _r: u32, _s: *mut core::ffi::c_void, _d: *mut core::ffi::c_void, data: *const core::ffi::c_void) -> u32 {
+         let (prog, last) = unsafe { &mut *(data as *mut (&Progress, u64)) };
+         prog.bytes.fetch_add(copied_step(last, done), Relaxed);
++        ease(prog); // on the thread that copies
+         // PROGRESS_CANCEL (1) or PROGRESS_CONTINUE (0); while paused the callback holds the copy in place
+         if !prog.wait() { 1 } else { 0 }
+     }
+@@ -252,7 +253,7 @@ pub(super) fn copy_product(result: Result<Copied, CopyError>, cut: Option<u32>)
+ pub fn copy(h: isize, from: Vec<PathBuf>, to: PathBuf, cut: Option<u32>) -> bool {
+     let then_delete = cut.is_some();
+     let what = if then_delete { t!("Перемещение", "Moving", ar: "جارٍ النقل", ja: "移動中", pt: "Movendo", zh: "正在移动", es: "Moviendo", de: "Verschieben", fr: "Déplacement", tr: "Taşınıyor", tw: "正在移動", uk: "Переміщення", pl: "Przenoszenie") } else { t!("Копирование", "Copying", ar: "جارٍ النسخ", ja: "コピー中", pt: "Copiando", zh: "正在复制", es: "Copiando", de: "Kopieren", fr: "Copie", tr: "Kopyalanıyor", tw: "正在複製", uk: "Копіювання", pl: "Kopiowanie") }.to_string();
+-    spawn(h, what, move |p| copy_product(copy_now(&from, &to, then_delete, p), cut))
++    spawn(h, what, move |p| { foreground_io(); copy_product(copy_now(&from, &to, then_delete, p), cut) })
+ }
+ 
+ #[cfg(test)]
+diff --git a/plugins/rust-explorer/src/jobs/walk.rs b/plugins/rust-explorer/src/jobs/walk.rs
+index 8e862bd..ff47573 100644
+--- a/plugins/rust-explorer/src/jobs/walk.rs
++++ b/plugins/rust-explorer/src/jobs/walk.rs
+@@ -69,7 +69,7 @@ pub(super) fn spawn(h: isize, what: String, f: impl FnOnce(&Arc<Progress>) -> Re
+             // repaint the status line a few times a second while the job runs
+             while RUNNING.load(Relaxed) {
+                 unsafe { crate::ui::status_dirty(h as _) };
+-                std::thread::sleep(std::time::Duration::from_millis(200));
++                std::thread::park_timeout(std::time::Duration::from_millis(200));
+             }
+             drop(p);
+         }
+@@ -78,6 +78,7 @@ pub(super) fn spawn(h: isize, what: String, f: impl FnOnce(&Arc<Progress>) -> Re
+         background_io(); // the whole job (walking, copying, deleting) stays friendly to the UI and other apps
+         let r = f(&p);
+         complete(&p, matches!(r, Err(_) | Ok(JobProduct::Partial(..))));
++        ticker.thread().unpark();
+         let _ = ticker.join();
+         let _ = crate::wm::JOB.post(h, job_done(r));
+     });
+diff --git a/plugins/rust-explorer/src/main.rs b/plugins/rust-explorer/src/main.rs
+index 4589712..f4336da 100644
+--- a/plugins/rust-explorer/src/main.rs
++++ b/plugins/rust-explorer/src/main.rs
+@@ -58,7 +58,7 @@ mod menus;
+ mod openwith; // "Open with…": Windows' picker, else our own list of the file type's programs (#667)
+ mod appchooser; // the "Choose an app" window of "Open with…": every app that can open the file, a search field, "Browse…" last
+ mod drop_effect;
+-mod startup; mod navigate;
++mod startup; mod ahead; mod navigate; // ahead: a window made before it is asked for
+ mod rowicons; mod thumbicons; // the icons of the file list and thumbnail placeholders, read in the background
+ mod details; // the details pane on the right of the list (icon, name, type / size / location / date, Properties)
+ mod finding;
+@@ -137,8 +137,10 @@ fn main() {
+     } else {
+         None
+     };
++    let ahead = !desktop && !bin && ahead::wanted();
+     let new_window = winrust_common::launch::args().skip(1).any(|arg| arg == "--new-window");
+-    if !bin && !new_window && !desktop && single_marker().exists() && startup::hand_over_start() { return; }
++    if !bin && !new_window && !desktop && !ahead && single_marker().exists() && startup::hand_over_start() { return; }
++    if !bin && !desktop && !ahead && ahead::tell() { return; }
+     sh::init();
+     if !bin { pins::import_explorer_once(&pins::known_folders()); }
+     unsafe {
+@@ -263,5 +265,6 @@ fn main() {
+             DispatchMessageW(&msg);
+         }
+     }
++    ahead::next();
+     undo::wait_for_deletes();
+ }
+diff --git a/plugins/rust-explorer/src/sh/drop_util.rs b/plugins/rust-explorer/src/sh/drop_util.rs
+index 8f83c5f..999dce9 100644
+--- a/plugins/rust-explorer/src/sh/drop_util.rs
++++ b/plugins/rust-explorer/src/sh/drop_util.rs
+@@ -19,17 +19,34 @@ pub fn drag(h: *mut c_void, list: *mut c_void, paths: &[PathBuf]) -> Result<()>
+     }
+ }
+ 
++/// The names in it, one after the other. `DragQueryFileW` looks for each from the start: 2,000 files took it 65 ms. None for the old
++/// kind without Unicode.
++unsafe fn names(g: windows::Win32::Foundation::HGLOBAL) -> Option<Vec<PathBuf>> {
++    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
++    unsafe {
++        let (size, at) = (GlobalSize(g), GlobalLock(g) as *const u8);
++        if at.is_null() { return None; }
++        let head = size_of::<DROPFILES>();
++        let list = (size >= head).then(|| at.cast::<DROPFILES>().read_unaligned()).filter(|d| d.fWide.as_bool() && d.pFiles as usize >= head && d.pFiles as usize <= size);
++        let out = list.map(|d| {
++            let from = d.pFiles as usize;
++            let text: Vec<u16> = (0..(size - from) / 2).map(|i| at.add(from + i * 2).cast::<u16>().read_unaligned()).collect();
++            text.split(|c| *c == 0).take_while(|n| !n.is_empty()).map(|n| PathBuf::from(String::from_utf16_lossy(n))).collect()
++        });
++        let _ = GlobalUnlock(g);
++        out
++    }
++}
+ pub(super) fn hdrop_paths(o: &IDataObject) -> Result<Vec<PathBuf>> {
+     unsafe {
+         let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+         let mut med = o.GetData(&fmt)?;
+         let hd = HDROP(med.u.hGlobal.0);
+-        let mut out = vec![];
+-        for i in 0..DragQueryFileW(hd, u32::MAX, None) {
++        let out = names(med.u.hGlobal).unwrap_or_else(|| (0..DragQueryFileW(hd, u32::MAX, None)).map(|i| {
+             let mut buf = vec![0u16; DragQueryFileW(hd, i, None) as usize + 1];
+             let n = DragQueryFileW(hd, i, Some(&mut buf)) as usize;
+-            out.push(PathBuf::from(String::from_utf16_lossy(&buf[..n])));
+-        }
++            PathBuf::from(String::from_utf16_lossy(&buf[..n]))
++        }).collect());
+         ReleaseStgMedium(&mut med);
+         Ok(out)
+     }
+diff --git a/plugins/rust-explorer/src/startup.rs b/plugins/rust-explorer/src/startup.rs
+index d6ed269..9ea9792 100644
+--- a/plugins/rust-explorer/src/startup.rs
++++ b/plugins/rust-explorer/src/startup.rs
+@@ -136,7 +136,9 @@ pub(super) fn give_selection_to_open_window(dir: &std::path::Path, name: Option<
+     let dir = if no_folder(&dir) || sh::is_portable(&dir) { dir } else { std::path::absolute(&dir).unwrap_or(dir) };
+     let text = w(&format!("{}\0{}", dir.display(), name.unwrap_or_default()));
+     unsafe {
+-        let open = FindWindowW(w("RustExplorer").as_ptr(), ptr::null());
++        let cls = w("RustExplorer");
++        let mut open = FindWindowW(cls.as_ptr(), ptr::null());
++        while !open.is_null() && IsWindowVisible(open) == 0 { open = FindWindowExW(0 as _, open, cls.as_ptr(), ptr::null()); } // one made ahead of time
+         if open.is_null() { return false; }
+         let mut pid = 0;
+         GetWindowThreadProcessId(open, &mut pid);
