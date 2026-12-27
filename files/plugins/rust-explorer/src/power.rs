@@ -20,7 +20,7 @@ fn label(a: Action) -> &'static str {
 }
 
 /// Shows the box and waits. None: cancelled.
-fn show() -> Option<Action> {
+pub(crate) fn show() -> Option<Action> {
     let heading = t!("Что должен сделать компьютер?", "What do you want the computer to do?", ar: "ماذا تريد أن يفعل الكمبيوتر؟", ja: "コンピューターの操作を選んでください", pt: "O que você deseja que o computador faça?", zh: "希望计算机做什么？", es: "¿Qué quieres que haga el equipo?", de: "Was soll der Computer tun?", fr: "Que voulez-vous faire avec l’ordinateur ?", tr: "Bilgisayar ne yapsın?", tw: "您要電腦執行什麼動作？", uk: "Що має зробити комп'ютер?", pl: "Co komputer ma zrobić?");
     let mut lines: Vec<_> = ACTIONS.iter().map(|a| (label(*a), Kind::Normal)).collect();
     lines[0].1 = Kind::Main;

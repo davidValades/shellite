@@ -586,6 +586,7 @@ Call it {}? = Đặt tên là {}?
 Rename = Đổi tên
 Change the extension? = Đổi phần mở rộng?
 The file may not open afterwards. = Sau đó tệp có thể không mở được.
+Another program has it open. = Một chương trình khác đang mở tệp này.
 Copy here = Sao chép vào đây
 Move here = Di chuyển vào đây
 Create shortcuts here = Tạo lối tắt tại đây

@@ -583,6 +583,7 @@ Call it {}? = L’appeler {} ?
 Rename = Renommer
 Change the extension? = Modifier l’extension ?
 The file may not open afterwards. = Le fichier pourrait ne plus s’ouvrir.
+Another program has it open. = Un autre programme l’a ouvert.
 Copy here = Copier ici
 Move here = Déplacer ici
 Create shortcuts here = Créer des raccourcis ici

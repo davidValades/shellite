@@ -6,6 +6,20 @@ pub mod clash;
 pub mod menu;
 mod paint;
 
+use windows::{Win32::{Foundation::*, UI::Shell::*}, core::*};
+
+/// Why something could not be done with a file. For the codes of the copy engine Windows has no text, or that of something else
+/// with the same number. `open`: what to say when somebody still uses the file, the most common of them.
+pub fn reason(e: &Error, open: &str) -> String {
+    let (code, text) = (e.code(), e.message());
+    let used = [COPYENGINE_E_SHARING_VIOLATION_SRC, COPYENGINE_E_SHARING_VIOLATION_DEST, HRESULT::from_win32(ERROR_SHARING_VIOLATION.0), HRESULT::from_win32(ERROR_LOCK_VIOLATION.0)];
+    match text.trim() {
+        _ if used.contains(&code) => open.into(),
+        t if t.is_empty() || code.0 as u32 >> 16 == 0x8027 => format!("0x{:08X}", code.0),
+        t => t.into(),
+    }
+}
+
 /// Colours are those of GDI: 0x00BBGGRR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
@@ -53,6 +67,13 @@ impl Default for Look {
 mod tests {
     use super::*;
 
+    #[test]
+    fn there_is_always_a_reason() {
+        let r = |c: HRESULT| reason(&c.into(), "open");
+        assert_eq!((r(COPYENGINE_E_SHARING_VIOLATION_SRC), r(HRESULT::from_win32(ERROR_SHARING_VIOLATION.0))), ("open".into(), "open".into()));
+        assert_eq!(r(COPYENGINE_E_REQUIRES_ELEVATION), format!("0x{:08X}", COPYENGINE_E_REQUIRES_ELEVATION.0));
+        assert!(!r(E_ACCESSDENIED).starts_with("0x"));
+    }
     #[test]
     fn a_whole_look_or_none() {
         let text = "light=1\nopacity=90\nbg=102030\nline=111111\nhover=121212\nactive=131313\naccent=ff0000\ntext=000000\ndim=222222\n";

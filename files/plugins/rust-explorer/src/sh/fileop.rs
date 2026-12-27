@@ -29,11 +29,11 @@ pub(super) fn has_virtual_files(data: &IDataObject) -> bool {
 /// and virtual files such as RDP clipboard transfers (`FileGroupDescriptorW` + `FileContents`, #617).
 pub fn paste_items(h: *mut c_void, to: &PathBuf) -> Outcome {
     unsafe {
-        let data = match OleGetClipboard() { Ok(d) => d, Err(e) => return Outcome::Failed(e.message()) };
+        let data = match OleGetClipboard() { Ok(d) => d, Err(e) => return Outcome::Failed(super::why(&e)) };
         match paste_data_object(HWND(h), &data, to) {
             Ok(true) => Outcome::Done,
             Ok(false) => Outcome::Cancelled,
-            Err(e) => Outcome::Failed(e.message()),
+            Err(e) => Outcome::Failed(super::why(&e)),
         }
     }
 }
@@ -201,7 +201,7 @@ pub fn move_as(h: *mut c_void, from: &Path, to: &Path) -> Outcome {
         };
         match run() {
             Ok(fo) => perform(fo),
-            Err(e) => Outcome::Failed(e.message()),
+            Err(e) => Outcome::Failed(super::why(&e)),
         }
     }
 }
@@ -225,7 +225,7 @@ pub(crate) fn tracked_copy_as(h: *mut c_void, from: &Path, to: &Path, tracker: O
         };
         match run() {
             Ok(fo) => super::copy_sink::run(fo, to.parent().unwrap(), tracker),
-            Err(e) => Outcome::Failed(e.message()),
+            Err(e) => Outcome::Failed(super::why(&e)),
         }
     }
 }
@@ -357,7 +357,7 @@ pub(super) fn rename_with(h: *mut c_void, from: &PathBuf, new: &str, flags: FILE
         };
         match run() {
             Ok(fo) => rename_sink::result(perform(fo), new, report.take()),
-            Err(e) => (Outcome::Failed(e.message()), None),
+            Err(e) => (Outcome::Failed(super::why(&e)), None),
         }
     }
 }

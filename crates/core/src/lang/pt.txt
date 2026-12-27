@@ -586,6 +586,7 @@ Call it {}? = Chamar de {}?
 Rename = Renomear
 Change the extension? = Alterar a extensão?
 The file may not open afterwards. = O arquivo pode não abrir depois.
+Another program has it open. = Está aberto em outro programa.
 Copy here = Copiar para cá
 Move here = Mover para cá
 Create shortcuts here = Criar atalhos aqui

@@ -585,6 +585,7 @@ Call it {}? = 名前を {} にしますか?
 Rename = 名前の変更
 Change the extension? = 拡張子を変更しますか?
 The file may not open afterwards. = ファイルが開けなくなることがあります。
+Another program has it open. = 別のプログラムで開かれています。
 Copy here = ここにコピー
 Move here = ここに移動
 Create shortcuts here = ここにショートカットを作成

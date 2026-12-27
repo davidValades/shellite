@@ -585,6 +585,7 @@ Call it {}? = 改名为 {}？
 Rename = 重命名
 Change the extension? = 更改扩展名？
 The file may not open afterwards. = 文件之后可能无法打开。
+Another program has it open. = 它已在另一个程序中打开。
 Copy here = 复制到这里
 Move here = 移动到这里
 Create shortcuts here = 在此处创建快捷方式

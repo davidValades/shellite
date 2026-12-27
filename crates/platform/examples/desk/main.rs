@@ -6,6 +6,7 @@
 //!     cargo run -p smooth-platform --example desk -- drop C:\folder         the same for what is dropped, moved, renamed and deleted,
 //!                                                                         in a temporary folder that stands in for the desktop
 //!     cargo run -p smooth-platform --example desk -- drop-bin C:\folder     dropping on the bin what is too large for it
+//!     cargo run -p smooth-platform --example desk -- on C:\folder program …  any program there, with a picture of each window it opens
 mod tries;
 use shellite_look::{ask, Look};
 use smooth_platform::util::{hwnd, id};
@@ -58,10 +59,11 @@ unsafe fn shoot(h: HWND, to: &std::path::Path) {
 
 /// The same once more, on that desktop from the start. It is not enough to send one thread there: the questions come from others,
 /// and those would begin on the desktop in use.
-unsafe fn again() -> i32 {
+unsafe fn again(other: Option<String>) -> i32 {
     unsafe {
         std::env::set_var("SHELLITE_HIDDEN", "1");
-        let mut line: Vec<u16> = GetCommandLineW().as_wide().iter().copied().chain([0]).collect();
+        let line = other.map_or_else(|| GetCommandLineW().as_wide().to_vec(), |l| l.encode_utf16().collect());
+        let mut line: Vec<u16> = line.into_iter().chain([0]).collect();
         let mut name: Vec<u16> = "ShelliteDesk\0".encode_utf16().collect();
         let std = |n| GetStdHandle(n).unwrap_or_default();
         let how = STARTUPINFOW {
@@ -85,16 +87,53 @@ unsafe fn again() -> i32 {
     }
 }
 
+/// A picture of each window that opens on that desktop, a moment later and again when its name changes.
+fn watch(desk: isize, dir: std::path::PathBuf) {
+    std::thread::spawn(move || unsafe {
+        let _ = OleInitialize(None); // for the pictures
+        let mut seen: Vec<(isize, String, u32)> = vec![];
+        loop {
+            let mut all: Vec<isize> = vec![];
+            let _ = EnumDesktopWindows(Some(HDESK(hwnd(desk).0)), Some(each), LPARAM(&mut all as *mut _ as isize));
+            for w in all {
+                let (mut t, mut c) = ([0u16; 300], [0u16; 64]);
+                InternalGetWindowText(hwnd(w), &mut t);
+                GetClassNameW(hwnd(w), &mut c);
+                let (t, c) = (smooth_platform::util::text(&t), smooth_platform::util::text(&c));
+                if c.contains("Shadow") || c.starts_with("UAC") || c == "PseudoConsoleWindow" {
+                    continue;
+                }
+                let n = seen.iter().position(|s| s.0 == w && s.1 == t).unwrap_or_else(|| {
+                    println!("window {}: {c} {t:?}", seen.len());
+                    seen.push((w, t, 0));
+                    seen.len() - 1
+                });
+                seen[n].2 += 1;
+                if seen[n].2 == 3 {
+                    shoot(hwnd(w), &dir.join(format!("{n}-{}.png", c.trim_start_matches('#'))));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    });
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let drop = args.first().is_some_and(|a| a.starts_with("drop"));
-    let pictures = (drop || args.first().is_some_and(|a| a == "pictures")).then(|| std::path::PathBuf::from(&args[1]));
+    let pictures = (drop || args.first().is_some_and(|a| a == "pictures" || a == "on")).then(|| std::path::PathBuf::from(&args[1]));
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let desk = pictures.as_ref().map(|_| {
             let d = CreateDesktopW(w!("ShelliteDesk"), None, None, Default::default(), 0x01FF, None).expect("desktop");
             if std::env::var_os("SHELLITE_HIDDEN").is_none() {
-                std::process::exit(again());
+                let on = args[0] == "on";
+                if on {
+                    watch(id(HWND(d.0)), std::path::PathBuf::from(&args[1]));
+                }
+                // The rest as it was given, with its quotes.
+                let quoted: Vec<String> = args.iter().skip(2).map(|a| if a.is_empty() || a.contains(' ') { format!("\"{a}\"") } else { a.clone() }).collect();
+                std::process::exit(again(on.then(|| quoted.join(" "))));
             }
             id(HWND(d.0))
         });

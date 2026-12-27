@@ -41,6 +41,8 @@ pub use menu::{show, is_busy};
 pub use bg_menu::show_folder_bg;
 #[cfg(test)]
 pub use menu::menu_dump;
+#[cfg(test)]
+pub(crate) use drop_util::folder_menu;
 
 pub use drop_util::{drag, takes_files, open_with_files, create_shortcut, write_shortcut};
 pub use drop_async::end_async_drop;
@@ -59,7 +61,10 @@ pub enum Outcome { Done, Cancelled, Failed(String) }
 pub(super) fn failed(e: Error) -> Outcome {
     if matches!(e.code(), COPYENGINE_E_USER_CANCELLED | COPYENGINE_E_CANCELLED | E_ABORT)
         || e.code() == ERROR_CANCELLED.to_hresult() { Outcome::Cancelled }
-    else { Outcome::Failed(e.message()) }
+    else { Outcome::Failed(why(&e)) }
+}
+fn why(e: &Error) -> String {
+    shellite_look::reason(e, winrust_common::t!("Файл открыт в другой программе.", "Another program has it open.", ar: "إنه مفتوح في برنامج آخر.", ja: "別のプログラムで開かれています。", pt: "Está aberto em outro programa.", zh: "它已在另一个程序中打开。", cs: "Má ho otevřený jiný program.", es: "Lo tiene abierto otro programa.", de: "Ein anderes Programm hat die Datei geöffnet.", fr: "Un autre programme l’a ouvert.", tr: "Başka bir programda açık.", tw: "它已在另一個程式中開啟。", ko: "다른 프로그램에서 열려 있습니다.", uk: "Файл відкрито в іншій програмі.", pl: "Jest otwarty w innym programie."))
 }
 
 pub(super) unsafe fn finish(fo: &IFileOperation, r: Result<()>) -> Outcome {
@@ -68,7 +73,7 @@ pub(super) unsafe fn finish(fo: &IFileOperation, r: Result<()>) -> Outcome {
         Ok(()) => match unsafe { fo.GetAnyOperationsAborted() } {
             Ok(aborted) if aborted.as_bool() => Outcome::Cancelled,
             Ok(_) => Outcome::Done,
-            Err(e) => Outcome::Failed(e.message()),
+            Err(e) => Outcome::Failed(why(&e)),
         },
     }
 }

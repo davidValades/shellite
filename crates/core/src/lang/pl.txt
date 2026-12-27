@@ -582,6 +582,7 @@ Call it {}? = Nazwać {}?
 Rename = Zmień nazwę
 Change the extension? = Zmienić rozszerzenie?
 The file may not open afterwards. = Plik może się potem nie otworzyć.
+Another program has it open. = Jest otwarty w innym programie.
 Copy here = Kopiuj tutaj
 Move here = Przenieś tutaj
 Create shortcuts here = Utwórz skróty tutaj

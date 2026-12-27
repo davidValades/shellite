@@ -95,6 +95,8 @@ mod main_helpers;
 use main_helpers::*;
 #[cfg(test)]
 mod main_tests;
+#[cfg(test)]
+mod tries; // questions and menus that somebody has to answer, on a desktop nobody sees
 
 /// Shell integration through COM (windows crate): file operations, context menu, drag and drop.
 mod sh;

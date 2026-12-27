@@ -433,7 +433,7 @@ fn story(u: &mut User, root: &Path) {
         let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(desk.join("r1.txt")).unwrap();
         u.delete(&["r1.txt"], true);
         u.answer("r1.txt", 0, false, "for-good");
-        u.answer("r1.txt", 0, false, "in-use");
+        u.answer(smooth_core::i18n::tr("Another program has it open."), 0, false, "in-use");
         u.answer("r1.txt", 1, false, "in-use-again");
         u.check("in use: it stays", on("r1.txt").is_some());
         u.delete(&["r1.txt"], true);

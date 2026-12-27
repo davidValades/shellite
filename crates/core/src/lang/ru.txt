@@ -582,6 +582,7 @@ Call it {}? = Назвать {}?
 Rename = Переименовать
 Change the extension? = Изменить расширение?
 The file may not open afterwards. = Возможно, файл потом не откроется.
+Another program has it open. = Он открыт в другой программе.
 Copy here = Копировать сюда
 Move here = Переместить сюда
 Create shortcuts here = Создать ярлыки здесь

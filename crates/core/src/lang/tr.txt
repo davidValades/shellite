@@ -585,6 +585,7 @@ Call it {}? = Adı {} olsun mu?
 Rename = Yeniden adlandır
 Change the extension? = Uzantı değiştirilsin mi?
 The file may not open afterwards. = Dosya sonra açılmayabilir.
+Another program has it open. = Başka bir programda açık.
 Copy here = Buraya kopyala
 Move here = Buraya taşı
 Create shortcuts here = Burada kısayol oluştur

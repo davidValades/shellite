@@ -112,7 +112,7 @@ fn throw_away(mut paths: Vec<PathBuf>, mut for_good: bool) {
                 let what = name(p.as_deref().unwrap_or(&paths[0]));
                 let a = say(&ask::Ask {
                     head: &tr("Could not delete {}.").replace("{}", &format!("“{what}”")),
-                    text: &e.message(),
+                    text: &why(&e),
                     glyph: Some(WARNING),
                     grave: true,
                     buttons: &[(tr("Try again"), ask::Kind::Normal), (tr("Cancel"), ask::Kind::Normal)],
@@ -352,10 +352,13 @@ pub(crate) fn rename(mut n: New) {
         }
     });
 }
+fn why(e: &Error) -> String {
+    shellite_look::reason(e, tr("Another program has it open."))
+}
 /// Say what went wrong, unless it was somebody who stopped it.
 fn wrong(e: &Error) {
     if e.code() != E_ABORT && e.code() != HRESULT::from_win32(ERROR_CANCELLED.0) && e.code() != COPYENGINE_E_USER_CANCELLED {
-        crate::desk_menu::tell(&e.message(), true);
+        crate::desk_menu::tell(&why(e), true);
     }
 }
 /// What the file will be called: Windows can hide the end of a name. None for what is no name at all; it says so itself.
@@ -410,7 +413,10 @@ mod tests {
         let end = std::thread::spawn(move || unsafe {
             let _ = OleInitialize(None);
             match delete_all(&[p], true) {
-                Went::Wrong(p, _) => p,
+                Went::Wrong(p, e) => {
+                    assert_eq!(why(&e), tr("Another program has it open."));
+                    p
+                }
                 w => panic!("{w:?}"),
             }
         });

@@ -112,7 +112,7 @@ pub(super) fn handle_right_drop(main: isize, o: &IDataObject, dragged: &[PathBuf
 }
 
 /// What a drag with the right button can do with a folder: 1 copy, 2 move, 3 shortcuts, 4 what the shell and other programs offer.
-fn folder_menu(main: isize, pt: &POINTL) -> usize {
+pub(crate) fn folder_menu(main: isize, pt: &POINTL) -> usize {
     use crate::menu::{item, sep, track_at};
     use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::{CreatePopupMenu, SetForegroundWindow as SysSetFg}};
     unsafe {

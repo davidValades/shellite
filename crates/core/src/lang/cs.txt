@@ -583,6 +583,7 @@ Call it {}? = Pojmenovat {}?
 Rename = Přejmenovat
 Change the extension? = Změnit příponu?
 The file may not open afterwards. = Soubor se pak nemusí otevřít.
+Another program has it open. = Má ho otevřený jiný program.
 Copy here = Kopírovat sem
 Move here = Přesunout sem
 Create shortcuts here = Vytvořit zde zástupce

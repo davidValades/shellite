@@ -583,6 +583,7 @@ Call it {}? = Legyen a neve {}?
 Rename = Átnevezés
 Change the extension? = Módosítod a kiterjesztést?
 The file may not open afterwards. = Lehet, hogy a fájl utána nem nyílik meg.
+Another program has it open. = Egy másik program megnyitva tartja.
 Copy here = Másolás ide
 Move here = Áthelyezés ide
 Create shortcuts here = Parancsikonok létrehozása itt

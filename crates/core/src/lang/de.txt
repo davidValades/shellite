@@ -583,6 +583,7 @@ Call it {}? = {} nennen?
 Rename = Umbenennen
 Change the extension? = Die Endung ändern?
 The file may not open afterwards. = Die Datei lässt sich danach vielleicht nicht öffnen.
+Another program has it open. = Ein anderes Programm hat sie geöffnet.
 Copy here = Hierher kopieren
 Move here = Hierher verschieben
 Create shortcuts here = Verknüpfungen hier erstellen
