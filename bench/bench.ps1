@@ -96,11 +96,10 @@ public static class B {
     return GetForegroundWindow() == w ? w : IntPtr.Zero;
   }
   public static void Close(IntPtr w) { PostMessageW(w, 0x10, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(700); }
-  // Copiar y pegar con el teclado, como una persona. Milisegundos desde Ctrl+V hasta que el ultimo archivo esta entero y cerrado.
-  public static double Copy(string from, string to, int files, long bytes) {
-    var a = Window(from); if (a == IntPtr.Zero) return -2; Combo(0x41); Thread.Sleep(400); Combo(0x43); Thread.Sleep(700); Close(a);
+  // Pegar con el teclado, como una persona, lo que ya esta en el portapapeles. Milisegundos desde Ctrl+V hasta que el ultimo archivo esta entero y cerrado.
+  public static double Paste(string to, int files, long bytes) {
     var b = Window(to); if (b == IntPtr.Zero) return -3; Combo(0x56); var t = Stopwatch.StartNew(); double ms = -1;
-    while (t.Elapsed.TotalSeconds < 90) {
+    while (t.Elapsed.TotalSeconds < 40) {
       try { long n = 0; int c = 0; string last = null; foreach (var f in new System.IO.DirectoryInfo(to).EnumerateFiles()) { n += f.Length; c++; last = f.FullName; }
         if (c == files && n == bytes) { using (new System.IO.FileStream(last, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None)) { } ms = t.Elapsed.TotalMilliseconds; break; } } catch (System.IO.IOException) { } catch (UnauthorizedAccessException) { }
       Thread.Sleep(3); }
@@ -122,14 +121,16 @@ if ($Copia) {
             $b = New-Object byte[] (20KB); foreach ($i in 1..2000) { $azar.NextBytes($b); [IO.File]::WriteAllBytes(("$base\muchos\{0:0000}.bin" -f $i), $b) }
             [IO.File]::WriteAllText("$base\listo", '')
         }
-        [void][B]::Clear(); Start-Sleep 2
+        Add-Type -AssemblyName System.Windows.Forms; [void][B]::Clear(); Start-Sleep 2
         foreach ($q in @('grande', 1, 1GB), @('muchos', 2000, (2000 * 20KB))) {
+            $l = New-Object Collections.Specialized.StringCollection; $l.AddRange([string[]](Get-ChildItem "$base\$($q[0])").FullName)
+            [Windows.Forms.Clipboard]::SetFileDropList($l); Start-Sleep 1
             $r[$q[0]] = @(foreach ($i in 1..$Veces) {
                 $to = "$base\destino-$($q[0])-$i"; [void](New-Item $to -ItemType Directory -Force)
-                [math]::Round([B]::Copy("$base\$($q[0])", $to, $q[1], $q[2])); Remove-Item $to -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+                [math]::Round([B]::Paste($to, $q[1], $q[2])); Remove-Item $to -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep 1
             })
         }
-    } catch { $r.error = "$_" } finally { [B]::Back(); $r | ConvertTo-Json -Compress | Out-File (Join-Path $Salida "copia-$Modo.json") -Encoding utf8 }
+    } catch { $r.error = "$_" } finally { [Windows.Forms.Clipboard]::Clear(); [B]::Back(); $r | ConvertTo-Json -Compress | Out-File (Join-Path $Salida "copia-$Modo.json") -Encoding utf8 }
     return
 }
 $todo = [ordered]@{ modo = $Modo; fecha = (Get-Date -Format s) }

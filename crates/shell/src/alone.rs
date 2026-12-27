@@ -108,8 +108,13 @@ pub fn watch(sign_in: bool) -> i32 {
     }
     // Only while there is no Explorer.
     let files = desktop::file_manager().filter(|_| !test);
-    if let Some(exe) = &files {
-        folders::take_over(exe);
+    if let Some(exe) = files.clone() {
+        folders::take_over(&exe);
+        smooth_platform::util::thread("files", move || {
+            // Everything that belongs to the desktop comes first.
+            std::thread::sleep(Duration::from_secs(4));
+            folders::ahead(&exe);
+        });
     }
     let (mut rescue, since) = (Rescue::default(), Instant::now());
     loop {
@@ -133,6 +138,7 @@ pub fn watch(sign_in: bool) -> i32 {
         }
     }
     files.inspect(|exe| folders::give_back(exe));
+    folders::no_more_ahead();
     // Or Explorer would find a shell and not become one.
     drop(host);
     if test {

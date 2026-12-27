@@ -69,6 +69,19 @@ pub fn give_back(exe: &Path) {
     changed();
 }
 
+/// Our file manager can make its next window before it is asked for one. It does so for as long as somebody has begun with it.
+const AHEAD: PCWSTR = w!("ShelliteFilesAhead");
+pub fn ahead(exe: &Path) {
+    if exe.ends_with("shellite-files.exe") {
+        util::run(&exe.to_string_lossy(), "--ahead", false);
+    }
+}
+pub fn no_more_ahead() {
+    if let Ok(h) = unsafe { FindWindowW(AHEAD, None) } {
+        unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) }.ok();
+    }
+}
+
 /// The timer of the desktop that follows the windows of Explorer.
 pub const TIMER: usize = 3;
 static OWNER: AtomicIsize = AtomicIsize::new(0);

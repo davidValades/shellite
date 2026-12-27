@@ -86,7 +86,7 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
     ui.text(sub, a.cut_top(24.0), 13.5, 400, ui.c.dim);
     a.cut_top(18.0);
 }
-/// The mark of the app: a window whose upper half is a pair of claws.
+/// The mark of the app: a window under the shell of a crab.
 pub fn mark(ui: &Ui, r: Rect) {
     const SIDE: u32 = 96;
     thread_local!(static MARK: Rc<Bitmap> = Bitmap::new(SIDE, SIDE, include_bytes!("../../res/mark.bgra").to_vec()));
