@@ -1,6 +1,8 @@
 //! Springs that can be interrupted at any moment without a jump, and the motion
 //! tokens the shell is built from. No OS code.
 
+pub mod glyphs;
+
 use std::time::{Duration, Instant};
 
 /// A mass-1 spring. `omega` is the undamped angular frequency in rad/s, `zeta` the damping ratio.
@@ -171,6 +173,21 @@ impl Motion {
             Duration::from_secs_f32(ms / 1000.0 / self.k())
         }
     }
+    /// One gesture on pointer entry, or a shorter return when interrupted.
+    pub fn glyph(&self, returning: bool) -> Duration {
+        if self.reduced {
+            return Duration::ZERO;
+        }
+        let calm = self.style == Style::Calm;
+        let ms = match (calm, returning) {
+            (true, true) => 200.,
+            (true, false) => 240.,
+            (false, true) => 280.,
+            (false, false) => 420.,
+        };
+        self.time(ms).clamp(Duration::from_millis(200), Duration::from_millis(500))
+    }
+
     /// The pill growing into a panel, an island opening.
     pub fn panel(&self) -> Option<Spring> {
         self.spring(15.0, 0.78)
@@ -308,6 +325,16 @@ mod tests {
         assert!(m.emerge(1.0).unwrap().overshoot() > m.emerge(0.0).unwrap().overshoot());
     }
 
+    #[test]
+    fn icon_motion_respects_the_system_and_speed() {
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+            let normal = Motion { speed, ..Motion::default() };
+            let calm = Motion { style: Style::Calm, ..normal };
+            assert!(Motion { reduced: true, ..normal }.glyph(false).is_zero());
+            assert!(calm.glyph(false) < normal.glyph(false));
+            assert!(normal.glyph(false).as_millis() <= 500 && calm.glyph(false).as_millis() >= 200);
+        }
+    }
     #[test]
     fn calm_never_overshoots() {
         let m = Motion { style: Style::Calm, ..Default::default() };

@@ -257,9 +257,6 @@ impl App {
         let (link, rx) = Link::new(host);
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
-        if !run.hands_off && !run.trial {
-            smooth_platform::folders::share_look(&gfx.shared.text_family(), cfg.general.chosen_language(), None);
-        }
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
@@ -347,6 +344,7 @@ impl App {
             a.after(Tick::Save, 1000);
         }
         a.look();
+        a.tell_folders();
         a.windows();
         a.build()?;
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
@@ -447,7 +445,7 @@ impl App {
         let now = Instant::now();
         let mut next = None::<Instant>;
         for s in &mut self.screens {
-            if let Some(t) = s.tick(now) {
+            if let Some(t) = s.tick(now, &self.st, self.motion) {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         }
@@ -1255,7 +1253,14 @@ impl App {
         let known = !look.accent.is_empty() || self.st.wallpaper.is_some();
         let colours = known.then(|| self.st.pal.folders((!self.solid()).then_some(look.tint)));
         smooth_platform::desk_menu::dress(&self.gfx.shared.text_family(), colours.as_deref());
-        smooth_platform::folders::share_look(&self.gfx.shared.text_family(), self.st.cfg.general.chosen_language(), colours.as_deref());
+        let icons = if look.animated_icons && !self.motion.reduced {
+            let style = if self.motion.style == Style::Calm { "calm" } else { "normal" };
+            let ms = |back| (self.motion.glyph(back).as_secs_f64() * 1000.).round() as u32;
+            format!("{style} {} {}", ms(false), ms(true))
+        } else {
+            "off".into()
+        };
+        smooth_platform::folders::share_look(&self.gfx.shared.text_family(), self.st.cfg.general.chosen_language(), colours.as_deref(), &icons);
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -2205,6 +2210,9 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
+            if was.look.animated_icons != now.look.animated_icons || was.look.style != now.look.style || was.look.speed != now.look.speed {
+                self.tell_folders();
+            }
             if was.look.glass != now.look.glass {
                 self.wallpaper();
             }

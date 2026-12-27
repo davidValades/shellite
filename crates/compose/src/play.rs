@@ -93,6 +93,19 @@ pub fn dip(v: &Visual, down: f32, on: Option<Spring>) -> Result<()> {
     scale(v, None, 1.0, on, Duration::ZERO)
 }
 
+/// Start at the compositor's current value, also when interrupted between frames.
+/// Linear time with smoothstep values, matching the samples used for stills.
+pub fn gesture(v: &SpriteVisual, property: &HSTRING, keys: &[(f32, f32)], time: Duration) -> Result<()> {
+    let c = v.Compositor()?;
+    let ease = c.CreateCubicBezierEasingFunction(Vector2 { X: 1. / 3., Y: 0. }, Vector2 { X: 2. / 3., Y: 1. })?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    for &(t, value) in keys {
+        a.InsertKeyFrameWithEasingFunction(t, value, &ease)?;
+    }
+    a.SetDuration(span(time))?;
+    v.StartAnimation(property, &a)
+}
+
 /// Round light, fading towards its rim.
 fn light(c: &Compositor, col: Color) -> Result<CompositionRadialGradientBrush> {
     let b = c.CreateRadialGradientBrush()?;
