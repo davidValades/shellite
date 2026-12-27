@@ -159,7 +159,7 @@ mod tests {
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
                 "name": "oxibolt.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "url": "https://api.github.com/repos/fursonek/smooth/releases/assets/1",
+                "url": "https://api.github.com/repos/davidValades/oxibolt/releases/assets/1",
                 "browser_download_url": "https://github.com/davidValades/oxibolt/releases/download/v0.3.0/oxibolt.exe",
             }],
         });

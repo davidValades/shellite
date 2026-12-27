@@ -1,0 +1,108 @@
+# Mide lo que nota una persona: cuanto tardan carpetas, programas y el menu Inicio, y que ocupa el escritorio en reposo.
+# Usa las mismas ordenes con cualquier escritorio. No toques nada mientras mide.
+param([string]$Modo = 'prueba', [string]$Salida = $PSScriptRoot, [int]$Veces = 12, [int]$Reposo = 40)
+$ErrorActionPreference = 'Stop'
+Add-Type -ReferencedAssemblies System.Core @'
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; using System.Threading;
+public static class B {
+  delegate bool E(IntPtr h, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int l, t, r, b; }
+  [DllImport("user32.dll")] static extern bool EnumWindows(E e, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr h, int i);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int c);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int H, uint f);
+  [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
+  [DllImport("user32.dll")] static extern void keybd_event(byte k, byte s, uint f, UIntPtr x);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+  [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr d);
+  [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr d, IntPtr o);
+  [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, uint op);
+  [StructLayout(LayoutKind.Sequential)] struct BI { public int size, w, h; public short planes, bits; public int comp, img, xp, yp, used, imp; public int col; }
+  [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr d, ref BI b, uint u, out IntPtr p, IntPtr s, uint o);
+  static int W, H; static IntPtr screen, mem, bits; static int[] now, old;
+  public static void Init() {
+    SetProcessDpiAwarenessContext(new IntPtr(-4)); W = GetSystemMetrics(0); H = GetSystemMetrics(1);
+    screen = GetDC(IntPtr.Zero); mem = CreateCompatibleDC(screen);
+    var b = new BI { size = 40, w = W, h = -H, planes = 1, bits = 32 }; var d = CreateDIBSection(mem, ref b, 0, out bits, IntPtr.Zero, 0); SelectObject(mem, d);
+    now = new int[W * H]; old = new int[W * H];
+  }
+  static string Class(IntPtr h) { var s = new StringBuilder(128); GetClassNameW(h, s, 128); return s.ToString(); }
+  static HashSet<IntPtr> Shown() {
+    var r = new HashSet<IntPtr>();
+    EnumWindows((h, l) => { if (IsWindowVisible(h) && !IsIconic(h) && (GetWindowLongW(h, -20) & 0x80) == 0) { int k; DwmGetWindowAttribute(h, 14, out k, 4); R a; GetWindowRect(h, out a);
+      if (k == 0 && a.r - a.l > 200 && a.b - a.t > 120) { var c = Class(h); if (c != "Progman" && c != "WorkerW") r.Add(h); } } return true; }, IntPtr.Zero);
+    return r;
+  }
+  // La parte de la imagen que ha cambiado desde la anterior, de 0 a 1.
+  static double Look(R a) {
+    int x0 = Math.Max(0, a.l), y0 = Math.Max(0, a.t), x1 = Math.Min(W, a.r), y1 = Math.Min(H, a.b); if (x1 <= x0 || y1 <= y0) return 0;
+    BitBlt(mem, x0, y0, x1 - x0, y1 - y0, screen, x0, y0, 0x00CC0020);
+    int n = 0, c = 0;
+    for (int y = y0; y < y1; y += 4) { Marshal.Copy(new IntPtr(bits.ToInt64() + (long)y * W * 4), now, 0, W);
+      for (int x = x0; x < x1; x += 4) { int v = now[x] & 0xFFFFFF, i = y * W + x, o = old[i]; n++;
+        if (Math.Abs((v & 255) - (o & 255)) + Math.Abs((v >> 8 & 255) - (o >> 8 & 255)) + Math.Abs((v >> 16) - (o >> 16)) > 24) c++; old[i] = v; } }
+    return (double)c / n;
+  }
+  static double Settle(Stopwatch t, R a, double floor) {
+    Look(a); double last = t.Elapsed.TotalMilliseconds, since = last;
+    while (t.Elapsed.TotalMilliseconds - last < 700 && t.Elapsed.TotalMilliseconds - since < 6000) { double at = t.Elapsed.TotalMilliseconds; if (Look(a) > floor) last = at; Thread.Sleep(4); }
+    return last;
+  }
+  // Milisegundos hasta la ventana y hasta que su imagen deja de cambiar. -1: no ha salido.
+  public static double[] Open(string file, string args) {
+    var before = Shown(); var t = new Stopwatch(); IntPtr w = IntPtr.Zero;
+    var go = new Thread(() => { try { Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true }); } catch { } }); go.SetApartmentState(ApartmentState.STA);
+    t.Start(); go.Start();
+    while (w == IntPtr.Zero && t.Elapsed.TotalSeconds < 15) { foreach (var h in Shown()) if (!before.Contains(h)) { w = h; break; } if (w == IntPtr.Zero) Thread.Sleep(2); }
+    if (w == IntPtr.Zero) return new double[] { -1, -1 };
+    double first = t.Elapsed.TotalMilliseconds;
+    SetWindowPos(w, new IntPtr(-1), 0, 0, 0, 0, 0x13);
+    R a; GetWindowRect(w, out a); a.l += 8; a.r -= 8; a.b -= 8;
+    double done = Settle(t, a, 0.002);
+    PostMessageW(w, 0x10, IntPtr.Zero, IntPtr.Zero);
+    for (int i = 0; i < 100 && Shown().Contains(w); i++) Thread.Sleep(30);
+    Thread.Sleep(500); return new double[] { first, done };
+  }
+  static void Key(byte k, bool up) { keybd_event(k, 0, (uint)((up ? 2 : 0) | (k == 0x5B ? 1 : 0)), UIntPtr.Zero); }
+  // Lo mismo con la tecla de Windows: hasta el primer cambio y hasta que el menu queda quieto.
+  public static double[] Start() {
+    var a = new R { l = 0, t = 0, r = W, b = H }; Look(a); Thread.Sleep(100); Look(a);
+    Key(0x5B, false); Thread.Sleep(15); var t = Stopwatch.StartNew(); Key(0x5B, true);
+    double first = -1; while (first < 0 && t.Elapsed.TotalSeconds < 5) if (Look(a) > 0.005) first = t.Elapsed.TotalMilliseconds;
+    double done = first < 0 ? -1 : Settle(t, a, 0.002);
+    Key(0x1B, false); Thread.Sleep(20); Key(0x1B, true); Thread.Sleep(1200); return new double[] { first, done };
+  }
+  static List<IntPtr> away = new List<IntPtr>();
+  public static int Clear() { foreach (var h in Shown()) if ((GetWindowLongW(h, -16) & 0x20000) != 0) { away.Add(h); ShowWindowAsync(h, 7); } return away.Count; }
+  public static void Back() { for (int i = away.Count - 1; i >= 0; i--) if (IsWindow(away[i])) ShowWindowAsync(away[i], 9); }
+}
+'@
+[B]::Init()
+$todo = [ordered]@{ modo = $Modo; fecha = (Get-Date -Format s) }
+function Fotos { $m = @{}; foreach ($p in Get-CimInstance Win32_PerfRawData_PerfProc_Process) { if ($p.Name -ne '_Total' -and $p.Name -ne 'Idle') { $n = ($p.Name -replace '#.*').ToLower(); if (-not $m[$n]) { $m[$n] = @(0.0, 0.0, 0) }; $m[$n][0] += $p.WorkingSetPrivate / 1MB; $m[$n][1] += $p.PercentProcessorTime / 1e4; $m[$n][2]++ } }; $m }
+function Repite($nombre, [scriptblock]$que, $n) {
+    $r = @(foreach ($i in 1..$n) { , (& $que) }); $todo[$nombre] = @($r | ForEach-Object { , @([math]::Round($_[0]), [math]::Round($_[1])) })
+}
+try {
+    $todo.apartadas = [B]::Clear(); Start-Sleep 3
+    $a = Fotos; $t = [Diagnostics.Stopwatch]::StartNew(); $so = Get-CimInstance Win32_OperatingSystem; $c = Get-CimInstance Win32_PerfRawData_PerfOS_Memory
+    $todo.libre = [math]::Round($so.FreePhysicalMemory / 1KB); $todo.comprometida = [math]::Round($c.CommittedBytes / 1MB); $todo.procesos = $so.NumberOfProcesses
+    Start-Sleep $Reposo; $b = Fotos; $s = $t.Elapsed.TotalSeconds
+    $todo.programas = [ordered]@{}
+    foreach ($k in $b.Keys | Sort-Object) { $antes = if ($a[$k]) { $a[$k][1] } else { 0 }; $todo.programas[$k] = @([math]::Round($b[$k][0], 1), [math]::Round(($b[$k][1] - $antes) / $s, 2), $b[$k][2]) }
+    Repite 'carpeta_pequena' { [B]::Open('C:\Windows\Web', '') } $Veces
+    Repite 'carpeta_grande' { [B]::Open('C:\Windows\System32', '') } $Veces
+    Repite 'inicio' { [B]::Start() } $Veces
+    Repite 'programa' { [B]::Open('C:\Windows\System32\charmap.exe', '') } $Veces
+    $a = Fotos; $todo.programas_despues = [ordered]@{}; foreach ($k in $a.Keys | Sort-Object) { $todo.programas_despues[$k] = @([math]::Round($a[$k][0], 1), $a[$k][2]) }
+    $todo.comprometida_despues = [math]::Round((Get-CimInstance Win32_PerfRawData_PerfOS_Memory).CommittedBytes / 1MB)
+} catch { $todo.error = "$_ ($($_.InvocationInfo.ScriptLineNumber))" }
+finally { [B]::Back(); $todo | ConvertTo-Json -Depth 5 -Compress | Out-File (Join-Path $Salida "$Modo.json") -Encoding utf8 }

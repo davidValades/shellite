@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn names_of_the_files() {
         let exe = Path::new(r"C:\Some.folder\oxibolt.exe");
-        assert_eq!(new(exe), Path::new(r"C:\Some.folder\smooth.new.exe"));
+        assert_eq!(new(exe), Path::new(r"C:\Some.folder\oxibolt.new.exe"));
         assert_eq!(old(exe).with_extension("").with_extension("exe"), exe);
     }
     /// Two updates in a row: the second one waits for the watch of the first to end.

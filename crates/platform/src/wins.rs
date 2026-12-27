@@ -424,7 +424,7 @@ pub fn running_below(dir: &std::path::Path) -> Vec<u32> {
     }
     all.truncate(bytes as usize / 4);
     let dir = dir.to_string_lossy().to_lowercase() + "\\";
-    all.retain(|p| util::process_path(*p).is_some_and(|e| e.to_lowercase().starts_with(&dir)));
+    all.retain(|p| crate::util::process_path(*p).is_some_and(|e| e.to_lowercase().starts_with(&dir)));
     all
 }
 pub fn end(pid: u32) -> bool {
