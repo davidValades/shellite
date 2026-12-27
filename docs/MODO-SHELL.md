@@ -41,6 +41,10 @@ La lista de programas de inicio coincide con lo que Windows lanzó en el último
 - Ajustes y Microsoft Store abren en 2 s.
 - `Win+D`, `Win+X`, `Win+Tab`, `Win+P` y los avisos de otros programas.
 - Fondo de pantalla e iconos.
+- rustyfiles 1.3.4 portátil como gestor de carpetas: primera ventana en 0,7 s, las siguientes en menos de 0,1 s, «Mostrar en carpeta» en 0,2 s, `Win+E` y papelera. Ocupa 78 MB con una ventana y 74 MB en segundo plano, frente a unos 13 MB por ventana de `smooth-files.exe`.
+
+Smooth escribe sus colores en `themes\Smooth\theme.toml` de rustyfiles si esa carpeta existe. rustyfiles los toma al arrancar.
+La copia portátil crea la clase `rustyfiles.Archive` en el registro del usuario y no toca nada más de lo comprobado: carpetas e inicio con Windows.
 
 Explorer puede quedarse colgado al cerrarse si llevaba pocos minutos abierto. En ese caso, el script lo termina.
 
@@ -50,7 +54,7 @@ Explorer puede quedarse colgado al cerrarse si llevaba pocos minutos abierto. En
 - Inicio de sesión directo con Smooth, sin que Explorer haya arrancado antes.
 - Uso durante horas y suspensión del equipo.
 - Uso con dos pantallas a la vez en la sesión real.
-- rustyfiles como gestor de carpetas.
+- Ferry, el envío de archivos de rustyfiles entre ordenadores.
 
 ## Pendiente
 

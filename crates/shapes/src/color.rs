@@ -118,6 +118,45 @@ pub fn readable(mut out: Color) -> Color {
     out
 }
 
+/// The same colours for the file manager rustyfiles, as one of its theme folders wants them. Its windows are opaque, so what is
+/// see-through here is worked out over the ground it lies on.
+pub fn folder_theme(accent: Color) -> String {
+    let mut out = String::from("# Written by Smooth whenever its colours change.\n");
+    for (name, dark) in [("dark", true), ("light", false)] {
+        let p = Palette::new(dark, accent, 0.8);
+        let over = |c: Color, ground: Color| ground.mix(c.alpha(1.0), c.a).alpha(1.0).hex();
+        let (h, ..) = accent.hsl();
+        let content = if dark { Color::from_hsl(h, 0.16, 0.075) } else { Color::from_hsl(h, 0.16, 0.985) };
+        out += &format!("\n[{name}]\n");
+        for (key, c) in [
+            ("window_bg", p.solid.hex()),
+            ("titlebar_bg", p.solid.hex()),
+            ("sidebar_bg", p.solid.hex()),
+            ("bar_bg", p.solid.hex()),
+            ("content_bg", content.hex()),
+            ("tab_active", content.hex()),
+            ("card_bg", over(p.card, p.solid)),
+            ("tile_bg", over(p.card, p.solid)),
+            ("tile_hover", over(p.raised, p.solid)),
+            ("border", over(p.line, p.solid)),
+            ("divider", over(p.line, content)),
+            ("text", p.text.hex()),
+            ("text_secondary", over(p.dim, content)),
+            ("text_tertiary", over(p.faint, content)),
+            ("accent", p.accent.hex()),
+            ("accent_text", p.on_accent.hex()),
+            ("hover", over(p.glow, content)),
+            ("pressed", over(p.track, content)),
+            ("selection", over(p.accent.alpha(0.26), content)),
+            ("selection_border", p.accent.hex()),
+            ("danger", p.bad.hex()),
+        ] {
+            out += &format!("{key} = \"{c}\"\n");
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
@@ -208,6 +247,20 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn colours_for_the_file_manager() {
+        let t = folder_theme(rgb(0x6c8cff));
+        let of = |section: &str, key: &str| {
+            let part = t.split(&format!("[{section}]")).nth(1).unwrap().split("\n[").next().unwrap().to_string();
+            Color::parse(part.lines().find_map(|l| l.strip_prefix(&format!("{key} = \""))).unwrap().trim_end_matches('"')).unwrap()
+        };
+        for s in ["dark", "light"] {
+            for (text, ground, least) in [("text", "content_bg", 7.0), ("text_secondary", "content_bg", 4.5), ("text", "selection", 4.5), ("accent_text", "accent", 4.5)] {
+                assert!(of(s, text).contrast(of(s, ground)) >= least, "{s}: {text} on {ground}");
+            }
+        }
+        assert!(of("dark", "window_bg").luminance() < 0.05 && of("light", "window_bg").luminance() > 0.7);
+    }
     #[test]
     fn hsl_round_trip() {
         for c in [0x336699, 0xffcc00, 0x10ff80, 0x7f7f7f, 0xd76689] {

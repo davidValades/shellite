@@ -1117,6 +1117,7 @@ impl App {
             reduced: !sys.animations,
         };
         self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        smooth_platform::desktop::files_look(&smooth_core::color::folder_theme(accent));
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {

@@ -406,6 +406,17 @@ pub fn file_manager() -> Option<std::path::PathBuf> {
     all.push(exe.with_file_name("smooth-files.exe"));
     all.into_iter().find(|p| p.is_file())
 }
+/// Give rustyfiles our colours. It has them in a theme of its own called Smooth, and only who made that folder wants this.
+pub fn files_look(theme: &str) {
+    let beside = std::env::current_exe().ok().map(|e| e.with_file_name("rustyfiles").join("data"));
+    let own = std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("rustyfiles"));
+    for dir in [beside, own].into_iter().flatten().map(|d| d.join(r"themes\Smooth")).filter(|d| d.is_dir()) {
+        let file = dir.join("theme.toml");
+        if std::fs::read_to_string(&file).ok().as_deref() != Some(theme) {
+            let _ = smooth_core::store::write_atomic(&file, theme.as_bytes());
+        }
+    }
+}
 /// What the shell calls this computer, the page that Explorer starts with, and the recycle bin.
 pub const HOME: &str = "::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}";
 pub const COMPUTER: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
