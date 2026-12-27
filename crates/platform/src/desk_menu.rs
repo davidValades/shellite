@@ -31,7 +31,8 @@ pub(crate) fn dressed() -> (String, Look) {
 
 /// The menu while it is open.
 struct Open {
-    menu: IContextMenu,
+    /// None: Windows shows it by itself, and it is only drawn here.
+    menu: Option<IContextMenu>,
     signs: Vec<(u32, char)>,
 }
 thread_local! {
@@ -91,10 +92,18 @@ unsafe extern "system" fn view(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
         DefSubclassProc(h, m, w, l)
     }
 }
+/// A menu that Windows opens for the view meanwhile looks like ours.
+pub(crate) fn dressed_up<T>(f: impl FnOnce() -> T) -> T {
+    OPEN.set(Some(Open { menu: None, signs: vec![] }));
+    let r = f();
+    OPEN.set(None);
+    menu::closed();
+    r
+}
 /// The programs that have added to the menu fill in and draw their own lines.
 unsafe fn theirs(m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     unsafe {
-        let open = OPEN.with_borrow(|o| o.as_ref().map(|o| o.menu.clone()))?;
+        let open = OPEN.with_borrow(|o| o.as_ref()?.menu.clone())?;
         let mut r = LRESULT(0);
         if let Ok(c) = open.cast::<IContextMenu3>() {
             c.HandleMenuMsg2(m, w, l, Some(&mut r)).ok()?;
@@ -167,7 +176,7 @@ unsafe fn show(h: HWND, i: &Icons, of: _SVGIO, at: POINT) -> Result<()> {
         };
         let signs = (0..GetMenuItemCount(Some(m)).max(0)).filter_map(|n| Some(GetMenuItemID(m, n)).filter(|id| (1..=0x7FFF).contains(id)).and_then(|id| Some((id, menu::glyph(&verb(id)?)?))));
         let signs = signs.collect();
-        OPEN.set(Some(Open { menu: what.clone(), signs }));
+        OPEN.set(Some(Open { menu: Some(what.clone()), signs }));
         let _ = SetForegroundWindow(h);
         let id = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, at.x, at.y, h, None).0 as u32;
         OPEN.set(None);

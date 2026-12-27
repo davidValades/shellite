@@ -3,7 +3,7 @@
 use crate::desk_icons::Icons;
 use crate::desk_menu::{asks, dressed, held, list, sure};
 use crate::util;
-use shellite_look::{ask, clash};
+use shellite_look::{ask, bin, clash};
 use smooth_core::i18n::{plural, tr};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -83,7 +83,8 @@ fn throw_away(mut paths: Vec<PathBuf>, mut for_good: bool) {
         if paths.is_empty() {
             return;
         }
-        match unsafe { delete_all(&paths, for_good) } {
+        let refused = (!for_good).then(|| paths.iter().find(|p| !bin::takes(p)).cloned()).flatten();
+        match refused.map(Went::Refused).unwrap_or_else(|| unsafe { delete_all(&paths, for_good) }) {
             Went::Well => return,
             Went::Refused(p) => {
                 let a = say(&ask::Ask {
@@ -128,7 +129,8 @@ unsafe fn delete_all(paths: &[PathBuf], for_good: bool) -> Went {
     let run = || -> Result<()> {
         unsafe {
             let o: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-            let how = if for_good { FILEOPERATION_FLAGS(0) } else { FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE };
+            // Whatever we have overlooked, Windows still asks about itself.
+            let how = if for_good { FILEOPERATION_FLAGS(0) } else { FOF_ALLOWUNDO | FOF_WANTNUKEWARNING | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE };
             o.SetOperationFlags(how | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOFX_SHOWELEVATIONPROMPT | FOFX_EARLYFAILURE)?;
             for p in paths {
                 o.DeleteItem(&SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(p.as_path()), None)?, None)?;
@@ -371,13 +373,34 @@ struct Door {
     inner: IDropTarget,
     right: Cell<bool>,
 }
+/// What is registered for this window of ours. OLE has kept it in this property since Windows 95, but nobody has promised that:
+/// it is used only if it looks like an object of the shell.
+unsafe fn target(h: HWND) -> Option<IDropTarget> {
+    use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows::Win32::System::LibraryLoader::*;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let p = GetPropW(h, w!("OleDropTargetInterface")).0;
+        let read = |at: *const std::ffi::c_void| {
+            let mut v = 0usize;
+            ReadProcessMemory(GetCurrentProcess(), at, (&raw mut v).cast(), size_of::<usize>(), None).ok().map(|()| v as *const std::ffi::c_void)
+        };
+        let inside = |at: *const std::ffi::c_void| {
+            let mut m = HMODULE::default();
+            let how = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+            GetModuleHandleExW(how, PCWSTR(at.cast()), &mut m).is_ok()
+        };
+        // An object starts with a pointer to the list of its functions, and that with the first of them.
+        let list = read(p).filter(|l| !p.is_null() && inside(*l))?;
+        read(list).filter(|f| inside(*f))?;
+        IUnknown::from_raw_borrowed(&p)?.cast().ok()
+    }
+}
 /// From now on this view asks our way when something is dropped on it. None: it goes on as it was.
 pub fn door(i: &Icons) -> Option<IDropTarget> {
     unsafe {
-        let inner: IDropTarget = i.view().cast().ok()?;
-        // Whichever of the two windows takes it.
-        let takes = |h: &HWND| !GetPropW(*h, w!("OleDropTargetInterface")).is_invalid();
-        let window = [Some(i.window), list(i.window)].into_iter().flatten().find(takes)?;
+        // Whichever of the two windows takes it. The view does not hand out its own target, so it is where OLE keeps it.
+        let (window, inner) = [Some(i.window), list(i.window)].into_iter().flatten().find_map(|h| Some((h, target(h)?)))?;
         let door: IDropTarget = Door { window, inner: inner.clone(), right: Cell::new(false) }.into();
         RevokeDragDrop(window).ok()?;
         match RegisterDragDrop(window, &door) {
@@ -438,7 +461,7 @@ impl IDropTarget_Impl for Door_Impl {
                     1 => k = MK_LBUTTON | MK_CONTROL,
                     2 => k = MK_LBUTTON | MK_SHIFT,
                     3 => k = MK_LBUTTON | MK_CONTROL | MK_SHIFT,
-                    4 => return self.inner.Drop(o.as_ref(), k, *at, &mut *e),
+                    4 => return crate::desk_menu::dressed_up(|| self.inner.Drop(o.as_ref(), k, *at, &mut *e)),
                     _ => {
                         *e = DROPEFFECT_NONE;
                         return self.inner.DragLeave();
@@ -516,21 +539,43 @@ mod tests {
     /// A file larger than any bin takes no room on the disk while nothing is in it.
     #[test]
     #[ignore = "needs a drive with NTFS and a bin"]
-    fn the_bin_refuses_what_is_too_large() {
+    fn what_the_bin_does_not_take_is_never_lost_without_a_question() {
+        use windows::Win32::System::StationsAndDesktops::*;
         let dir = folder("large");
         let file = dir.join("large.bin");
-        assert!(std::process::Command::new("fsutil").args(["file", "createnew"]).arg(&file).arg("1").status().unwrap().success());
-        assert!(std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&file).status().unwrap().success());
+        let fsutil = |a: &[&str], end: &str| std::process::Command::new("fsutil").args(a).arg(&file).args((!end.is_empty()).then_some(end)).status().unwrap().success();
+        assert!(fsutil(&["file", "createnew"], "1") && fsutil(&["sparse", "setflag"], ""));
         std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(4 << 40).unwrap();
-        let p = file.clone();
-        let end = std::thread::spawn(move || unsafe {
+        let ours = bin::takes(&file);
+        // And without us, Windows asks: on a desktop that nobody sees, where that question is only looked for.
+        let desk = unsafe { CreateDesktopW(w!("ShelliteBinTest"), None, None, Default::default(), 0x01FF, None) }.unwrap();
+        let (p, on) = (file.clone(), desk.0 as isize);
+        let work = std::thread::spawn(move || unsafe {
+            SetThreadDesktop(HDESK(on as _)).unwrap();
             let _ = OleInitialize(None);
             delete_all(&[p], false)
         });
-        let end = end.join().unwrap();
+        unsafe extern "system" fn close(h: HWND, l: LPARAM) -> BOOL {
+            unsafe {
+                if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_err() && GetWindowTextLengthW(h) > 0 {
+                    *(l.0 as *mut u32) += 1;
+                    let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+            true.into()
+        }
+        let mut asked = 0u32;
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if work.is_finished() {
+                break;
+            }
+            let _ = unsafe { EnumDesktopWindows(Some(desk), Some(close), LPARAM(&raw mut asked as isize)) };
+        }
+        let end = work.is_finished().then(|| work.join().unwrap());
         let there = file.exists();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(matches!(end, Went::Refused(_)) && there, "{end:?} {there}");
+        assert!(!ours && there && asked > 0, "ours {ours}, there {there}, asked {asked}, {end:?}");
     }
     #[test]
     fn only_some_names_are_asked_about() {

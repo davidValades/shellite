@@ -234,8 +234,12 @@ pub(crate) fn tracked_copy_as(h: *mut c_void, from: &Path, to: &Path, tracker: O
 /// where the shell put them without scanning every drive twice. What the bin does not take is asked about.
 pub fn delete_recycle(h: *mut c_void, from: &PathBuf, job: std::sync::Arc<crate::jobs::Progress>) -> DeleteResult {
     use std::sync::atomic::Ordering::Relaxed;
-    let (result, refused) = delete_once(h, from, job.clone(), false);
-    if !refused { return result; }
+    let mut result = DeleteResult { outcome: Outcome::Cancelled, new_paths: vec![], deleted: vec![], locked: None };
+    if shellite_look::bin::takes(from) {
+        let refused;
+        (result, refused) = delete_once(h, from, job.clone(), false);
+        if !refused { return result; }
+    }
     if !job.for_good.load(Relaxed) {
         let name = from.file_name().unwrap_or(from.as_os_str()).to_string_lossy();
         let Some(all) = for_good(h, &name, job.total_files.load(Relaxed) > 1) else {
@@ -264,7 +268,8 @@ fn delete_once(h: *mut c_void, from: &PathBuf, job: std::sync::Arc<crate::jobs::
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
             // The job owns errors and progress, but never approves elevation. Whatever has to be asked, we have asked.
-            let undo = if for_good { FILEOPERATION_FLAGS(0) } else { FOF_ALLOWUNDO };
+            // Whatever we have overlooked, Windows still asks about itself.
+            let undo = if for_good { FILEOPERATION_FLAGS(0) } else { FOF_ALLOWUNDO | FOF_WANTNUKEWARNING };
             fo.SetOperationFlags(undo | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOFX_EARLYFAILURE | FOFX_SHOWELEVATIONPROMPT)?;
             fo.DeleteItem(&item(from)?, None)?;
             let sink: IFileOperationProgressSink = DeleteSink { items: items.clone(), job, for_good }.into();
