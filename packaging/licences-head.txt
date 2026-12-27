@@ -5,7 +5,7 @@ Copyright (c) Smooth contributors and David Valades. Licence: GNU General Public
 Source code: https://github.com/davidValades/shellite
 
 === shellite-files.exe ===
-rust-explorer of WinRust (https://github.com/HuhDept/WinRust), built unchanged from commit c0e43e7.
+rust-explorer of WinRust (https://github.com/HuhDept/WinRust), built from commit c0e43e7 with the changes in packaging/shellite-files.patch.
 Used here under the MIT licence:
 
 MIT License

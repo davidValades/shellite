@@ -1,6 +1,6 @@
 # Mide lo que nota una persona: cuanto tardan carpetas, programas y el menu Inicio, y que ocupa el escritorio en reposo.
 # Usa las mismas ordenes con cualquier escritorio. No toques nada mientras mide.
-param([string]$Modo = 'prueba', [string]$Salida = $PSScriptRoot, [int]$Veces = 12, [int]$Reposo = 40, [int]$Calma = 45, [switch]$Copia, [switch]$Entero, [switch]$SoloClase)
+param([string]$Modo = 'prueba', [string]$Salida = $PSScriptRoot, [int]$Veces = 12, [int]$Reposo = 40, [int]$Calma = 45, [switch]$Copia, [switch]$Entero, [switch]$SoloClase, [string]$Con = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -ReferencedAssemblies System.Core @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; using System.Threading;
@@ -95,13 +95,14 @@ public static class B {
   public static double Quiet(Stopwatch t) { return Settle(t, new R { l = 0, t = 0, r = W, b = H }, 0.004); }
   public static void Combo(byte k) { Key(0x11, false); Thread.Sleep(30); Key(k, false); Thread.Sleep(30); Key(k, true); Thread.Sleep(30); Key(0x11, true); }
   public static IntPtr Window(string file) {
-    var before = Shown(); Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); IntPtr w = IntPtr.Zero;
+    var before = Shown(); Process.Start(With == "" ? new ProcessStartInfo(file) { UseShellExecute = true } : new ProcessStartInfo(With, "\"" + file + "\"")); IntPtr w = IntPtr.Zero;
     for (int i = 0; i < 1500 && w == IntPtr.Zero; i++) { foreach (var h in Shown()) if (!before.Contains(h)) w = h; Thread.Sleep(10); }
     Thread.Sleep(1200); if (GetForegroundWindow() != w) { Key(0x87, false); Key(0x87, true); SetForegroundWindow(w); Thread.Sleep(300); }
     return GetForegroundWindow() == w ? w : IntPtr.Zero;
   }
   public static void Close(IntPtr w) { PostMessageW(w, 0x10, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(700); }
   // Pegar con el teclado, como una persona, lo que ya esta en el portapapeles. Milisegundos desde Ctrl+V hasta que el ultimo archivo esta entero y cerrado.
+  public static string With = "";
   public static double Paste(string to, int files, long bytes) {
     var b = Window(to); if (b == IntPtr.Zero) return -3; Combo(0x56); var t = Stopwatch.StartNew(); double ms = -1;
     while (t.Elapsed.TotalSeconds < 40) {
@@ -118,6 +119,7 @@ public static class B {
 [B]::Init()
 if ($SoloClase) { return }
 if ($Copia) {
+    [B]::With = $Con
     $base = Join-Path $Salida 'copia'; $r = [ordered]@{ modo = $Modo; error = '' }
     try {
         if (-not (Test-Path "$base\listo")) {
@@ -139,7 +141,7 @@ if ($Copia) {
     if ($Copia -and -not $Entero) { return }
 }
 $todo = [ordered]@{ modo = $Modo; fecha = (Get-Date -Format s) }
-function Fotos { $m = @{}; foreach ($p in Get-CimInstance Win32_PerfRawData_PerfProc_Process) { if ($p.Name -ne '_Total' -and $p.Name -ne 'Idle') { $n = ($p.Name -replace '#.*').ToLower(); if (-not $m[$n]) { $m[$n] = @(0.0, 0.0, 0) }; $m[$n][0] += $p.WorkingSetPrivate / 1MB; $m[$n][1] += $p.PercentProcessorTime / 1e4; $m[$n][2]++ } }; $m }
+function Fotos { $m = @{}; foreach ($p in Get-CimInstance Win32_PerfRawData_PerfProc_Process) { if ($p.Name -ne '_Total' -and $p.Name -ne 'Idle') { $n = ($p.Name -replace '#.*').ToLower(); if (-not $m[$n]) { $m[$n] = @(0.0, 0.0, 0) }; $m[$n][0] += $p.WorkingSetPrivate / 1MB; $m[$n][1] += $p.PercentProcessorTime / 1e5; $m[$n][2]++ } }; $m }
 function Repite($nombre, [scriptblock]$que, $n) {
     $r = @(foreach ($i in 1..$n) { , (& $que) }); $todo[$nombre] = @($r | ForEach-Object { , @([math]::Round($_[0]), [math]::Round($_[1])) })
 }

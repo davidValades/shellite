@@ -1,7 +1,7 @@
-# Changing Smooth
+# Changing Shellite
 
 Start with [docs/DESIGN.md](docs/DESIGN.md); it is short and says which rules must hold.
-Questions about the code are welcome in `#development` on [Discord](https://discord.gg/ypYdthMUR6); bugs and changes belong here on GitHub.
+Questions, bugs and changes belong here on GitHub. What concerns only the bar is best sent to [Smooth](https://github.com/fursonek/smooth), where it comes from.
 
 ## Building
 
@@ -9,7 +9,7 @@ Questions about the code are welcome in `#development` on [Discord](https://disc
 
 ```
 cargo build -p smooth-shell --profile fast     builds in seconds, runs like the release
-target\fast\smooth.exe --try                   beside your taskbar, no keys taken
+target\fast\shellite.exe --try                   beside your taskbar, no keys taken
 ```
 
 Please use `--try` while working. If you do hide the taskbar and something goes wrong, `smooth --restore` brings it back.
@@ -55,13 +55,13 @@ The command names the texts that were cut.
 2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
 3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
 
-[The workflow](.github/workflows/release.yml) compares the three, tests, builds, publishes and tells the Discord server. Every copy of Smooth offers the new version within six hours,
+[The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Running copies do not look for new versions yet,
 so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
 
 ## Reporting a problem
 
-Say which build of Windows you have (`winver`), how many screens and at what scaling, and whether it also happens with `--try`. If Smooth ended by itself,
-add `%LOCALAPPDATA%\Smooth\crash.txt`.
+Say which build of Windows you have (`winver`), how many screens and at what scaling, and whether it also happens with `--try`. If Shellite ended by itself,
+add `%LOCALAPPDATA%\Shellite\crash.txt`.
 
 ## Licence
 

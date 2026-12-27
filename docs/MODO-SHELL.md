@@ -1,7 +1,6 @@
-# Smooth sin Explorer: estado del prototipo
+# Shellite sin Explorer: estado del prototipo
 
-`shellite --shell` pone a Smooth en el lugar de `explorer.exe` cuando este no está en ejecución. Para Windows, el shell pasa a ser `ShellAppRuntime.exe`: sin él no abren Ajustes ni las aplicaciones de la Tienda. El escritorio, la barra y los iconos son de Smooth. Es un experimento
-de esta rama local. Si ya hay un shell activo, el programa no cambia nada y termina con el código 3.
+`shellite --shell` pone a Shellite en el lugar de `explorer.exe` cuando este no está en ejecución. Para Windows, el shell pasa a ser `ShellAppRuntime.exe`: sin él no abren Ajustes ni las aplicaciones de la Tienda. El escritorio, la barra y los iconos son de Shellite. Es un experimento. Si ya hay un shell activo, el programa no cambia nada y termina con el código 3.
 
 ## Cómo está hecho
 
@@ -23,8 +22,8 @@ de esta rama local. Si ya hay un shell activo, el programa no cambia nada y term
 
 - Mayús pulsada al iniciar sesión: Explorer solo esa vez.
 - Dos inicios seguidos en los que el escritorio no llega a durar un minuto: el ajuste se apaga solo.
-- Una tarea de Windows revisa la sesión a los 30 segundos. Si no están ni Smooth ni Explorer, borra el valor y abre Explorer.
-- Tres fallos en un minuto, o salir de Smooth: Explorer en la misma sesión.
+- Una tarea de Windows revisa la sesión a los 30 segundos. Si no están ni Shellite ni Explorer, borra el valor y abre Explorer.
+- Tres fallos en un minuto, o salir de Shellite: Explorer en la misma sesión.
 
 ## Comprobado en un escritorio aislado
 
@@ -43,16 +42,16 @@ La lista de programas de inicio coincide con lo que Windows lanzó en el último
 
 ## Comprobado en la sesión real
 
-`prueba-sin-explorer\probar.ps1` cierra Explorer durante unos minutos, deja a Smooth solo y lo devuelve. No cambia el inicio de sesión.
+`prueba-sin-explorer\probar.ps1` cierra Explorer durante unos minutos, deja a Shellite solo y lo devuelve. No cambia el inicio de sesión.
 
-- Explorer vuelve en uno o dos segundos, con el Smooth instalado.
+- Explorer vuelve en uno o dos segundos, con el Shellite instalado.
 - Otro programa abre una carpeta, «Mostrar en carpeta» selecciona el archivo en 0,2 s y `explorer.exe /select` acaba en `shellite-files.exe` en unos 2 s, sin que quede ningún Explorer.
 - Ajustes y Microsoft Store abren en 2 s.
 - `Win+D`, `Win+X`, `Win+Tab`, `Win+P` y los avisos de otros programas.
 - Fondo de pantalla e iconos.
 - rustyfiles 1.3.4 portátil como gestor de carpetas: primera ventana en 0,7 s, las siguientes en menos de 0,1 s, «Mostrar en carpeta» en 0,2 s, `Win+E` y papelera. Ocupa 78 MB con una ventana y 74 MB en segundo plano, frente a unos 13 MB por ventana de `shellite-files.exe`.
 
-Smooth escribe sus colores en `themes\Shellite\theme.toml` de rustyfiles si esa carpeta existe. rustyfiles los toma al arrancar.
+Shellite escribe sus colores en `themes\Shellite\theme.toml` de rustyfiles si esa carpeta existe. rustyfiles los toma al arrancar.
 La copia portátil crea la clase `rustyfiles.Archive` en el registro del usuario y no toca nada más de lo comprobado: carpetas e inicio con Windows.
 
 Explorer puede quedarse colgado al cerrarse si llevaba pocos minutos abierto. En ese caso, el script lo termina.
@@ -64,7 +63,7 @@ En la sesión real, con el valor `Shell` puesto y Explorer cerrado a mano: arran
 - Mayús al iniciar sesión.
 
 - Juegos, en especial los que llevan antitrampas.
-- Inicio de sesión directo con Smooth, sin que Explorer haya arrancado antes.
+- Inicio de sesión directo con Shellite, sin que Explorer haya arrancado antes.
 - Uso durante horas y suspensión del equipo.
 - Uso con dos pantallas a la vez en la sesión real.
 - Ferry, el envío de archivos de rustyfiles entre ordenadores.
