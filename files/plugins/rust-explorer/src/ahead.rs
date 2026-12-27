@@ -24,6 +24,12 @@ pub(super) fn wanted() -> bool {
 }
 pub(super) fn running() -> bool { AHEAD.load(Relaxed) }
 
+/// Which program this is. An update puts another file in its place while the one that waits goes on being the old program.
+fn stamp(exe: &Path) -> String {
+    fs::metadata(exe).map_or_else(|_| "?".into(), |m| format!("{:x}-{:x}", m.last_write_time(), m.len()))
+}
+fn own_stamp() -> String { stamp(&env::current_exe().unwrap_or_default()) }
+
 /// Let the one that waits show what this start was for.
 pub(super) fn tell() -> bool {
     let mut line: Vec<String> = winrust_common::launch::args().collect();
@@ -33,6 +39,14 @@ pub(super) fn tell() -> bool {
     unsafe {
         let h = FindWindowW(w(CLASS).as_ptr(), ptr::null());
         if h.is_null() { return false; }
+        // Its window is named after its program. One from before an update has to go; this start shows the folder itself.
+        let mut name = [0u16; 64];
+        let n = GetWindowTextW(h, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
+        if String::from_utf16_lossy(&name[..n]) != own_stamp() {
+            PostMessageW(h, WM_CLOSE, 0, 0);
+            owe();
+            return false;
+        }
         let mut pid = 0;
         GetWindowThreadProcessId(h, &mut pid);
         AllowSetForegroundWindow(pid);
@@ -62,7 +76,7 @@ pub(super) fn wait() {
         // Only one waits. The others were started by two windows at the same moment.
         if !FindWindowW(cls.as_ptr(), ptr::null()).is_null() { std::process::exit(0); }
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: cls.as_ptr(), ..std::mem::zeroed() });
-        let h = CreateWindowExW(WS_EX_TOOLWINDOW, cls.as_ptr(), ptr::null(), WS_POPUP, 0, 0, 0, 0, 0 as _, 0 as _, inst, ptr::null());
+        let h = CreateWindowExW(WS_EX_TOOLWINDOW, cls.as_ptr(), w(&own_stamp()).as_ptr(), WS_POPUP, 0, 0, 0, 0, 0 as _, 0 as _, inst, ptr::null());
         if h.is_null() { std::process::exit(1); }
         let mut msg: MSG = std::mem::zeroed();
         // What is sent arrives while this looks for messages, so look at the line after each of them and also without any.
@@ -79,15 +93,36 @@ pub(super) fn wait() {
         if let Some(d) = line.pop().filter(|d| !d.is_empty()) { let _ = env::set_current_dir(d); }
         winrust_common::launch::give_args(line);
         AHEAD.store(false, Relaxed);
-        OWED.store(true, Relaxed);
-        std::thread::spawn(|| {
-            std::thread::sleep(PAUSE);
-            next();
-        });
+        owe();
     }
+}
+fn owe() {
+    OWED.store(true, Relaxed);
+    std::thread::spawn(|| {
+        std::thread::sleep(PAUSE);
+        next();
+    });
 }
 /// The one for the next time. Also called when this window closes, which may be before the pause is over.
 pub(super) fn next() {
     if !OWED.swap(false, Relaxed) { return; }
     if let Ok(exe) = env::current_exe() { let _ = std::process::Command::new(exe).arg(FLAG).spawn(); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_program_in_the_same_place_is_told_apart() {
+        let exe = env::temp_dir().join(format!("shellite-stamp-{}.exe", std::process::id()));
+        fs::write(&exe, "one").unwrap();
+        let (one, again) = (stamp(&exe), stamp(&exe));
+        fs::write(&exe, "another").unwrap();
+        let other = stamp(&exe);
+        fs::remove_file(&exe).unwrap();
+        assert_eq!(one, again);
+        assert_ne!(one, other);
+        assert_ne!(stamp(&exe), other); // gone
+    }
 }

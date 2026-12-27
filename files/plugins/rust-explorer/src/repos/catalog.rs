@@ -180,6 +180,9 @@ mod tests {
             s.spawn(move || for r in cat.rows.iter().skip(n).step_by(4) { let _ = super::super::status::inspect(git, &r.path, &|| false); });
         });
         println!("their state in {:?}", start.elapsed());
+        let mut graphs: Vec<_> = cat.rows.iter().map(|r| { let start = std::time::Instant::now(); let _ = super::super::project::graph_of(&r.path, &|| false); start.elapsed() }).collect();
+        graphs.sort();
+        println!("a graph in {:?}, the slowest in {:?}", graphs[graphs.len() / 2], graphs[graphs.len() - 1]);
     }
 
     #[test]
