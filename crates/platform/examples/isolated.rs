@@ -397,6 +397,23 @@ fn virtual_desktops() {
         drop(spaces);
         assert!(shown(h) && IsZoomed(h).as_bool() && !shown(other));
         println!("Passed: missing journal and maximized window");
+        // The taskbar leaves dialogs out, but they go where their window goes.
+        _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        let dialog = CreateWindowExW(Default::default(), w!("STATIC"), w!("Dialog"), WS_POPUP | WS_CAPTION | WS_VISIBLE, 50, 50, 200, 100, Some(h), None, None, None).unwrap();
+        let nested = CreateWindowExW(Default::default(), w!("STATIC"), w!("Nested"), WS_POPUP | WS_CAPTION | WS_VISIBLE, 60, 60, 200, 100, Some(dialog), None, None, None).unwrap();
+        let closed = CreateWindowExW(Default::default(), w!("STATIC"), w!("Not open"), WS_POPUP | WS_CAPTION, 60, 60, 200, 100, Some(h), None, None, None).unwrap();
+        let listed: Vec<_> = smooth_platform::wins::Lister::default().list().iter().map(|w| w.hwnd).collect();
+        assert!(listed.contains(&a) && !listed.contains(&id(dialog)));
+        let mut spaces = Workspaces::default();
+        spaces.change(Create, &[a]).unwrap();
+        println!("Away: window {}, dialog {}, nested {}", !shown(h), !shown(dialog), !shown(nested));
+        assert!(!shown(h) && !shown(dialog) && !shown(nested));
+        spaces.change(Left, &[]).unwrap();
+        assert!(shown(h) && shown(dialog) && shown(nested) && !shown(closed));
+        spaces.change(Right, &[a]).unwrap();
+        drop(spaces);
+        assert!(shown(h) && shown(dialog) && shown(nested) && !shown(closed));
+        println!("Passed: dialogs");
         DestroyWindow(other).unwrap();
         DestroyWindow(h).unwrap();
         CoUninitialize();

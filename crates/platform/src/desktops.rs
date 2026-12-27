@@ -103,6 +103,27 @@ pub fn recover() {
     }
 }
 
+/// The taskbar leaves out the dialogs of a window, but they come and go with it.
+fn with_dialogs(windows: &[isize]) -> Vec<isize> {
+    unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> BOOL {
+        if unsafe { IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) } {
+            unsafe { &mut *(data.0 as *mut Vec<isize>) }.push(id(h));
+        }
+        true.into()
+    }
+    let mut all = windows.to_vec();
+    let mut owned: Vec<isize> = vec![];
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut owned as *mut _ as isize)) };
+    for h in owned {
+        // A dialog may have one of its own.
+        let mut above = std::iter::successors(Some(h), |&h| unsafe { GetWindow(hwnd(h), GW_OWNER) }.ok().filter(|o| !o.is_invalid()).map(id));
+        if !windows.contains(&h) && above.any(|o| windows.contains(&o)) {
+            all.push(h);
+        }
+    }
+    all
+}
+
 #[derive(Default)]
 pub struct Workspaces {
     desktops: Desktops,
@@ -113,6 +134,7 @@ impl Workspaces {
     /// Take a fresh task list for each command, even when the previous change's
     /// window events are still in the queue. No idle polling or cached app PIDs.
     pub fn change(&mut self, command: Command, visible: &[isize]) -> std::io::Result<()> {
+        let visible = &with_dialogs(visible);
         self.hidden.retain(|&w| pending(w));
         let hidden: Vec<_> = self.hidden.iter().map(|w| w.0).collect();
         let changes = self.desktops.apply(command, visible, &hidden);
