@@ -3,6 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## Next
+
+Comes after 0.2.0.
+
+### New
+
+- When a website or a program asks for a file, Shellite's own window opens instead of the one of Windows, for one file or for several. One
+  click brings back the one of Windows, and *Settings → General → Windows* turns ours off. Saving a file and choosing a folder still use
+  the one of Windows.
+
 ## 0.2.0
 
 Not released yet.
