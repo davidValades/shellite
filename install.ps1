@@ -10,10 +10,14 @@ param([string]$From = '', [ValidateSet('', 'yes', 'no')][string]$RustyFiles = ''
     function T($en, $sp) { if ($es) { [regex]::Unescape($sp) } else { $en } }
     function Say($en, $sp) { Write-Host (T $en $sp) }
     $repo = 'davidValades/shellite'
+    # The one that comes with Windows. Invoke-WebRequest takes minutes for what this does in seconds.
+    function Get-It($url, $to) {
+        & "$env:SystemRoot\System32\curl.exe" -fsSL --retry 2 --connect-timeout 20 -o $to $url
+        if ($LASTEXITCODE -or -not (Test-Path $to)) { throw (T "Could not download $url" "No se pudo descargar $url") }
+    }
     $rf = @{ Url = 'https://github.com/gelenmedya/rustyfiles/releases/download/v1.3.4/rustyfiles-win-Portable.zip'; Sum = 'DF9E23EC6139BCE9F3D00A5C3EC3BB52BEB0B404459F56F264F1D1EA6EA5076E' }
     if ([Environment]::OSVersion.Version.Build -lt 22000) { throw (T 'Shellite needs Windows 11.' 'Shellite necesita Windows 11.') }
     if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw (T 'Shellite is for 64-bit x86 processors.' 'Shellite es para procesadores x86 de 64 bits.') }
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 
     $tmp = Join-Path $env:TEMP ('shellite-' + [guid]::NewGuid().ToString('N')); [void](New-Item $tmp -ItemType Directory)
     try {
@@ -23,10 +27,10 @@ param([string]$From = '', [ValidateSet('', 'yes', 'no')][string]$RustyFiles = ''
         } else {
             Say 'Downloading Shellite...' 'Descargando Shellite...'
             $base = "https://github.com/$repo/releases/latest/download"
-            Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile "$tmp\sums" -UseBasicParsing
+            Get-It "$base/SHA256SUMS.txt" "$tmp\sums"
             $sums = @{}; foreach ($l in Get-Content "$tmp\sums") { if ($l -match '^([0-9a-fA-F]{64}) [ *](\S+)$') { $sums[$Matches[2]] = $Matches[1] } }
             foreach ($f in $files) {
-                Invoke-WebRequest "$base/$f" -OutFile "$tmp\$f" -UseBasicParsing
+                Get-It "$base/$f" "$tmp\$f"
                 if (-not $sums[$f] -or (Get-FileHash "$tmp\$f" -Algorithm SHA256).Hash -ne $sums[$f]) { throw (T "$f is not what was published. Nothing has been installed." "$f no es lo que se public\u00f3. No se ha instalado nada.") }
             }
         }
@@ -38,9 +42,9 @@ param([string]$From = '', [ValidateSet('', 'yes', 'no')][string]$RustyFiles = ''
         }
         if ($RustyFiles -eq 'yes' -and -not (Test-Path $there)) {
             Say 'Downloading rustyfiles from its own GitHub...' 'Descargando rustyfiles desde su propio GitHub...'
-            $zip = "$tmp\rf.zip"; Invoke-WebRequest $rf.Url -OutFile $zip -UseBasicParsing
+            $zip = "$tmp\rf.zip"; Get-It $rf.Url $zip
             if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $rf.Sum) { throw (T 'rustyfiles is not what was expected. Nothing has been installed.' 'rustyfiles no es lo que se esperaba. No se ha instalado nada.') }
-            Expand-Archive $zip "$tmp\rustyfiles"
+            Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, "$tmp\rustyfiles")
             $d = "$tmp\rustyfiles\data"; [void](New-Item "$d\themes\Shellite" -ItemType Directory -Force)
             # Shellite's colours, and nothing that Shellite does already.
             [IO.File]::WriteAllText("$d\settings.toml", "auto_update = false`nbackdrop = `"solid`"`ntheme_folder = `"Shellite`"`nquick_search = false`ndock_enabled = false`ncatch_explorer_windows = false`n")

@@ -1,6 +1,6 @@
 # Mide lo que nota una persona: cuanto tardan carpetas, programas y el menu Inicio, y que ocupa el escritorio en reposo.
 # Usa las mismas ordenes con cualquier escritorio. No toques nada mientras mide.
-param([string]$Modo = 'prueba', [string]$Salida = $PSScriptRoot, [int]$Veces = 12, [int]$Reposo = 40)
+param([string]$Modo = 'prueba', [string]$Salida = $PSScriptRoot, [int]$Veces = 12, [int]$Reposo = 40, [switch]$Copia, [switch]$SoloClase)
 $ErrorActionPreference = 'Stop'
 Add-Type -ReferencedAssemblies System.Core @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; using System.Threading;
@@ -80,12 +80,58 @@ public static class B {
     double done = first < 0 ? -1 : Settle(t, a, 0.002);
     Key(0x1B, false); Thread.Sleep(20); Key(0x1B, true); Thread.Sleep(1200); return new double[] { first, done };
   }
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string c, string t);
+  [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+  public static bool Has(string c) { var h = FindWindowW(c, null); return h != IntPtr.Zero && IsWindowVisible(h); }
+  public static IntPtr Desktop() { return GetShellWindow(); }
+  // Lo que tarda la pantalla entera en quedarse quieta desde que empezo el reloj.
+  public static double Quiet(Stopwatch t) { return Settle(t, new R { l = 0, t = 0, r = W, b = H }, 0.004); }
+  public static void Combo(byte k) { Key(0x11, false); Thread.Sleep(30); Key(k, false); Thread.Sleep(30); Key(k, true); Thread.Sleep(30); Key(0x11, true); }
+  public static IntPtr Window(string file) {
+    var before = Shown(); Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); IntPtr w = IntPtr.Zero;
+    for (int i = 0; i < 1500 && w == IntPtr.Zero; i++) { foreach (var h in Shown()) if (!before.Contains(h)) w = h; Thread.Sleep(10); }
+    Thread.Sleep(1200); if (GetForegroundWindow() != w) { Key(0x87, false); Key(0x87, true); SetForegroundWindow(w); Thread.Sleep(300); }
+    return GetForegroundWindow() == w ? w : IntPtr.Zero;
+  }
+  public static void Close(IntPtr w) { PostMessageW(w, 0x10, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(700); }
+  // Copiar y pegar con el teclado, como una persona. Milisegundos desde Ctrl+V hasta que el ultimo archivo esta entero y cerrado.
+  public static double Copy(string from, string to, int files, long bytes) {
+    var a = Window(from); if (a == IntPtr.Zero) return -2; Combo(0x41); Thread.Sleep(400); Combo(0x43); Thread.Sleep(700); Close(a);
+    var b = Window(to); if (b == IntPtr.Zero) return -3; Combo(0x56); var t = Stopwatch.StartNew(); double ms = -1;
+    while (t.Elapsed.TotalSeconds < 90) {
+      try { long n = 0; int c = 0; string last = null; foreach (var f in new System.IO.DirectoryInfo(to).EnumerateFiles()) { n += f.Length; c++; last = f.FullName; }
+        if (c == files && n == bytes) { using (new System.IO.FileStream(last, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None)) { } ms = t.Elapsed.TotalMilliseconds; break; } } catch (System.IO.IOException) { } catch (UnauthorizedAccessException) { }
+      Thread.Sleep(3); }
+    Thread.Sleep(600); Close(b); return ms;
+  }
   static List<IntPtr> away = new List<IntPtr>();
   public static int Clear() { foreach (var h in Shown()) if ((GetWindowLongW(h, -16) & 0x20000) != 0) { away.Add(h); ShowWindowAsync(h, 7); } return away.Count; }
   public static void Back() { for (int i = away.Count - 1; i >= 0; i--) if (IsWindow(away[i])) ShowWindowAsync(away[i], 9); }
 }
 '@
 [B]::Init()
+if ($SoloClase) { return }
+if ($Copia) {
+    $base = Join-Path $Salida 'copia'; $r = [ordered]@{ modo = $Modo; error = '' }
+    try {
+        if (-not (Test-Path "$base\listo")) {
+            [void](New-Item "$base\grande", "$base\muchos" -ItemType Directory -Force); $azar = New-Object Random 7
+            $b = New-Object byte[] (64MB); $f = [IO.File]::Create("$base\grande\uno.bin"); foreach ($i in 1..16) { $azar.NextBytes($b); $f.Write($b, 0, $b.Length) }; $f.Close()
+            $b = New-Object byte[] (20KB); foreach ($i in 1..2000) { $azar.NextBytes($b); [IO.File]::WriteAllBytes(("$base\muchos\{0:0000}.bin" -f $i), $b) }
+            [IO.File]::WriteAllText("$base\listo", '')
+        }
+        [void][B]::Clear(); Start-Sleep 2
+        foreach ($q in @('grande', 1, 1GB), @('muchos', 2000, (2000 * 20KB))) {
+            $r[$q[0]] = @(foreach ($i in 1..$Veces) {
+                $to = "$base\destino-$($q[0])-$i"; [void](New-Item $to -ItemType Directory -Force)
+                [math]::Round([B]::Copy("$base\$($q[0])", $to, $q[1], $q[2])); Remove-Item $to -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+            })
+        }
+    } catch { $r.error = "$_" } finally { [B]::Back(); $r | ConvertTo-Json -Compress | Out-File (Join-Path $Salida "copia-$Modo.json") -Encoding utf8 }
+    return
+}
 $todo = [ordered]@{ modo = $Modo; fecha = (Get-Date -Format s) }
 function Fotos { $m = @{}; foreach ($p in Get-CimInstance Win32_PerfRawData_PerfProc_Process) { if ($p.Name -ne '_Total' -and $p.Name -ne 'Idle') { $n = ($p.Name -replace '#.*').ToLower(); if (-not $m[$n]) { $m[$n] = @(0.0, 0.0, 0) }; $m[$n][0] += $p.WorkingSetPrivate / 1MB; $m[$n][1] += $p.PercentProcessorTime / 1e4; $m[$n][2]++ } }; $m }
 function Repite($nombre, [scriptblock]$que, $n) {
