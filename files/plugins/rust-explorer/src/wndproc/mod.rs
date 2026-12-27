@@ -220,7 +220,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                     Ok(()) => go(h, p),
                     Err(e) if e.raw_os_error() == Some(ERROR_CANCELLED as i32) => (),
                     Err(e) => {
-                        if MessageBoxW(h, w(&not_opened_text(&p, &e.to_string())).as_ptr(), w("WinRust Explorer").as_ptr(), MB_RETRYCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDRETRY && wm::NETWORK_NAV.is_live(request) {
+                        if ask_again(h, &not_opened_text(&p, &e.to_string())) && wm::NETWORK_NAV.is_live(request) {
                             open_path(h, p);
                         }
                     }
@@ -237,7 +237,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 actions::finish_job_transfer(h, done.err.is_none() && !jobs::last_cancelled());
                 show_pasted(h);
                 ui::status_dirty(h);
-                if let Some(e) = done.err { MessageBoxW(h, w(&e).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING); }
+                if let Some(e) = done.err { crate::actions::warn(h, &e); }
                 if let Some(seq) = done.cut { actions::cut_arrived(seq); }
                 if let Some((files, open)) = done.taken { actions::taken(h, files, open); }
                 actions::drain_queued(h); // a paste that waited for this job
@@ -297,4 +297,12 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             _ => DefWindowProcW(h, m, wp, lp),
         }
     }
+}
+
+/// It did not open. Once more?
+fn ask_again(h: HWND, text: &str) -> bool {
+    use crate::ask::{Ask, Kind, WARNING, cancel, show};
+    let (head, more) = text.split_once('\n').map_or((text, ""), |(a, b)| (a, b.trim_start()));
+    let retry = t!("Повторить", "Retry", ar: "إعادة المحاولة", ja: "再試行", pt: "Tentar de novo", zh: "重试", cs: "Opakovat", es: "Reintentar", de: "Wiederholen", fr: "Réessayer", tr: "Yeniden dene", tw: "重試", ko: "다시 시도", uk: "Повторити", pl: "Ponów");
+    show(h, &Ask { head, text: more, glyph: Some(WARNING), grave: true, buttons: &[(retry, Kind::Normal), (cancel(), Kind::Normal)], first: 1, ..Default::default() }).button == Some(0)
 }

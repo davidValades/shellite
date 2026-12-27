@@ -97,9 +97,9 @@ impl Recycled {
 
 // Retry only the failed input, retaining the actual bin entries even on a later
 // cancellation. A skipped item is not a successful MOVE for an OLE drag source.
-fn recycle_queue(h: isize, from: &[PathBuf], asked: bool, p: &Arc<Progress>) -> Recycled {
+fn recycle_queue(h: isize, from: &[PathBuf], p: &Arc<Progress>) -> Recycled {
     crate::sh::init();
-    recycle_with(from, p, |src| crate::sh::delete_recycle(h as *mut _, src, asked, p.clone()))
+    recycle_with(from, p, |src| crate::sh::delete_recycle(h as *mut _, src, p.clone()))
 }
 
 pub(super) fn recycle_with(from: &[PathBuf], p: &Progress, mut delete: impl FnMut(&PathBuf) -> crate::sh::DeleteResult) -> Recycled {
@@ -143,11 +143,10 @@ pub(super) fn recycle_with(from: &[PathBuf], p: &Progress, mut delete: impl FnMu
     result
 }
 
-/// `asked`: the user has agreed to this in our own box (`ask_delete`).
-pub fn recycle_delete(h: isize, from: Vec<PathBuf>, asked: bool) -> bool {
+pub fn recycle_delete(h: isize, from: Vec<PathBuf>) -> bool {
     spawn(h, recycle_title(), move |p| {
         foreground_io(); // the shell moves the files: nothing here to hold back, and the dialog must not wait for an idle CPU
-        let r = recycle_queue(h, &from, asked, p);
+        let r = recycle_queue(h, &from, p);
         let changed = !r.deleted.is_empty() || matches!(r.outcome, crate::sh::Outcome::Done);
         match (r.fresh.is_empty(), r.outcome) {
             (false, crate::sh::Outcome::Failed(e)) => Ok(JobProduct::Partial(UndoAction::Recycle(r.fresh), e, false)),
@@ -159,15 +158,15 @@ pub fn recycle_delete(h: isize, from: Vec<PathBuf>, asked: bool) -> bool {
     })
 }
 
-pub(crate) fn recycle_modal(h: isize, from: &[PathBuf], asked: bool) -> Recycled {
-    modal(h, |p| recycle_queue(h, from, asked, p))
+pub(crate) fn recycle_modal(h: isize, from: &[PathBuf]) -> Recycled {
+    modal(h, |p| recycle_queue(h, from, p))
 }
 
 pub(crate) fn undo_copies(h: isize, items: &[CopyRecord]) -> (Recycled, std::collections::HashSet<PathBuf>) {
     let mut skipped = std::collections::HashSet::new();
     let result = modal(h, |p| {
         crate::sh::init();
-        recycle_copies(items, p, &mut skipped, |src| crate::sh::delete_recycle(h as _, src, false, p.clone()))
+        recycle_copies(items, p, &mut skipped, |src| crate::sh::delete_recycle(h as _, src, p.clone()))
     });
     (result, skipped)
 }

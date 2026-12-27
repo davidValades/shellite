@@ -36,7 +36,7 @@ mod classic; // the desktop hands Explorer's own folder windows (explorer.exe /s
 mod menu; // the folder's own menu, painted in our colours
 mod preview; // the picture next to the pointer over pictures and videos
 mod copy_conflicts;
-mod task_dialog; mod checksum; // "SHA-256 checksum" of a file, compared with the one on the clipboard
+mod ask; mod checksum; // "SHA-256 checksum" of a file, compared with the one on the clipboard
 mod power; // the desktop's Alt+F4: shut down, restart, sleep, sign out
 mod ui; // the look: palette, painted tabs / toolbar / address pill / status line, dark theme
 mod pins; mod jump_list; mod labels; // jump_list: the pins in the taskbar's menu (#3238); labels: colour labels of folders, the "Favorites" of the left pane (#2191)
@@ -95,6 +95,8 @@ mod main_helpers;
 use main_helpers::*;
 #[cfg(test)]
 mod main_tests;
+#[cfg(test)]
+mod tries; // questions and menus that somebody has to answer, on a desktop nobody sees
 
 /// Shell integration through COM (windows crate): file operations, context menu, drag and drop.
 mod sh;

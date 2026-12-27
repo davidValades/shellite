@@ -5,7 +5,7 @@
 
 ![La barra, Inicio, el panel y los ajustes rápidos, en oscuro](docs/images/dark.jpg)
 
-> **Estado: 0.1, un experimento.** De momento lo usa una sola persona a diario.
+> **Estado: 0.2, un experimento.** De momento lo usa una sola persona a diario.
 > Arranca junto a Explorer. Prescindir de Explorer es un ajuste, y viene apagado.
 > Los programas aún no están firmados ([política de firma](docs/CODE-SIGNING.md), en inglés). Windows Defender ha parado uno mientras ocupaba el sitio de Explorer.
 
@@ -31,7 +31,7 @@ propio Git, en segundo plano. Mirar no cambia nada, y no ejecuta ningún hook ni
 
 ![Lo que ha cambiado en un archivo, línea a línea](docs/images/changes.png)
 
-> Nuevo en `main`. Llega con la 0.2.0; el instalador todavía trae la 0.1.1. De momento solo se mira: commit, pull y push vienen después.
+> De momento solo se mira: commit, pull y push vienen después.
 > ¿Tienes los proyectos en otro sitio? Pon su carpeta en la variable de entorno `SHELLITE_REPOS`.
 
 ## Medido

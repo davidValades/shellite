@@ -25,7 +25,7 @@ pub use portable::{PORTABLE, is_portable, paste_target, portable_devices, portab
 use portable::name_of;
 
 pub(crate) use fileop::{tracked_fileop, tracked_copy_as};
-pub use fileop::{paste_items, fileop, move_as, copy_as, delete_recycle, rename};
+pub use fileop::{carry_out, paste_items, fileop, move_as, copy_as, delete_recycle, rename};
 #[cfg(test)]
 pub use fileop::test_provider_conflicts;
 
@@ -41,6 +41,8 @@ pub use menu::{show, is_busy};
 pub use bg_menu::show_folder_bg;
 #[cfg(test)]
 pub use menu::menu_dump;
+#[cfg(test)]
+pub(crate) use drop_util::folder_menu;
 
 pub use drop_util::{drag, takes_files, open_with_files, create_shortcut, write_shortcut};
 pub use drop_async::end_async_drop;
@@ -59,7 +61,10 @@ pub enum Outcome { Done, Cancelled, Failed(String) }
 pub(super) fn failed(e: Error) -> Outcome {
     if matches!(e.code(), COPYENGINE_E_USER_CANCELLED | COPYENGINE_E_CANCELLED | E_ABORT)
         || e.code() == ERROR_CANCELLED.to_hresult() { Outcome::Cancelled }
-    else { Outcome::Failed(e.message()) }
+    else { Outcome::Failed(why(&e)) }
+}
+fn why(e: &Error) -> String {
+    shellite_look::reason(e, winrust_common::t!("Файл открыт в другой программе.", "Another program has it open.", ar: "إنه مفتوح في برنامج آخر.", ja: "別のプログラムで開かれています。", pt: "Está aberto em outro programa.", zh: "它已在另一个程序中打开。", cs: "Má ho otevřený jiný program.", es: "Lo tiene abierto otro programa.", de: "Ein anderes Programm hat die Datei geöffnet.", fr: "Un autre programme l’a ouvert.", tr: "Başka bir programda açık.", tw: "它已在另一個程式中開啟。", ko: "다른 프로그램에서 열려 있습니다.", uk: "Файл відкрито в іншій програмі.", pl: "Jest otwarty w innym programie."))
 }
 
 pub(super) unsafe fn finish(fo: &IFileOperation, r: Result<()>) -> Outcome {
@@ -68,7 +73,7 @@ pub(super) unsafe fn finish(fo: &IFileOperation, r: Result<()>) -> Outcome {
         Ok(()) => match unsafe { fo.GetAnyOperationsAborted() } {
             Ok(aborted) if aborted.as_bool() => Outcome::Cancelled,
             Ok(_) => Outcome::Done,
-            Err(e) => Outcome::Failed(e.message()),
+            Err(e) => Outcome::Failed(why(&e)),
         },
     }
 }
@@ -90,12 +95,14 @@ pub(super) struct Deleted {
     new_paths: Vec<PathBuf>,
     deleted: Vec<PathBuf>,
     failure: Option<(HRESULT, Option<PathBuf>)>,
+    refused: bool, // the bin would not have taken it
 }
 
 #[implement(IFileOperationProgressSink)]
 pub(super) struct DeleteSink {
     items: std::sync::Arc<std::sync::Mutex<Deleted>>,
     job: std::sync::Arc<crate::jobs::Progress>,
+    for_good: bool,
 }
 
 impl DeleteSink {
@@ -117,7 +124,14 @@ impl IFileOperationProgressSink_Impl for DeleteSink_Impl {
     fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
     fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
     fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
-    fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Result<()> { self.wait() }
+    fn PreDeleteItem(&self, how: u32, _: Ref<IShellItem>) -> Result<()> {
+        // Too large for the bin, or on a drive that has none: Windows would delete it for good.
+        if !self.for_good && how & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+            self.items.lock().unwrap().refused = true;
+            return Err(E_ABORT.into());
+        }
+        self.wait()
+    }
     fn PostDeleteItem(&self, _: u32, psiitem: Ref<IShellItem>, hrdelete: HRESULT, psinewlycreated: Ref<IShellItem>) -> Result<()> {
         let path = |it: &IShellItem| unsafe { name_of(it, SIGDN_DESKTOPABSOLUTEPARSING).map(PathBuf::from) };
         let source = psiitem.ok().ok().and_then(path);

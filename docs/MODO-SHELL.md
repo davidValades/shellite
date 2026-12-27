@@ -8,7 +8,9 @@
 |---|---|---|
 | Vigilante | `crates/shell/src/alone.rs` | Arranca el escritorio, lo reinicia si falla y abre Explorer tras tres fallos en un minuto o al salir |
 | Escritorio | `crates/platform/src/desktop.rs` | Ventana de escritorio, fondo por pantalla o extendido, área de trabajo y programas de inicio |
-| Iconos | `crates/platform/src/desk_icons.rs` | Aloja la vista de iconos de Windows, con sus menús, arrastre y papelera. Guarda las posiciones en `desktop.json`, una disposición por cada configuración de pantallas |
+| Iconos | `crates/platform/src/desk_icons.rs` | Aloja la vista de iconos de Windows, con su arrastre y papelera. Guarda las posiciones en `desktop.json`, una disposición por cada configuración de pantallas |
+| Menús del escritorio | `crates/platform/src/desk_menu.rs` | Pide el menú a la vista de iconos y lo dibuja con los colores de Shellite, junto con lo que añaden otros programas |
+| Archivos del escritorio | `crates/platform/src/desk_files.rs` | Pregunta en lugar de Windows al borrar, pegar, renombrar o soltar. Lo que no necesita pregunta lo sigue haciendo Windows |
 | Carpetas | `shellite-files.exe`, junto a `shellite.exe` | Gestor de archivos `rust-explorer` de [WinRust](https://github.com/HuhDept/WinRust) (MIT o Apache-2.0), con cambios nuestros, en `files/`. Si falta, se usa Explorer |
 | Decisiones | `crates/core/src/session.rs` | Reglas de reinicio, líneas de comando, iconos visibles y medidas, con pruebas unitarias |
 | Carpetas que abren otros programas | `crates/platform/src/folders.rs` | Asocia las carpetas a `shellite-files.exe` mientras dura la sesión. Si aun así aparece una ventana de Explorer, la cierra y abre la misma carpeta con `shellite-files.exe` |
@@ -74,7 +76,7 @@ En la sesión real, con el valor `Shell` puesto y Explorer cerrado a mano: arran
 - Barras de otros programas que piden espacio en la pantalla (AppBar).
 - Programas de inicio de la Tienda y entradas `RunOnce` del equipo.
 - Copiar al empezar la disposición de iconos que tenía Explorer.
-- Escritorios virtuales en `Win+Tab`: solo muestra las ventanas abiertas.
+- Vista de los escritorios virtuales: `Win+Tab` solo muestra las ventanas del escritorio actual.
 
 ## Medición
 

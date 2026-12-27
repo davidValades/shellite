@@ -149,6 +149,7 @@ pub fn take_over(exe: &Path) -> Result<Place, String> {
 pub fn watch(sign_in: bool) -> i32 {
     if sign_in && !desktop::taken() {
         if !entry::sign_in() {
+            smooth_platform::desktops::recover();
             return i32::from(!entry::give_to_explorer());
         }
         smooth_platform::util::thread("lasted", || {
@@ -157,6 +158,9 @@ pub fn watch(sign_in: bool) -> i32 {
         });
     }
     if desktop::taken() {
+        if desktop::explorer_is_shell() {
+            smooth_platform::desktops::recover();
+        }
         eprintln!("Explorer is running, so there is a desktop already. Nothing was changed.");
         return TAKEN;
     }
@@ -193,6 +197,9 @@ pub fn watch(sign_in: bool) -> i32 {
                 c.status().map(|s| s.code())
             }
         });
+        // Also runs after process::exit, abort or a crash before App::leave.
+        // Do this before either a retry or the handoff to Explorer.
+        smooth_platform::desktops::recover();
         let code = ended.ok().flatten().map_or(guard::PANIC, |c| c as u32);
         fresh = code == UPDATED as u32;
         if fresh {

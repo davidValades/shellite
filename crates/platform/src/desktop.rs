@@ -62,6 +62,11 @@ pub fn explorer_is_shell() -> bool {
     unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid)) };
     pid != 0 && util::process_path(pid).is_some_and(|p| util::file_stem(&p).eq_ignore_ascii_case("explorer"))
 }
+/// TaskbarCreated may also be our own bar. Only relinquish the shell's keys
+/// when Explorer really owns the desktop.
+pub fn explorer_returned() -> bool {
+    alone() && explorer_is_shell() && ALONE.swap(false, SeqCst)
+}
 /// Close the Explorer that is the shell, with the folders it shows. Other programs go on. `false`: it is still there.
 pub fn end_explorer() -> bool {
     if testing() || !explorer_is_shell() {
@@ -391,6 +396,7 @@ pub fn begin() -> bool {
         let icons = crate::desk_icons::Icons::new(h);
         ICONS.store(icons.as_ref().map_or(0, |i| id(i.window)), SeqCst);
         DESK.with_borrow_mut(|d| d.icons = icons.clone());
+        icons.iter().for_each(crate::desk_menu::begin);
         arrange(h);
         if file_manager().is_some() {
             crate::folders::watch(h);
@@ -519,6 +525,7 @@ pub fn tools(names: [String; TOOLS]) {
     util::thread("tools", move || unsafe {
         let Ok(hi) = GetModuleHandleW(None) else { return };
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("Static"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
+        let _ = SetWindowSubclass(h, Some(crate::desk_menu::owner), 1, 0);
         let Ok(m) = CreatePopupMenu() else { return };
         for (i, n) in names.iter().enumerate() {
             // Settings and what follows are another kind of thing.
@@ -533,7 +540,8 @@ pub fn tools(names: [String; TOOLS]) {
         let _ = GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut i);
         // Without the keyboard, neither Esc nor a click elsewhere would close it.
         crate::wins::front(id(h));
-        let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN, i.rcWork.left + 12, i.rcWork.bottom - 8, None, h, None).0 as usize;
+        let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_BOTTOMALIGN, i.rcWork.left + 12, i.rcWork.bottom - 8, None, h, None).0 as usize;
+        shellite_look::menu::closed();
         let _ = DestroyMenu(m);
         let _ = DestroyWindow(h);
         if let Some((program, args, admin)) = c.checked_sub(1).and_then(|i| to.get(i)) {
@@ -552,7 +560,7 @@ pub fn show_desktop(open: Vec<isize>) {
         // The one that was in front comes last.
         for h in away.drain(..).rev() {
             unsafe {
-                if IsIconic(hwnd(h)).as_bool() {
+                if IsWindowVisible(hwnd(h)).as_bool() && IsIconic(hwnd(h)).as_bool() {
                     let _ = ShowWindowAsync(hwnd(h), SW_RESTORE);
                 }
             }

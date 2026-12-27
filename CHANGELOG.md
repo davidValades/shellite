@@ -14,11 +14,21 @@ Not released yet.
 - A folder of a Git project opens like any other, with its branches on the right, however you got there.
 - From there one click shows what has changed, or a commit. The history shows where branches part and where they meet.
 - Looking at a repository never changes it, and never runs a program that came with it.
+- Several desktops when Shellite is your desktop: `Win`+`Ctrl`+`D` makes one, `Win`+`Ctrl`+`←` and `→` switch, `Win`+`Ctrl`+`F4` closes
+  the one you are on and hands its windows to its neighbour. `Win`+`Tab` shows the windows of the one you are on.
+- If Shellite ends or fails, the windows of the other desktops come back, all on one desktop.
 - A cleaner bar in the folders: cut, copy, paste and the rest are in the menu.
 - The folders look like the bar now. Light or dark, the colour and the transparency under Settings change them too, also those that
   are open. Whoever has picked a theme of their own in a folder keeps it.
 - They also speak the language you pick in Settings, and everything about Git is in it. Italian, Hungarian and Vietnamese are still
   missing in the folders, which stay in English there.
+- The menus of a right click, on the desktop and in the folders, look like the rest of Shellite, and so does the box for a new name on the
+  desktop. What other programs add to them is still there.
+- So do the questions before something is deleted or the recycle bin is emptied. What cannot be taken back is red, and Enter does not do it.
+- When a name is taken you decide before anything is copied: leave it out, replace it or keep both, for one file or for all of them.
+- The same goes for what is too large for the recycle bin, for a new name that is taken, for dragging with the right button, for the
+  checksum of a file, for shutting down and for removing Shellite.
+- Icons move a little when the pointer is over them, in the bar, its panels and the folders. *Settings → Appearance → Motion* turns that off.
 
 ### Changed
 
@@ -27,6 +37,10 @@ Not released yet.
 
 ### Fixed
 
+- Without Explorer nothing could be dropped on the desktop, and its icons could not be moved. Both work, also on a folder, on the
+  recycle bin and with the right button.
+- In a menu, the first press of the arrow keys chose nothing. It takes the first line now.
+- When a file cannot be deleted because another program has it open, it says so.
 - After an update, the next folder could still open in the version before.
 - Projects showed nothing with a Git older than 2.45.
 - After installing over a running Shellite, every folder opened slowly until the next sign-in.

@@ -321,6 +321,7 @@ version = "0.1.0"
 dependencies = [
  "embed-resource",
  "sevenz-rust2",
+ "shellite-look",
  "windows",
  "windows-core",
  "windows-sys",
@@ -403,6 +404,13 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "shellite-look"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

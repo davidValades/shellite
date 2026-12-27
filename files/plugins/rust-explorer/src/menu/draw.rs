@@ -6,15 +6,17 @@ use std::{cell::Cell, ptr};
 use winrust_common::style::style;
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::{Controls::*, WindowsAndMessaging::*}};
 
-/// Metrics shared with the taskbar flyout menu (topbar/fly/state.rs MROW, fly/draw/pages/menu.rs).
-const MROW: i32 = 38;
+/// The same as in `shellite_look::menu`, which draws the menus of the shell, and in the bar.
+const MROW: i32 = 34;
 const EDGE: i32 = 14;
 const ICON_SLOT: i32 = 26;
 const ICON_PX: i32 = 16;
 const GLYPH_PX: i32 = 15; // symbol glyphs follow DPI only, not text scale
 const PAD: i32 = 6;
-const HOVER_R: i32 = 8;
+const HOVER_R: i32 = 11;
 
+/// Lighter than the window behind it.
+fn back() -> u32 { crate::ask::look().raised().bg }
 fn hover_r() -> i32 { if style().square() { 0 } else { sc(HOVER_R) } }
 fn font(px: i32, weight: i32, face: &str) -> isize { crate::ui::font_px(sc(px), weight, face) }
 
@@ -22,7 +24,7 @@ fn font(px: i32, weight: i32, face: &str) -> isize { crate::ui::font_px(sc(px), 
 /// redraw (when a submenu opens). Reset it before every DrawTextW to avoid black boxes.
 unsafe fn draw_text(dc: HDC, s: &[u16], r: RECT, c: u32, flags: u32) {
     SetBkMode(dc, TRANSPARENT as i32);
-    SetBkColor(dc, pal().bg);
+    SetBkColor(dc, back());
     SetTextColor(dc, c);
     let mut rc = r;
     DrawTextW(dc, s.as_ptr(), s.len() as i32, &mut rc, flags | DT_SINGLELINE | DT_VCENTER);
@@ -109,6 +111,7 @@ unsafe fn shape() {
 
 /// WM_MEASUREITEM / WM_DRAWITEM for our items; false: an extension or the default window proc owns it.
 pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
+    if shellite_look::menu::message(msg, Default::default(), windows::Win32::Foundation::LPARAM(lp)).is_some() { return true; }
     if msg == WM_MEASUREITEM {
         let mi = &mut *(lp as *mut MEASUREITEMSTRUCT);
         let Some(e) = ours(mi.CtlType, mi.itemData) else { return false };
@@ -125,7 +128,7 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
             return true;
         }
         let dc = GetDC(h);
-        let f = font(14, if e.default { 600 } else { 400 }, ui_face()) as HFONT;
+        let f = font(13, if e.default { 600 } else { 400 }, ui_face()) as HFONT;
         let old = SelectObject(dc, f);
         let (label, shortcut) = parts(e);
         let hint = if shortcut.is_empty() { 0 } else { sc(24) + label_width(dc, shortcut) };
@@ -148,15 +151,15 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
     let (dc, r) = (di.hDC, di.rcItem);
     let saved = SaveDC(dc);
     SetBkMode(dc, TRANSPARENT as i32);
-    SetBkColor(dc, pal().bg);
-    fill(dc, r, pal().bg, 0);
+    SetBkColor(dc, back());
+    fill(dc, r, back(), 0);
     if chrome::is_pad(e) { RestoreDC(dc, saved); return true; }
     if e.sep {
         let y = (r.bottom - sc(5)).max(r.top);
         fill(dc, RECT { left: r.left + sc(PAD), top: y, right: r.right - sc(PAD), bottom: y + 1 }, pal().line, 0);
         RestoreDC(dc, saved);
         SetBkMode(dc, TRANSPARENT as i32);
-        SetBkColor(dc, pal().bg);
+        SetBkColor(dc, back());
         return true;
     }
     if di.itemState & ODS_SELECTED != 0 && !e.off {
@@ -164,9 +167,9 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
     }
     let disabled = di.itemState & (ODS_GRAYED | ODS_DISABLED) != 0;
     let (label, shortcut) = parts(e);
-    let (f_txt, f_glyph) = (font(14, if e.default { 600 } else { 400 }, ui_face()) as HFONT, font(GLYPH_PX, 400, winrust_common::style::icon_face()) as HFONT);
+    let (f_txt, f_glyph) = (font(13, if e.default { 600 } else { 400 }, ui_face()) as HFONT, font(GLYPH_PX, 400, winrust_common::style::icon_face()) as HFONT);
     let old = SelectObject(dc, f_glyph);
-    let ink = if e.off { winrust_common::style::mix(pal().bg, pal().dim, 0.55) } else { pal().text };
+    let ink = if e.off { winrust_common::style::mix(back(), pal().dim, 0.55) } else { pal().text };
     let icon = RECT { left: r.left + sc(EDGE), right: r.left + sc(EDGE + ICON_SLOT), ..r };
     let bitmap = e.icon.as_ref().map_or(e.bitmap, super::assets::Icon::bitmap);
     if !bitmap.is_null() { bitmap_icon(dc, bitmap, icon); }
@@ -196,7 +199,7 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
     DeleteObject(f_glyph);
     RestoreDC(dc, saved);
     SetBkMode(dc, TRANSPARENT as i32);
-    SetBkColor(dc, pal().bg);
+    SetBkColor(dc, back());
     if e.sub {
         ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); // keeps the system from painting its own arrow over ours
     }

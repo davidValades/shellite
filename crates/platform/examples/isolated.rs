@@ -256,7 +256,284 @@ fn program(home: &std::path::Path) {
     println!("  ended {:?}: {}", code(&p, 15), std::fs::read_to_string(out).unwrap_or_default().trim());
 }
 
+/// The menus and questions of Shellite while desktops change. They belong to a thread that waits for them, as in a real program.
+fn menus_and_questions(desk: isize) {
+    use shellite_look::{ask, menu, Look};
+    use smooth_core::desktops::Command::*;
+    use smooth_platform::desktops::{recover, Workspaces};
+    use std::sync::mpsc::channel;
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    unsafe extern "system" fn owner(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+        match m {
+            WM_INITMENUPOPUP => menu::opened(HMENU(w.0 as _), Look::default(), "Segoe UI", |_| None),
+            WM_EXITMENULOOP => menu::closed(),
+            _ => {}
+        }
+        menu::message(m, w, l).unwrap_or_else(|| unsafe { DefSubclassProc(h, m, w, l) })
+    }
+    unsafe {
+        let shown = |h: isize| IsWindowVisible(hwnd(h)).as_bool();
+        let find = |class: PCWSTR| {
+            let since = std::time::Instant::now();
+            loop {
+                if let Some(h) = FindWindowW(class, None).ok().filter(|h| IsWindowVisible(*h).as_bool()) {
+                    std::thread::sleep(Duration::from_millis(300)); // until it waits for an answer
+                    return id(h);
+                }
+                assert!(since.elapsed() < Duration::from_secs(10), "it does not open");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let (say, hear) = channel();
+        SetThreadDesktop(HDESK(hwnd(desk).0)).unwrap();
+        let app = std::thread::spawn(move || {
+            SetThreadDesktop(HDESK(hwnd(desk).0)).unwrap();
+            let h = CreateWindowExW(Default::default(), w!("STATIC"), w!("App"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 400, 300, None, None, None, None).unwrap();
+            let _ = SetWindowSubclass(h, Some(owner), 1, 0);
+            say.send(id(h)).unwrap();
+            let a = ask::Ask { head: "Delete?", buttons: &[("Yes", ask::Kind::Main), ("No", ask::Kind::Normal)], ..Default::default() };
+            for _ in 0..2 {
+                say.send(ask::ask(id(h), Look::default(), "Segoe UI", &a).button.map_or(-1, |b| b as isize)).unwrap();
+            }
+            for _ in 0..2 {
+                let m = CreatePopupMenu().unwrap();
+                AppendMenuW(m, MF_STRING, 5, w!("Open")).unwrap();
+                AppendMenuW(m, MF_STRING, 6, w!("Rename")).unwrap();
+                say.send(TrackPopupMenu(m, TPM_RETURNCMD, 100, 100, None, h, None).0 as isize).unwrap();
+                DestroyMenu(m).unwrap();
+            }
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() && m.message != WM_APP {
+                DispatchMessageW(&m);
+            }
+            DestroyWindow(h).unwrap();
+        });
+        let answer = || hear.recv_timeout(Duration::from_secs(10)).expect("an answer");
+        let a = answer();
+        let press = |h: isize, k: VIRTUAL_KEY| PostMessageW(Some(hwnd(h)), WM_KEYDOWN, WPARAM(k.0 as usize), LPARAM(1)).unwrap();
+
+        let q = find(w!("ShelliteAsk"));
+        let enabled = || IsWindowEnabled(hwnd(a)).as_bool();
+        assert!(!enabled());
+        let mut spaces = Workspaces::default();
+        spaces.change(Create, &[a]).unwrap();
+        assert!(!shown(a) && !shown(q));
+        spaces.change(Left, &[]).unwrap();
+        assert!(shown(a) && shown(q) && !enabled());
+        // Shellite ends without a word while the question is away.
+        SetPropW(hwnd(a), w!("Shellite.Isolated.Test"), Some(HANDLE(1usize as _))).unwrap();
+        let child = start(std::env::current_exe().unwrap().to_str().unwrap(), &format!("--virtual-desktops {a}"));
+        assert_eq!(code(&child, 15), Some(42));
+        assert!(!shown(a) && !shown(q));
+        recover();
+        assert!(shown(a) && shown(q) && !enabled());
+        press(id(GetDlgItem(Some(hwnd(q)), 100).unwrap()), VK_RETURN);
+        assert_eq!(answer(), 0);
+        println!("Passed: a question comes back, also after a crash, and can still be answered");
+
+        let q = find(w!("ShelliteAsk"));
+        let mut spaces = Workspaces::default();
+        spaces.change(Create, &[a]).unwrap();
+        PostMessageW(Some(hwnd(q)), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+        assert_eq!(answer(), -1);
+        println!("     closed while away: its window is shown {}", shown(a));
+        spaces.change(Left, &[]).unwrap();
+        assert!(shown(a) && enabled());
+        println!("Passed: a question that ends while it is away leaves its window usable");
+
+        spaces = Workspaces::default();
+        let menu = find(w!("#32768"));
+        press(a, VK_DOWN);
+        press(a, VK_RETURN);
+        assert_eq!(answer(), 5);
+        assert!(!shown(menu));
+        // A menu cannot wait: it would stay in front of the other desktop, without its window.
+        let menu = find(w!("#32768"));
+        spaces.change(Create, &[a]).unwrap();
+        assert_eq!(answer(), 0);
+        assert!(!shown(a) && !shown(menu));
+        drop(spaces);
+        assert!(shown(a) && enabled());
+        println!("Passed: a menu closes when its window goes away");
+        PostMessageW(Some(hwnd(a)), WM_APP, WPARAM(0), LPARAM(0)).unwrap();
+        app.join().unwrap();
+    }
+}
+
+// Compare the same process with all 24 test windows present, before and after
+// grouping them. Also time the switches themselves, including journal I/O.
+fn measure_desktops() {
+    use smooth_core::desktops::Command::*;
+    use smooth_platform::desktops::Workspaces;
+    use std::time::Instant;
+    unsafe {
+        let windows: Vec<_> =
+            (0..24).map(|_| id(CreateWindowExW(Default::default(), w!("STATIC"), w!("Sample"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 150, None, None, None, None).unwrap())).collect();
+        let (left, right) = windows.split_at(12);
+        let cold = private(std::process::id());
+        // Measure the cost of showing and hiding the same windows without
+        // grouping them first. Keep Windows' own allocations in the baseline.
+        for _ in 0..4 {
+            for flag in [SWP_HIDEWINDOW, SWP_SHOWWINDOW] {
+                for &h in &windows {
+                    SetWindowPos(hwnd(h), None, 0, 0, 0, 0, flag | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+                }
+            }
+        }
+        let before = private(std::process::id());
+        let mut spaces = Workspaces::default();
+        spaces.change(Create, left).unwrap();
+        let mut times = vec![];
+        for _ in 0..20 {
+            for (command, from, to) in [(Left, right, left), (Right, left, right)] {
+                let start = Instant::now();
+                spaces.change(command, from).unwrap();
+                times.push(start.elapsed());
+                assert!(from.iter().all(|&h| !IsWindowVisible(hwnd(h)).as_bool()));
+                assert!(to.iter().all(|&h| IsWindowVisible(hwnd(h)).as_bool()));
+            }
+        }
+        let after = private(std::process::id());
+        times.sort();
+        println!("24 windows, 40 switches: median {:?}, private MiB: cold {cold:.3}, control {before:.3}, grouped {after:.3} ({:+.2}% vs control)", times[20], 100.0 * (after / before - 1.0));
+        drop(spaces);
+        for h in windows {
+            assert!(IsWindowVisible(hwnd(h)).as_bool());
+            DestroyWindow(hwnd(h)).unwrap();
+        }
+    }
+}
+
+// A separate path: no shell process, file associations or input on the interactive desktop.
+fn virtual_desktops() {
+    use smooth_core::desktops::Command::*;
+    use smooth_platform::desktops::{recover, Workspaces};
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
+    unsafe {
+        let d = CreateDesktopW(&HSTRING::from(NAME), None, None, Default::default(), GENERIC_ALL.0, None).expect("desktop");
+        SetThreadDesktop(d).expect("isolated thread");
+        assert!(GetShellWindow().is_invalid());
+        // The parent owns the test window and pumps its messages. This copy
+        // exits without running Drop, leaving its journal for the parent.
+        if let Some(target) = std::env::args().nth(2) {
+            let mut here = Vec::<isize>::new();
+            EnumDesktopWindows(Some(d), Some(add), LPARAM(&mut here as *mut _ as isize)).unwrap();
+            let target = target.parse().unwrap();
+            assert!(here.contains(&target));
+            assert!(!GetPropW(hwnd(target), w!("Shellite.Isolated.Test")).is_invalid());
+            let mut spaces = Workspaces::default();
+            spaces.change(Create, &[target]).unwrap();
+            std::process::exit(42);
+        }
+        let home = std::env::temp_dir().join(format!("shellite-desktops-{}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        std::env::set_var("SMOOTH_HOME", &home);
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let h = CreateWindowExW(Default::default(), w!("STATIC"), w!("Shellite test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 200, None, None, None, None).unwrap();
+        match CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER) {
+            Ok(manager) => println!("No shell. Current: {:?}, desktop: {:?}", manager.IsWindowOnCurrentVirtualDesktop(h), manager.GetWindowDesktopId(h)),
+            Err(error) => println!("No shell. VirtualDesktopManager: {error:?}"),
+        }
+        let other = CreateWindowExW(Default::default(), w!("STATIC"), w!("Second"), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, None, None, None, None).unwrap();
+        let shown = |w| IsWindowVisible(w).as_bool();
+        let mut spaces = Workspaces::default();
+        let (a, b) = (id(h), id(other));
+        std::env::set_var("SMOOTH_HOME", std::env::current_exe().unwrap());
+        assert!(spaces.change(Create, &[a]).is_err());
+        assert!(shown(h));
+        std::env::set_var("SMOOTH_HOME", &home);
+        spaces.change(Create, &[a]).unwrap();
+        assert!(!shown(h));
+        _ = ShowWindow(other, SW_SHOWMINNOACTIVE);
+        spaces.change(Left, &[b]).unwrap();
+        assert!(shown(h) && !shown(other));
+        spaces.change(Right, &[a]).unwrap();
+        assert!(!shown(h) && shown(other) && IsIconic(other).as_bool());
+        spaces.change(Close, &[b]).unwrap();
+        assert!(shown(h) && shown(other));
+        spaces.change(Create, &[a, b]).unwrap();
+        assert!(!shown(h) && !shown(other));
+        drop(spaces);
+        assert!(shown(h) && shown(other));
+        let mut spaces = Workspaces::default();
+        spaces.change(Create, &[a]).unwrap();
+        assert!(!shown(h));
+        std::env::set_var("SMOOTH_HOME", std::env::current_exe().unwrap());
+        assert!(spaces.change(Left, &[b]).is_err());
+        assert!(shown(h) && shown(other));
+        std::env::set_var("SMOOTH_HOME", &home);
+        recover();
+        _ = ShowWindow(other, SW_HIDE);
+        println!("Passed: write failure, switching, minimized window, close and normal exit");
+
+        SetPropW(h, w!("Shellite.Isolated.Test"), Some(HANDLE(1usize as _))).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let child = start(exe.to_str().unwrap(), &format!("--virtual-desktops {a}"));
+        let since = std::time::Instant::now();
+        let mut msg = MSG::default();
+        while code(&child, 0).is_none() {
+            assert!(since.elapsed() < Duration::from_secs(15));
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(code(&child, 0), Some(42));
+        CloseHandle(child.hProcess).unwrap();
+        CloseHandle(child.hThread).unwrap();
+        assert!(!shown(h) && !shown(other));
+        let path = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap().path();
+        assert!(std::fs::read_to_string(&path).unwrap().contains(&a.to_string()));
+        recover();
+        assert!(shown(h) && !shown(other) && !path.exists());
+        // An old journal alone must never unhide an app's private window.
+        _ = ShowWindow(h, SW_HIDE);
+        smooth_core::store::save(&path, &[(a, pid(h))]).unwrap();
+        recover();
+        assert!(!shown(h) && !shown(other));
+        println!("Passed: abrupt process exit, recovery and stale journal");
+        _ = ShowWindow(h, SW_SHOWMAXIMIZED);
+        let mut spaces = Workspaces::default();
+        spaces.change(Create, &[a]).unwrap();
+        assert!(!shown(h));
+        std::fs::remove_file(&path).unwrap();
+        drop(spaces);
+        assert!(shown(h) && IsZoomed(h).as_bool() && !shown(other));
+        println!("Passed: missing journal and maximized window");
+        // The taskbar leaves dialogs out, but they go where their window goes.
+        _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        let dialog = CreateWindowExW(Default::default(), w!("STATIC"), w!("Dialog"), WS_POPUP | WS_CAPTION | WS_VISIBLE, 50, 50, 200, 100, Some(h), None, None, None).unwrap();
+        let nested = CreateWindowExW(Default::default(), w!("STATIC"), w!("Nested"), WS_POPUP | WS_CAPTION | WS_VISIBLE, 60, 60, 200, 100, Some(dialog), None, None, None).unwrap();
+        let closed = CreateWindowExW(Default::default(), w!("STATIC"), w!("Not open"), WS_POPUP | WS_CAPTION, 60, 60, 200, 100, Some(h), None, None, None).unwrap();
+        let listed: Vec<_> = smooth_platform::wins::Lister::default().list().iter().map(|w| w.hwnd).collect();
+        assert!(listed.contains(&a) && !listed.contains(&id(dialog)));
+        let mut spaces = Workspaces::default();
+        spaces.change(Create, &[a]).unwrap();
+        println!("Away: window {}, dialog {}, nested {}", !shown(h), !shown(dialog), !shown(nested));
+        assert!(!shown(h) && !shown(dialog) && !shown(nested));
+        spaces.change(Left, &[]).unwrap();
+        assert!(shown(h) && shown(dialog) && shown(nested) && !shown(closed));
+        spaces.change(Right, &[a]).unwrap();
+        drop(spaces);
+        assert!(shown(h) && shown(dialog) && shown(nested) && !shown(closed));
+        println!("Passed: dialogs");
+        DestroyWindow(other).unwrap();
+        DestroyWindow(h).unwrap();
+        CoUninitialize();
+        measure_desktops();
+        // It waits a lot, and a thread that does so counts as hung: on one of its own, after the rest.
+        let here = id(HWND(d.0));
+        std::thread::spawn(move || menus_and_questions(here)).join().unwrap();
+        std::fs::remove_dir(&home).unwrap();
+    }
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--virtual-desktops") {
+        return std::thread::spawn(virtual_desktops).join().unwrap();
+    }
     if std::env::args().nth(1).as_deref() == Some("--open") {
         return other(&std::env::args().nth(2).unwrap_or_default());
     }

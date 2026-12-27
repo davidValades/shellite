@@ -166,6 +166,7 @@ pub struct App {
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
     lister: wins::Lister,
+    workspaces: os::desktops::Workspaces,
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
@@ -256,9 +257,6 @@ impl App {
         let (link, rx) = Link::new(host);
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
-        if !run.hands_off && !run.trial {
-            smooth_platform::folders::share_look(&gfx.shared.text_family(), cfg.general.chosen_language(), None);
-        }
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
@@ -295,6 +293,7 @@ impl App {
             timers: vec![],
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
+            workspaces: Default::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
             agents_at: None,
@@ -345,6 +344,7 @@ impl App {
             a.after(Tick::Save, 1000);
         }
         a.look();
+        a.tell_folders();
         a.windows();
         a.build()?;
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
@@ -445,7 +445,7 @@ impl App {
         let now = Instant::now();
         let mut next = None::<Instant>;
         for s in &mut self.screens {
-            if let Some(t) = s.tick(now) {
+            if let Some(t) = s.tick(now, &self.st, self.motion) {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         }
@@ -803,6 +803,7 @@ impl App {
                 }
             }
             Ev::Explorer => {
+                self.check_desktop();
                 // A new taskbar knows nothing about the old one, nor about our strips.
                 if !self.run.trial {
                     taskbar::cover_again();
@@ -819,6 +820,7 @@ impl App {
                 }
             }
             Ev::Ending => {
+                self.workspaces = Default::default();
                 self.screen_time();
                 self.save();
             }
@@ -1008,6 +1010,7 @@ impl App {
                 }
             }
             Msg::Windows(wins::Change::Taskbar) => {
+                self.check_desktop();
                 if !self.run.trial {
                     taskbar::cover();
                     self.after(Tick::Cover, 300);
@@ -1249,7 +1252,15 @@ impl App {
         // Until the wallpaper has been looked at, its colour is a guess that every open window would show for a moment.
         let known = !look.accent.is_empty() || self.st.wallpaper.is_some();
         let colours = known.then(|| self.st.pal.folders((!self.solid()).then_some(look.tint)));
-        smooth_platform::folders::share_look(&self.gfx.shared.text_family(), self.st.cfg.general.chosen_language(), colours.as_deref());
+        smooth_platform::desk_menu::dress(&self.gfx.shared.text_family(), colours.as_deref());
+        let icons = if look.animated_icons && !self.motion.reduced {
+            let style = if self.motion.style == Style::Calm { "calm" } else { "normal" };
+            let ms = |back| (self.motion.glyph(back).as_secs_f64() * 1000.).round() as u32;
+            format!("{style} {} {}", ms(false), ms(true))
+        } else {
+            "off".into()
+        };
+        smooth_platform::folders::share_look(&self.gfx.shared.text_family(), self.st.cfg.general.chosen_language(), colours.as_deref(), &icons);
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -1375,7 +1386,7 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        if win_only || alt_tab || on && (desktop::alone() || g.win_key || g.media_keys || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1442,6 +1453,29 @@ impl App {
         let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
         st.taskbar_pins = mend(&st.taskbar_pins);
         self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+    }
+
+    fn check_desktop(&mut self) {
+        if desktop::explorer_returned() {
+            self.workspaces = Default::default();
+            self.windows();
+        }
+    }
+
+    pub fn workspace(&mut self, command: smooth_core::desktops::Command) {
+        self.check_desktop();
+        if !desktop::alone() || self.run.trial || self.run.hands_off {
+            return;
+        }
+        self.close(false);
+        let visible: Vec<_> = self.lister.list().iter().filter(|w| !wins::is_shell(w.pid)).map(|w| w.hwnd).collect();
+        if let Err(e) = self.workspaces.change(command, &visible) {
+            self.say(tr("That did not work"), &e.to_string());
+        }
+        self.windows();
+        if let Some(w) = self.st.wins.iter().find(|w| !w.minimized && !visible.contains(&w.hwnd) && !wins::is_shell(w.pid)) {
+            wins::front(w.hwnd);
+        }
     }
 
     /// Read the list of windows and match them with apps.
@@ -2176,6 +2210,9 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
+            if was.look.animated_icons != now.look.animated_icons || was.look.style != now.look.style || was.look.speed != now.look.speed {
+                self.tell_folders();
+            }
             if was.look.glass != now.look.glass {
                 self.wallpaper();
             }
@@ -2275,6 +2312,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.workspaces = Default::default();
         crate::views::welcome::forget_mark();
         self.screen_time();
         self.save();

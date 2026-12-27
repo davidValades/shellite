@@ -6,6 +6,7 @@ pub mod codes;
 pub mod config;
 pub mod cooling;
 pub mod date;
+pub mod desktops;
 pub mod edit;
 pub mod feeds;
 pub mod i18n;

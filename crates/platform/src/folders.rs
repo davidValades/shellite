@@ -27,13 +27,14 @@ const KINDS: [&str; 3] = ["Directory", "Drive", "Folder"];
 /// See files/plugins/rust-explorer/src/ownstyle.rs.
 /// `language`: the code of the one chosen in the settings, empty while it is that of Windows.
 /// `look`: see `Palette::folders`; none while the colours are not known yet.
-pub fn share_look(face: &str, language: &str, look: Option<&str>) {
+/// `icons`: "off" or the style and the enter and return times in milliseconds.
+pub fn share_look(face: &str, language: &str, look: Option<&str>, icons: &str) {
     let tell = |name: &str, text: &str| {
         let path = util::data_dir().join(name);
         !std::fs::read_to_string(&path).is_ok_and(|s| s == text) && smooth_core::store::write_atomic(&path, text.as_bytes()).is_ok()
     };
     // All of them, not only the first one that is new.
-    if !(tell("folder-font.txt", face) | tell("folder-language.txt", language) | look.is_some_and(|l| tell("folder-look.txt", l))) {
+    if !(tell("folder-font.txt", face) | tell("folder-language.txt", language) | look.is_some_and(|l| tell("folder-look.txt", l)) | tell("folder-icons.txt", icons)) {
         return;
     }
     unsafe {
@@ -42,6 +43,13 @@ pub fn share_look(face: &str, language: &str, look: Option<&str>) {
             let _ = PostMessageW(Some(HWND_BROADCAST), msg, WPARAM(0), LPARAM(0));
         }
     }
+}
+
+/// What `share_look` last wrote down, for a start that shows nothing but a question.
+pub fn dress_as_before() {
+    let read = |name: &str| std::fs::read_to_string(util::data_dir().join(name)).unwrap_or_default();
+    let face = read("folder-font.txt");
+    crate::desk_menu::dress(if face.is_empty() { "Segoe UI" } else { &face }, Some(&read("folder-look.txt")));
 }
 
 fn verb(kind: &str) -> String {

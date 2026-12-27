@@ -153,8 +153,11 @@ pub(super) fn selected() -> Vec<usize> {
     }
 }
 
-pub(super) fn ask(h: HWND, text: &str) -> bool {
-    unsafe { MessageBoxW(h, w(text).as_ptr(), w(title()).as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
+/// `id`: the button that asks.
+pub(super) fn ask(h: HWND, id: usize, text: &str) -> bool {
+    use crate::ask::{BIN, sure};
+    let grave = id != RESTORE_ALL;
+    sure(h, text, super::paint::label(id), if grave { BIN } else { '\u{E7A7}' }, grave)
 }
 
 /// The items at rows `idx`, by their `$I` file: rows move when a scan ends behind a question.
@@ -188,19 +191,19 @@ pub(super) unsafe fn command(h: HWND, id: usize) {
         RESTORE => each(h, &picked(&selected()), |it| restore(it).map(|_| ())),
         RESTORE_ALL => {
             let all = picked(&(0..count()).collect::<Vec<_>>());
-            if !all.is_empty() && ask(h, &tf!("Восстановить все объекты ({}) на прежние места?", "Restore all {} item(s) to where they were?", ar: "استعادة جميع العناصر ({}) إلى أماكنها السابقة؟", ja: "{} 個の項目をすべて元の場所に戻しますか?", pt: "Restaurar todos os {} itens para onde estavam?", zh: "将全部 {} 个项目还原到原位置？", es: "¿Restaurar los {} elemento(s) a su ubicación original?", de: "Alle {} Elemente an ihren ursprünglichen Ort wiederherstellen?", fr: "Restaurer les {} élément(s) à leur emplacement d’origine ?", tr: "{} öğe eski konumlarına geri yüklensin mi?", tw: "要將全部 {} 個項目還原到原位置嗎？", uk: "Відновити всі об'єкти ({}) на попередні місця?", pl: "Przywrócić wszystkie elementy ({}) na poprzednie miejsca?", all.len())) {
+            if !all.is_empty() && ask(h, RESTORE_ALL, &tf!("Восстановить все объекты ({}) на прежние места?", "Restore all {} item(s) to where they were?", ar: "استعادة جميع العناصر ({}) إلى أماكنها السابقة؟", ja: "{} 個の項目をすべて元の場所に戻しますか?", pt: "Restaurar todos os {} itens para onde estavam?", zh: "将全部 {} 个项目还原到原位置？", es: "¿Restaurar los {} elemento(s) a su ubicación original?", de: "Alle {} Elemente an ihren ursprünglichen Ort wiederherstellen?", fr: "Restaurer les {} élément(s) à leur emplacement d’origine ?", tr: "{} öğe eski konumlarına geri yüklensin mi?", tw: "要將全部 {} 個項目還原到原位置嗎？", uk: "Відновити всі об'єкти ({}) на попередні місця?", pl: "Przywrócić wszystkie elementy ({}) na poprzednie miejsca?", all.len())) {
                 each(h, &all, |it| restore(it).map(|_| ()));
             }
         }
         DELETE => {
             let sel = picked(&selected());
-            if !sel.is_empty() && ask(h, &tf!("Удалить навсегда ({})? Это нельзя отменить.", "Delete {} item(s) permanently? This cannot be undone.", ar: "حذف {} عنصر نهائيًا؟ لا يمكن التراجع عن هذا الإجراء.", ja: "{} 個の項目を完全に削除しますか? 元に戻せません。", pt: "Excluir {} item(ns) permanentemente? Isso não pode ser desfeito.", zh: "永久删除 {} 个项目？此操作无法撤消。", es: "¿Eliminar {} elemento(s) de forma permanente? No se puede deshacer.", de: "{} Elemente endgültig löschen? Das kann nicht rückgängig gemacht werden.", fr: "Supprimer définitivement {} élément(s) ? Cette action est irréversible.", tr: "{} öğe kalıcı olarak silinsin mi? Bu işlem geri alınamaz.", tw: "確定要永久刪除 {} 個項目嗎？此動作無法復原。", uk: "Видалити назавжди ({})? Цю дію не можна скасувати.", pl: "Trwale usunąć elementy ({})? Tego nie można cofnąć.", sel.len())) {
+            if !sel.is_empty() && ask(h, DELETE, &tf!("Удалить навсегда ({})? Это нельзя отменить.", "Delete {} item(s) permanently? This cannot be undone.", ar: "حذف {} عنصر نهائيًا؟ لا يمكن التراجع عن هذا الإجراء.", ja: "{} 個の項目を完全に削除しますか? 元に戻せません。", pt: "Excluir {} item(ns) permanentemente? Isso não pode ser desfeito.", zh: "永久删除 {} 个项目？此操作无法撤消。", es: "¿Eliminar {} elemento(s) de forma permanente? No se puede deshacer.", de: "{} Elemente endgültig löschen? Das kann nicht rückgängig gemacht werden.", fr: "Supprimer définitivement {} élément(s) ? Cette action est irréversible.", tr: "{} öğe kalıcı olarak silinsin mi? Bu işlem geri alınamaz.", tw: "確定要永久刪除 {} 個項目嗎？此動作無法復原。", uk: "Видалити назавжди ({})? Цю дію не можна скасувати.", pl: "Trwale usunąć elementy ({})? Tego nie można cofnąć.", sel.len())) {
                 each(h, &sel, purge);
             }
         }
         EMPTY => {
             let all: Vec<usize> = (0..ALL.with_borrow(|v| v.len())).collect(); // the whole bin, whatever the search shows
-            if !all.is_empty() && ask(h, &tf!("Очистить корзину ({})? Это нельзя отменить.", "Empty the Recycle Bin ({} item(s))? This cannot be undone.", ar: "إفراغ سلة المحذوفات ({} عنصر)؟ لا يمكن التراجع عن هذا الإجراء.", ja: "ごみ箱を空にしますか ({} 個)? 元に戻せません。", pt: "Esvaziar a Lixeira ({} item(ns))? Isso não pode ser desfeito.", zh: "清空回收站（{} 个项目）？此操作无法撤消。", es: "¿Vaciar la Papelera de reciclaje ({} elemento(s))? No se puede deshacer.", de: "Papierkorb leeren ({} Elemente)? Das kann nicht rückgängig gemacht werden.", fr: "Vider la Corbeille ({} élément(s)) ? Cette action est irréversible.", tr: "Geri Dönüşüm Kutusu boşaltılsın mı ({} öğe)? Bu işlem geri alınamaz.", tw: "確定要清理資源回收筒（{} 個項目）嗎？此動作無法復原。", uk: "Очистити Кошик ({})? Цю дію неможливо скасувати.", pl: "Opróżnić Kosz (elementy: {})? Tego nie można cofnąć.", all.len())) {
+            if !all.is_empty() && ask(h, EMPTY, &tf!("Очистить корзину ({})? Это нельзя отменить.", "Empty the Recycle Bin ({} item(s))? This cannot be undone.", ar: "إفراغ سلة المحذوفات ({} عنصر)؟ لا يمكن التراجع عن هذا الإجراء.", ja: "ごみ箱を空にしますか ({} 個)? 元に戻せません。", pt: "Esvaziar a Lixeira ({} item(ns))? Isso não pode ser desfeito.", zh: "清空回收站（{} 个项目）？此操作无法撤消。", es: "¿Vaciar la Papelera de reciclaje ({} elemento(s))? No se puede deshacer.", de: "Papierkorb leeren ({} Elemente)? Das kann nicht rückgängig gemacht werden.", fr: "Vider la Corbeille ({} élément(s)) ? Cette action est irréversible.", tr: "Geri Dönüşüm Kutusu boşaltılsın mı ({} öğe)? Bu işlem geri alınamaz.", tw: "確定要清理資源回收筒（{} 個項目）嗎？此動作無法復原。", uk: "Очистити Кошик ({})? Цю дію неможливо скасувати.", pl: "Opróżnić Kosz (elementy: {})? Tego nie można cofnąć.", all.len())) {
                 if SHEmptyRecycleBinW(h, ptr::null(), SHERB_NOCONFIRMATION) >= 0 {
                     ALL.with_borrow_mut(|v| v.clear());
                     drop_big_icon();
