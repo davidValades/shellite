@@ -179,6 +179,7 @@ pub struct Look {
     pub style: MotionStyle,
     pub speed: MotionSpeed,
     pub marquee: bool,
+    pub animated_icons: bool,
     pub album_colour: bool,
 }
 
@@ -344,6 +345,7 @@ impl Default for Look {
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             marquee: true,
+            animated_icons: true,
             album_colour: true,
         }
     }
@@ -493,6 +495,14 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn icons_move_by_default_even_in_old_settings() {
+        let old = Config::parse("[look]\nmarquee = false");
+        assert!(!old.look.marquee && old.look.animated_icons);
+        assert!(Config::default().look.animated_icons);
+        assert!(!Config::parse("[look]\nanimated_icons = false").look.animated_icons);
+    }
+
     #[test]
     fn updates_are_on_unless_someone_turned_them_off() {
         assert!(Config::default().general.updates);
