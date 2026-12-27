@@ -336,6 +336,7 @@ impl Page {
                         }
                     } else if let Some(old) = was {
                         self.drop_part(&old.clip);
+                        b.icons = Animations::resting(&old.icons);
                         b.scroll = old.scroll.clamp(0.0, b.limit());
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }

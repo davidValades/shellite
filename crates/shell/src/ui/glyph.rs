@@ -97,6 +97,12 @@ impl Animations {
         }
     }
 
+    /// The same list at another height is built anew. A pointer that rests on a
+    /// symbol of it has not entered again, so nothing plays a second time.
+    pub fn resting(old: &Self) -> Self {
+        Animations { hot: old.hot, moving: vec![], calm: old.calm }
+    }
+
     /// Return true only if a glyph must come out of the flat painting.
     pub fn enter(&mut self, gfx: &Rc<Gfx>, host: &ContainerVisual, k: f32, motion: Motion, next: Option<Glyph>) -> Result<bool> {
         if motion.reduced || self.hot == next {
@@ -203,6 +209,17 @@ mod tests {
         assert!(a.enter(&gfx, &host, 1.25, m, None)?);
         a.finish(&host, a.deadline().unwrap());
         assert_eq!(original, paint(&a)?);
+        // A list that grew under a resting pointer: no second gesture, and none for a row that is gone.
+        let bell = Glyph { ch: g::BELL, ..gear };
+        a.enter(&gfx, &host, 1.25, m, Some(bell))?;
+        let other = gfx.compositor.CreateContainerVisual()?;
+        let mut b = Animations::resting(&a);
+        b.reconcile(&other, &[bell])?;
+        assert!(!b.enter(&gfx, &other, 1.25, m, Some(bell))?);
+        assert!(b.deadline().is_none() && other.Children()?.Count()? == 0);
+        b.reconcile(&other, &[])?;
+        assert!(b.enter(&gfx, &other, 1.25, m, Some(bell))?);
+        a.reconcile(&host, &[])?;
         for ch in [g::BELL, g::ADD, g::REFRESH, g::LEFT, g::DOWNLOAD, g::DELETE, g::PIN, g::WIFI[0]] {
             let item = Glyph { ch, ..gear };
             assert!(a.enter(&gfx, &host, 1.25, m, Some(item))?);
