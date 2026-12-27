@@ -1,6 +1,6 @@
 # Mide lo que nota una persona: cuanto tardan carpetas, programas y el menu Inicio, y que ocupa el escritorio en reposo.
 # Usa las mismas ordenes con cualquier escritorio. No toques nada mientras mide.
-param([string]$Modo = 'prueba', [string]$Salida = $PSScriptRoot, [int]$Veces = 12, [int]$Reposo = 40, [switch]$Copia, [switch]$SoloClase)
+param([string]$Modo = 'prueba', [string]$Salida = $PSScriptRoot, [int]$Veces = 12, [int]$Reposo = 40, [int]$Calma = 45, [switch]$Copia, [switch]$Entero, [switch]$SoloClase)
 $ErrorActionPreference = 'Stop'
 Add-Type -ReferencedAssemblies System.Core @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; using System.Threading;
@@ -57,9 +57,14 @@ public static class B {
     return last;
   }
   // Milisegundos hasta la ventana y hasta que su imagen deja de cambiar. -1: no ha salido.
-  public static double[] Open(string file, string args) {
+  public static double[] Open(string file, string args) { return Do(() => Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true })); }
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHParseDisplayName(string n, IntPtr b, out IntPtr p, uint a, out uint o);
+  [DllImport("shell32.dll")] static extern int SHOpenFolderAndSelectItems(IntPtr p, uint n, IntPtr a, uint f);
+  // "Mostrar en carpeta", como lo piden los navegadores.
+  public static double[] Reveal(string file) { return Do(() => { IntPtr p; uint o; SHParseDisplayName(file, IntPtr.Zero, out p, 0, out o); SHOpenFolderAndSelectItems(p, 0, IntPtr.Zero, 0); }); }
+  static double[] Do(Action what) {
     var before = Shown(); var t = new Stopwatch(); IntPtr w = IntPtr.Zero;
-    var go = new Thread(() => { try { Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true }); } catch { } }); go.SetApartmentState(ApartmentState.STA);
+    var go = new Thread(() => { try { what(); } catch { } }); go.SetApartmentState(ApartmentState.STA);
     t.Start(); go.Start();
     while (w == IntPtr.Zero && t.Elapsed.TotalSeconds < 15) { foreach (var h in Shown()) if (!before.Contains(h)) { w = h; break; } if (w == IntPtr.Zero) Thread.Sleep(2); }
     if (w == IntPtr.Zero) return new double[] { -1, -1 };
@@ -125,13 +130,13 @@ if ($Copia) {
         foreach ($q in @('grande', 1, 1GB), @('muchos', 2000, (2000 * 20KB))) {
             $l = New-Object Collections.Specialized.StringCollection; $l.AddRange([string[]](Get-ChildItem "$base\$($q[0])").FullName)
             [Windows.Forms.Clipboard]::SetFileDropList($l); Start-Sleep 1
-            $r[$q[0]] = @(foreach ($i in 1..$Veces) {
+            $r[$q[0]] = @(foreach ($i in 1..([math]::Ceiling($Veces / 2))) {
                 $to = "$base\destino-$($q[0])-$i"; [void](New-Item $to -ItemType Directory -Force)
                 [math]::Round([B]::Paste($to, $q[1], $q[2])); Remove-Item $to -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep 1
             })
         }
     } catch { $r.error = "$_" } finally { [Windows.Forms.Clipboard]::Clear(); [B]::Back(); $r | ConvertTo-Json -Compress | Out-File (Join-Path $Salida "copia-$Modo.json") -Encoding utf8 }
-    return
+    if ($Copia -and -not $Entero) { return }
 }
 $todo = [ordered]@{ modo = $Modo; fecha = (Get-Date -Format s) }
 function Fotos { $m = @{}; foreach ($p in Get-CimInstance Win32_PerfRawData_PerfProc_Process) { if ($p.Name -ne '_Total' -and $p.Name -ne 'Idle') { $n = ($p.Name -replace '#.*').ToLower(); if (-not $m[$n]) { $m[$n] = @(0.0, 0.0, 0) }; $m[$n][0] += $p.WorkingSetPrivate / 1MB; $m[$n][1] += $p.PercentProcessorTime / 1e4; $m[$n][2]++ } }; $m }
@@ -139,7 +144,7 @@ function Repite($nombre, [scriptblock]$que, $n) {
     $r = @(foreach ($i in 1..$n) { , (& $que) }); $todo[$nombre] = @($r | ForEach-Object { , @([math]::Round($_[0]), [math]::Round($_[1])) })
 }
 try {
-    $todo.apartadas = [B]::Clear(); Start-Sleep 3
+    $todo.apartadas = [B]::Clear(); Start-Sleep $Calma
     $a = Fotos; $t = [Diagnostics.Stopwatch]::StartNew(); $so = Get-CimInstance Win32_OperatingSystem; $c = Get-CimInstance Win32_PerfRawData_PerfOS_Memory
     $todo.libre = [math]::Round($so.FreePhysicalMemory / 1KB); $todo.comprometida = [math]::Round($c.CommittedBytes / 1MB); $todo.procesos = $so.NumberOfProcesses
     Start-Sleep $Reposo; $b = Fotos; $s = $t.Elapsed.TotalSeconds
@@ -147,6 +152,7 @@ try {
     foreach ($k in $b.Keys | Sort-Object) { $antes = if ($a[$k]) { $a[$k][1] } else { 0 }; $todo.programas[$k] = @([math]::Round($b[$k][0], 1), [math]::Round(($b[$k][1] - $antes) / $s, 2), $b[$k][2]) }
     Repite 'carpeta_pequena' { [B]::Open('C:\Windows\Web', '') } $Veces
     Repite 'carpeta_grande' { [B]::Open('C:\Windows\System32', '') } $Veces
+    Repite 'mostrar' { [B]::Reveal('C:\Windows\Web\Screen\img103.jpg') } 4
     Repite 'inicio' { [B]::Start() } $Veces
     Repite 'programa' { [B]::Open('C:\Windows\System32\charmap.exe', '') } $Veces
     $a = Fotos; $todo.programas_despues = [ordered]@{}; foreach ($k in $a.Keys | Sort-Object) { $todo.programas_despues[$k] = @([math]::Round($a[$k][0], 1), $a[$k][2]) }
