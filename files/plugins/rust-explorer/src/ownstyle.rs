@@ -33,6 +33,7 @@ thread_local! {
     static FACE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
+pub(super) fn reload_icons(dir: Option<&Path>) { ICONS.set(folder_icons(dir)); }
 pub(crate) fn icon_motion() -> Option<IconMotion> { ICONS.get() }
 pub(crate) fn ui_face() -> &'static str { FACE.get().unwrap_or_else(style::ui_face) }
 
@@ -65,7 +66,7 @@ pub(super) fn load() -> bool {
     let other = winrust_common::follow(dir.as_deref().and_then(folder_language));
     let look = dir.as_deref().filter(|_| choice == OwnStyle::Bar).and_then(|d| fs::read_to_string(d.join("folder-look.txt")).ok());
     style::follow_look(look.as_deref());
-    ICONS.set(folder_icons(dir.as_deref()));
+    reload_icons(dir.as_deref());
     FACE.set(dir.and_then(|d| folder_face(choice, &d)));
     other
 }
@@ -115,7 +116,7 @@ mod tests {
         let dir = env::temp_dir().join(format!("shellite-icons-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("folder-icons.txt");
-        let read = || folder_icons(Some(&dir));
+        let read = || { reload_icons(Some(&dir)); icon_motion() };
         assert_eq!(read(), Some(NORMAL));
         fs::write(&file, "off").unwrap();
         assert_eq!(read(), None);
