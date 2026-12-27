@@ -1,6 +1,9 @@
 //! Would the recycle bin take this? Windows deletes for good what is larger than the bin of its drive, and what lies on a drive
 //! without one. The shell can only ask about it in its own words, so it is found out before.
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Component, Path, Prefix},
+};
 use windows::{
     Win32::{Storage::FileSystem::*, System::Registry::*, System::WindowsProgramming::DRIVE_FIXED},
     core::*,
@@ -11,6 +14,8 @@ const POLICY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explor
 
 /// `false`: it would be gone. `true` may be wrong in rare cases, so the shell has to go on warning (`FOF_WANTNUKEWARNING`).
 pub fn takes(p: &Path) -> bool {
+    let share = |c| matches!(c, Component::Prefix(p) if matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)));
+    if p.components().next().is_some_and(share) { return false; }
     let wide = HSTRING::from(p);
     let mut root = [0u16; 512];
     if unsafe { GetVolumePathNameW(&wide, &mut root) }.is_err() { return true; }

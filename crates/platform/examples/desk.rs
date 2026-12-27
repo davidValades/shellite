@@ -86,6 +86,19 @@ fn main() {
         RegisterClassW(&class);
         let h = CreateWindowExW(Default::default(), w!("DeskTry"), w!("Desk"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 900, 700, None, None, None, None).expect("window");
         let icons = Icons::new(h).expect("icons");
+        unsafe extern "system" fn prop(h: HWND, name: PCWSTR, v: HANDLE, _: usize) -> BOOL {
+            unsafe {
+                let mut words = [0usize; 1];
+                let ok = windows::Win32::System::Diagnostics::Debug::ReadProcessMemory(windows::Win32::System::Threading::GetCurrentProcess(), v.0, words.as_mut_ptr().cast(), 8, None).is_ok();
+                let n = if (name.0 as usize) < 0x10000 { format!("#{}", name.0 as usize) } else { name.to_string().unwrap_or_default() };
+                println!("prop {:?} {n} {:?} {ok} {:x}", h, v, words[0]);
+            }
+            true.into()
+        }
+        for h in [Some(h), Some(icons.window), FindWindowExW(Some(icons.window), None, w!("SysListView32"), None).ok()].into_iter().flatten() {
+            println!("window {h:?}");
+            EnumPropsExW(h, Some(prop), LPARAM(0));
+        }
         desk_menu::begin(&icons);
         if let (Some(dir), Some(desk)) = (pictures, desk) {
             let (view, main) = (id(icons.window), id(h));

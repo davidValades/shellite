@@ -557,14 +557,20 @@ mod tests {
         });
         unsafe extern "system" fn close(h: HWND, l: LPARAM) -> BOOL {
             unsafe {
-                if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_err() && GetWindowTextLengthW(h) > 0 {
-                    *(l.0 as *mut u32) += 1;
+                let mut class = [0u16; 32];
+                GetClassNameW(h, &mut class);
+                let class = util::text(&class);
+                if IsWindowVisible(h).as_bool() && !class.starts_with("UAC") {
+                    let asked = &mut *(l.0 as *mut Vec<String>);
+                    if !asked.contains(&class) {
+                        asked.push(class);
+                    }
                     let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
             }
             true.into()
         }
-        let mut asked = 0u32;
+        let mut asked: Vec<String> = vec![];
         for _ in 0..40 {
             std::thread::sleep(std::time::Duration::from_millis(250));
             if work.is_finished() {
@@ -575,7 +581,7 @@ mod tests {
         let end = work.is_finished().then(|| work.join().unwrap());
         let there = file.exists();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(!ours && there && asked > 0, "ours {ours}, there {there}, asked {asked}, {end:?}");
+        assert!(!ours && there && !asked.is_empty(), "ours {ours}, there {there}, asked {asked:?}, {end:?}");
     }
     #[test]
     fn only_some_names_are_asked_about() {
