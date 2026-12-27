@@ -5,8 +5,9 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::IStream;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM as FILE_SYSTEM, SFGAO_FOLDER as FOLDER, SFGAO_LINK as LINK, SFGAO_STREAM as STREAM};
 use windows::Win32::UI::Controls::{LVM_SETWORKAREAS, TBBUTTON};
-use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -74,8 +75,12 @@ impl IShellBrowser_Impl for Host_Impl {
 
 #[allow(non_snake_case)]
 impl ICommDlgBrowser_Impl for Host_Impl {
-    fn OnDefaultCommand(&self, _: Ref<IShellView>) -> Result<()> {
-        // It knows what a double click means.
+    fn OnDefaultCommand(&self, view: Ref<IShellView>) -> Result<()> {
+        // It knows what a double click means, but for folders it would call Explorer.
+        let folders = view.as_ref().and_then(|v| unsafe { chosen_folders(v).ok() }).unwrap_or_default();
+        if !folders.is_empty() && (folders.iter().all(|f| crate::desktop::folder(f)) || crate::desktop::testing()) {
+            return Ok(());
+        }
         Err(S_FALSE.into())
     }
     fn OnStateChange(&self, _: Ref<IShellView>, _: u32) -> Result<()> {
@@ -90,6 +95,41 @@ impl ICommDlgBrowser_Impl for Host_Impl {
         } else {
             Err(S_FALSE.into())
         }
+    }
+}
+
+/// The name the shell has for something, given back when it is no longer needed.
+struct Item(*mut ITEMIDLIST);
+impl Drop for Item {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(self.0 as _)) };
+    }
+}
+
+/// The folders that are selected, also behind shortcuts, if there is nothing else among it.
+unsafe fn chosen_folders(view: &IShellView) -> Result<Vec<String>> {
+    unsafe {
+        let items: IShellItemArray = view.cast::<IFolderView>()?.Items(SVGIO_SELECTION)?;
+        // An archive is a folder, too, and a file at the same time.
+        let ask = FOLDER | FILE_SYSTEM | STREAM | LINK;
+        let mut out = vec![];
+        for i in 0..items.GetCount()? {
+            let mut item = items.GetItemAt(i)?;
+            if item.GetAttributes(ask).unwrap_or_default().contains(LINK) {
+                item = item.BindToHandler(None, &BHID_LinkTargetItem)?;
+            }
+            // This computer and the recycle bin are no folders of a disk.
+            let name = crate::util::take(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)?);
+            if [crate::desktop::COMPUTER, crate::desktop::BIN].contains(&name.as_str()) {
+                out.push(name);
+                continue;
+            }
+            if item.GetAttributes(ask).unwrap_or_default() & ask != FOLDER | FILE_SYSTEM {
+                return Ok(vec![]);
+            }
+            out.push(crate::util::take(item.GetDisplayName(SIGDN_FILESYSPATH)?));
+        }
+        Ok(out)
     }
 }
 
@@ -115,6 +155,10 @@ impl Icons {
             GetClientRect(window, &mut r).ok()?;
             let how = FOLDERSETTINGS { ViewMode: FVM_ICON.0 as u32, fFlags: (FWF_DESKTOP.0 | FWF_TRANSPARENT.0 | FWF_NOCLIENTEDGE.0 | FWF_NOSCROLL.0) as u32 };
             let h = view.CreateViewWindow(None, &how, &host, &r).ok()?;
+            if let Ok(v) = view.cast::<IFolderView2>() {
+                // Where they stand is up to the user.
+                let _ = v.SetCurrentFolderFlags((FWF_AUTOARRANGE.0 | FWF_SNAPTOGRID.0) as u32, FWF_SNAPTOGRID.0 as u32);
+            }
             let _ = view.UIActivate(SVUIA_ACTIVATE_NOFOCUS.0 as u32);
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
             Some(Icons { view, window: h })
@@ -125,6 +169,39 @@ impl Icons {
         unsafe {
             if let Ok(list) = FindWindowExW(Some(self.window), None, w!("SysListView32"), None) {
                 SendMessageW(list, LVM_SETWORKAREAS, Some(WPARAM(areas.len())), Some(LPARAM(areas.as_ptr() as isize)));
+            }
+        }
+    }
+    /// Where they all are now. Empty until Windows has found them.
+    pub fn places(&self) -> Vec<(String, (i32, i32))> {
+        unsafe { self.look().map(|v| v.into_iter().map(|(_, n, p)| (n, p)).collect()).unwrap_or_default() }
+    }
+    unsafe fn look(&self) -> Result<Vec<(Item, String, (i32, i32))>> {
+        unsafe {
+            let v: IFolderView = self.view.cast()?;
+            let folder: IShellFolder = v.GetFolder()?;
+            let mut out = vec![];
+            for i in 0..v.ItemCount(SVGIO_ALLVIEW)? {
+                let item = Item(v.Item(i)?);
+                let at = v.GetItemPosition(item.0)?;
+                let (mut name, mut text) = (STRRET::default(), PWSTR::null());
+                folder.GetDisplayNameOf(item.0, SHGDN_FORPARSING, &mut name)?;
+                StrRetToStrW(&mut name, Some(item.0), &mut text)?;
+                out.push((item, crate::util::take(text), (at.x, at.y)));
+            }
+            Ok(out)
+        }
+    }
+    /// Put them where they were. `size` is that of the window.
+    pub fn put_back(&self, kept: &smooth_core::session::Places, size: (i32, i32)) {
+        unsafe {
+            let (Ok(all), Ok(v)) = (self.look(), self.view.cast::<IFolderView>()) else { return };
+            let now: Vec<_> = all.iter().map(|(_, n, p)| (n.clone(), *p)).collect();
+            let moves = smooth_core::session::put_back(&now, kept, size);
+            let items: Vec<_> = moves.iter().map(|(i, _)| all[*i].0 .0 as *const ITEMIDLIST).collect();
+            let to: Vec<_> = moves.iter().map(|(_, p)| POINT { x: p.0, y: p.1 }).collect();
+            if !items.is_empty() {
+                let _ = v.SelectAndPositionItems(items.len() as u32, items.as_ptr(), Some(to.as_ptr()), SVSI_POSITIONITEM.0 as u32);
             }
         }
     }

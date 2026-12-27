@@ -732,6 +732,9 @@ impl App {
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
             return;
         }
+        if self.overview && self.panel() == Some(&What::Switcher) {
+            return if k == VK_TAB { self.choose(if shift { -1 } else { 1 }) } else { self.switch_key(k) };
+        }
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
@@ -1004,6 +1007,34 @@ impl App {
                 open.sort_by_key(|h| *h != self.st.active);
                 smooth_platform::desktop::show_desktop(open);
             }
+            Key::Throw(right) => {
+                let h = wins::foreground();
+                if self.st.wins.iter().any(|w| w.hwnd == h) {
+                    wins::throw(h, right);
+                }
+            }
+            Key::Overview => {
+                if self.overview {
+                    return self.end_switch();
+                }
+                self.gather();
+                self.overview = true;
+                self.open(What::Switcher, Some(self.here()), None);
+            }
+            Key::Tools => smooth_platform::desktop::tools(
+                [
+                    tr("Terminal"),
+                    tr("Terminal (administrator)"),
+                    tr("Task Manager"),
+                    tr("Windows settings"),
+                    tr("Device Manager"),
+                    tr("Disk Management"),
+                    tr("Computer Management"),
+                    tr("Event Viewer"),
+                ]
+                .map(String::from),
+            ),
+            Key::Project => smooth_platform::desktop::project(),
             Key::VolumeUp => self.volume(2),
             Key::VolumeDown => self.volume(-2),
             Key::Mute => {
@@ -1013,11 +1044,7 @@ impl App {
             }
             Key::Switch(back) => {
                 if self.st.switch.is_empty() {
-                    self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
-                    self.st.switch = self.switch_all.clone();
-                    self.st.selected = 0;
-                    self.st.drafts.remove(&Field::Filter);
+                    self.gather();
                     // A quick press switches at once, without showing anything.
                     self.after(Tick::Switcher, 90);
                 }
@@ -1032,6 +1059,14 @@ impl App {
                 }
             }
         }
+    }
+    /// All windows for the switcher.
+    fn gather(&mut self) {
+        self.windows();
+        self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+        self.st.switch = self.switch_all.clone();
+        self.st.selected = 0;
+        self.st.drafts.remove(&Field::Filter);
     }
     fn choose(&mut self, by: isize) {
         let n = self.st.switch.len();
@@ -1048,6 +1083,7 @@ impl App {
     pub fn end_switch(&mut self) {
         self.cancel(Tick::Switcher);
         keys::SWITCHING.store(false, Relaxed);
+        self.overview = false;
         self.st.switch.clear();
         self.switch_all.clear();
         if self.panel() == Some(&What::Switcher) {

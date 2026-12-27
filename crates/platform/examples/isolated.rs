@@ -3,7 +3,7 @@
 //!
 //!     cargo run -p smooth-platform --example isolated -- target\fast\smooth.exe
 use smooth_platform::util::{hwnd, id, text};
-use smooth_platform::wins::{snap, Arrow};
+use smooth_platform::wins::{snap, throw, Arrow};
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -78,6 +78,12 @@ fn desktop(picture: &std::path::Path) {
         let list = FindWindowExW(Some(view), None, w!("SysListView32"), None).unwrap_or_default();
         const LVM_GETITEMCOUNT: u32 = 0x1004;
         println!("  icons: view {:?}, {} of them", view.0, SendMessageW(list, LVM_GETITEMCOUNT, None, None).0);
+        // It may be caught between the picture and the icons, and then the icons are missing in it.
+        shoot(d, picture);
+    }
+}
+fn shoot(d: HWND, picture: &std::path::Path) {
+    unsafe {
         let mut r = RECT::default();
         let _ = GetClientRect(d, &mut r);
         let screen = GetDC(None);
@@ -89,6 +95,69 @@ fn desktop(picture: &std::path::Path) {
         let saved = smooth_platform::image::from_hbitmap(b).map(|p| smooth_platform::image::save_png(picture, &p).is_ok());
         println!("  picture: {ok} {saved:?}");
         let _ = (DeleteObject(b.into()), DeleteDC(dc), ReleaseDC(None, screen));
+    }
+}
+/// Move the shortcut to a folder and see that it is remembered. Then open it, this computer and the recycle bin.
+fn icons(home: &std::path::Path) {
+    use windows::Win32::System::Diagnostics::Debug::WriteProcessMemory;
+    use windows::Win32::System::Memory::*;
+    use windows::Win32::UI::Controls::*;
+    unsafe {
+        let view = FindWindowExW(Some(GetShellWindow()), None, w!("SHELLDLL_DefView"), None).unwrap_or_default();
+        let list = FindWindowExW(Some(view), None, w!("SysListView32"), None).unwrap_or_default();
+        let theirs = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_WRITE, false, pid(list)).expect("process");
+        // What a message points to has to be in the process that gets it.
+        let room = VirtualAllocEx(theirs, None, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        let put = |at: usize, p: *const core::ffi::c_void, n: usize| WriteProcessMemory(theirs, room.byte_add(at), p, n, None).expect("write");
+        let find = |name: &str| {
+            let n: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            put(1024, n.as_ptr() as _, n.len() * 2);
+            let f = LVFINDINFOW { flags: LVFI_STRING, psz: PCWSTR(room.byte_add(1024) as _), ..Default::default() };
+            put(0, &f as *const _ as _, size_of_val(&f));
+            SendMessageW(list, LVM_FINDITEMW, Some(WPARAM(usize::MAX)), Some(LPARAM(room as isize))).0
+        };
+        let choose = |i: isize| {
+            for (i, state) in [(-1, LIST_VIEW_ITEM_STATE_FLAGS(0)), (i, LIST_VIEW_ITEM_STATE_FLAGS(3))] {
+                let v = LVITEMW { state, stateMask: LIST_VIEW_ITEM_STATE_FLAGS(3), ..Default::default() };
+                put(0, &v as *const _ as _, size_of_val(&v));
+                SendMessageW(list, LVM_SETITEMSTATE, Some(WPARAM(i as usize)), Some(LPARAM(room as isize)));
+            }
+        };
+        let kept = || std::fs::read_to_string(home.join("desktop.json")).unwrap_or_default().split_whitespace().collect::<String>();
+        std::thread::sleep(Duration::from_secs(8));
+        let i = find("Repos");
+        println!("  Repos is {i}, remembered so far: {}", kept());
+        SendMessageW(list, LVM_SETITEMPOSITION, Some(WPARAM(i as usize)), Some(LPARAM(700 << 16 | 1300)));
+        std::thread::sleep(Duration::from_secs(9));
+        println!("  moved: {}", kept());
+        if i < 0 || !["12", "13"].iter().any(|x| kept().contains(&format!("Repos.lnk\":[{x}"))) {
+            return println!("  not the one that was expected, so it stays closed");
+        }
+        for (i, picture) in [(i, "isolated-folder.png"), (0, "isolated-computer.png"), (1, "isolated-bin.png")] {
+            choose(i);
+            for m in [WM_KEYDOWN, WM_KEYUP] {
+                let _ = PostMessageW(Some(list), m, WPARAM(0x0D), LPARAM(1));
+            }
+            std::thread::sleep(Duration::from_secs(4));
+            files(picture);
+        }
+    }
+}
+/// The window with a folder in it, which is closed afterwards.
+fn files(picture: &str) {
+    unsafe {
+        match FindWindowW(w!("RustExplorer"), None).or_else(|_| FindWindowW(w!("RxBin"), None)) {
+            Ok(h) => {
+                let mut t = [0u16; 200];
+                GetWindowTextW(h, &mut t);
+                println!("  folder window: {:?} visible={} {:.1} MB private", text(&t), IsWindowVisible(h).as_bool(), private(pid(h)));
+                shoot(h, std::path::Path::new(picture));
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                std::thread::sleep(Duration::from_secs(2));
+                println!("  closed: {}", !IsWindow(Some(h)).as_bool());
+            }
+            Err(_) => println!("  no folder window"),
+        }
     }
 }
 /// A program that shows its progress on the taskbar, which some do not survive without one.
@@ -122,6 +191,12 @@ fn program(home: &std::path::Path) {
                     (q.left, q.top, q.right, q.bottom)
                 };
                 println!("  window at {:?}", bounds());
+                throw(id(h), true);
+                wait();
+                println!("  other screen: {:?}", bounds());
+                throw(id(h), true);
+                wait();
+                println!("  and back: {:?}", bounds());
                 for a in [Arrow::Left, Arrow::Right, Arrow::Up, Arrow::Left, Arrow::Up, Arrow::Down, Arrow::Down] {
                     snap(id(h), a);
                     wait();
@@ -141,6 +216,9 @@ fn main() {
     let _ = std::fs::remove_dir_all(&home);
     std::env::set_var("SMOOTH_HOME", &home);
     std::env::set_var("SMOOTH_TEST", "1");
+    // The file manager keeps its own things there.
+    std::env::set_var("APPDATA", home.join("roaming"));
+    std::env::set_var("LOCALAPPDATA", home.join("local"));
     let pause = |s| std::thread::sleep(Duration::from_secs(s));
     std::thread::spawn(move || unsafe {
         let d = CreateDesktopW(&HSTRING::from(NAME), None, None, Default::default(), GENERIC_ALL.0, None).expect("desktop");
@@ -152,6 +230,8 @@ fn main() {
         pause(6);
         let first = look(d, true);
         desktop(std::path::Path::new("isolated.png"));
+        println!("icons and folders");
+        icons(&home);
         println!("a program");
         program(&home);
         println!("  now {:.1} MB private", private(first));
@@ -162,6 +242,9 @@ fn main() {
         }
         pause(5);
         let second = look(d, false);
+        pause(14);
+        println!("  icons: {}", std::fs::read_to_string(home.join("desktop.json")).unwrap_or_default().split_whitespace().collect::<String>());
+        desktop(std::path::Path::new("isolated-again.png"));
         println!("  came back: {}", second != 0 && second != first);
         println!("quit: {:?}", code(&start(&exe, "--quit"), 15));
         let end = code(&watch, 15);

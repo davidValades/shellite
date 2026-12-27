@@ -337,6 +337,16 @@ pub fn snap(h: isize, a: Arrow) {
         }
     }
 }
+/// Move it to the screen beside the one it is on.
+pub fn throw(h: isize, right: bool) {
+    let all = crate::util::monitors();
+    let on = unsafe { MonitorFromWindow(hwnd(h), MONITOR_DEFAULTTONEAREST).0 as isize };
+    let places: Vec<_> = all.iter().map(|m| rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32)).collect();
+    let Some(to) = all.iter().position(|m| m.id == on).and_then(|i| smooth_core::session::beside(&places, i, right)) else { return };
+    if let Some(l) = landing(h, all[to].x + all[to].w / 2, all[to].y + all[to].h / 2) {
+        move_to(h, &l);
+    }
+}
 pub fn minimize(h: isize) {
     unsafe {
         // A program that runs as administrator does not take this from us, but it does take the command of its own menu.

@@ -1,5 +1,6 @@
 //! What has to be decided when Smooth is the shell itself and Explorer is not running.
 use crate::Rect;
+use std::collections::{BTreeMap, HashMap};
 
 /// What the one who watches does once the shell has ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +82,26 @@ pub fn on_desktop(name: &str, folders: &[String], home: &str, hidden: impl Fn(&s
     name.rsplit_once('\\').is_some_and(|(folder, _)| folders.iter().any(|f| same(folder, f)))
 }
 
+/// Where each icon stands, by name.
+pub type Places = BTreeMap<String, (i32, i32)>;
+/// One arrangement for every way the screens have been set up, so that a screen that is away for a while disturbs nothing.
+pub type Arrangements = BTreeMap<String, Places>;
+
+/// Which icons have to go where to stand as they were left. Those that would end up outside stay where Windows put them.
+pub fn put_back(now: &[(String, (i32, i32))], kept: &Places, size: (i32, i32)) -> Vec<(usize, (i32, i32))> {
+    let kept: HashMap<String, (i32, i32)> = kept.iter().map(|(n, p)| (n.to_lowercase(), *p)).collect();
+    let inside = |p: (i32, i32)| (0..size.0).contains(&p.0) && (0..size.1).contains(&p.1);
+    now.iter().enumerate().filter_map(|(i, (n, at))| kept.get(&n.to_lowercase()).filter(|p| *p != at && inside(**p)).map(|p| (i, *p))).collect()
+}
+
+/// The screen beside one, on its right or on its left. Around the edge it goes on at the other end.
+pub fn beside(screens: &[Rect], now: usize, right: bool) -> Option<usize> {
+    let mut order: Vec<usize> = (0..screens.len()).collect();
+    order.sort_by(|a, b| (screens[*a].x, screens[*a].y).partial_cmp(&(screens[*b].x, screens[*b].y)).unwrap_or(std::cmp::Ordering::Equal));
+    let (n, i) = (order.len(), order.iter().position(|i| *i == now)?);
+    (n > 1).then(|| order[(i + if right { 1 } else { n - 1 }) % n])
+}
+
 /// The left or the right half of it.
 pub fn half(work: Rect, left: bool) -> Rect {
     let w = (work.w / 2.0).floor();
@@ -138,6 +159,21 @@ mod tests {
         assert!(!show(&name, &[]) && !show(&name, &[(computer, 1)]) && show(&name, &[(computer, 0)]));
         let bin = format!("::{RECYCLE_BIN}");
         assert!(show(&bin, &[]) && !show(&bin, &[(RECYCLE_BIN, 1)]));
+    }
+    #[test]
+    fn icons_go_back_to_their_places() {
+        let now = [("C:\\A.txt".to_string(), (10, 10)), ("b".into(), (10, 110)), ("new".into(), (10, 210)), ("far".into(), (10, 310))];
+        let kept: Places = [("c:\\a.TXT", (500, 40)), ("b", (10, 110)), ("far", (5000, 40)), ("gone", (1, 1))].map(|(n, p)| (n.to_string(), p)).into();
+        assert_eq!(put_back(&now, &kept, (2560, 1440)), [(0, (500, 40))]);
+        assert_eq!(put_back(&now, &kept, (6000, 1440)).len(), 2);
+        assert!(put_back(&now, &Places::new(), (2560, 1440)).is_empty());
+    }
+    #[test]
+    fn the_next_screen() {
+        // As on the desk: the main one, and one on its right.
+        let s = [rect(0.0, 0.0, 2560.0, 1440.0), rect(2560.0, -197.0, 1080.0, 1920.0), rect(-800.0, 0.0, 800.0, 600.0)];
+        assert_eq!([beside(&s, 0, true), beside(&s, 0, false), beside(&s, 1, true), beside(&s, 2, false)], [Some(1), Some(2), Some(2), Some(1)]);
+        assert_eq!((beside(&s[..1], 0, true), beside(&s, 9, true)), (None, None));
     }
     #[test]
     fn halves_leave_no_gap() {

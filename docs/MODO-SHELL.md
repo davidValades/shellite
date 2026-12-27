@@ -9,9 +9,10 @@ de esta rama local. Si ya hay un shell activo, el programa no cambia nada y term
 |---|---|---|
 | Vigilante | `crates/shell/src/alone.rs` | Arranca el escritorio, lo reinicia si falla y abre Explorer tras tres fallos en un minuto o al salir |
 | Escritorio | `crates/platform/src/desktop.rs` | Ventana de escritorio, fondo por pantalla o extendido, área de trabajo y programas de inicio |
-| Iconos | `crates/platform/src/desk_icons.rs` | Aloja la vista de iconos de Windows, con sus menús, arrastre y papelera |
+| Iconos | `crates/platform/src/desk_icons.rs` | Aloja la vista de iconos de Windows, con sus menús, arrastre y papelera. Guarda las posiciones en `desktop.json`, una disposición por cada configuración de pantallas |
+| Carpetas | `smooth-files.exe`, junto a `smooth.exe` | Gestor de archivos `rust-explorer` de [WinRust](https://github.com/HuhDept/WinRust) (MIT o Apache-2.0), compilado sin cambios desde `c0e43e7`. Si falta, se usa Explorer |
 | Decisiones | `crates/core/src/session.rs` | Reglas de reinicio, líneas de comando, iconos visibles y medidas, con pruebas unitarias |
-| Teclas | `crates/platform/src/keys.rs` | `Win` con `E`, `R`, `D`, `I`, `Mayús+S` y flechas, solo sin Explorer |
+| Teclas | `crates/platform/src/keys.rs` | `Win` con `E`, `R`, `D`, `I`, `X`, `P`, `Tab`, `Mayús+S`, flechas y `Mayús` con flechas, solo sin Explorer |
 | Bandeja | `crates/platform/src/tray.rs` | Ofrece la ventana de tareas que buscan los programas que usan `ITaskbarList` |
 | Comprobación | `crates/platform/examples/isolated.rs` | Ejecuta el modo en un escritorio Win32 aislado, sin afectar a la sesión |
 
@@ -23,12 +24,17 @@ de esta rama local. Si ya hay un shell activo, el programa no cambia nada y term
 - Un programa WPF con progreso en la barra de tareas funciona.
 - Acople a la mitad izquierda y derecha, maximizar, restaurar y minimizar.
 - La disposición de iconos guardada en el registro no cambia.
+- Un icono movido conserva su sitio tras un cierre forzado.
+- Abrir un acceso directo a una carpeta, Este equipo y la papelera muestra las ventanas de `smooth-files.exe`.
+- Mover una ventana a la otra pantalla y de vuelta.
 
 La lista de programas de inicio coincide con lo que Windows lanzó en el último inicio de sesión.
 
 ## Sin comprobar
 
-- Teclas, ratón y menús en una pantalla visible.
+- Teclas, ratón y menús en una pantalla visible. Incluye el menú de `Win+X`, la vista de `Win+Tab` y la ventana de `Win+P`.
+- Carpetas que abren otros programas: siguen llamando a Explorer.
+- Parpadeo de los iconos: algunas capturas aisladas recogen el fondo ya pintado y los iconos todavía no.
 - Reserva de espacio para la barra: en las pruebas aisladas no se aplica.
 - Ajustes y aplicaciones de la Tienda mediante `ShellAppRuntime.exe`.
 - Notificaciones y bandeja del sistema sin Explorer.
@@ -37,11 +43,11 @@ La lista de programas de inicio coincide con lo que Windows lanzó en el último
 
 ## Pendiente
 
-- Recordar la posición de los iconos cuando el usuario los mueve.
 - Ajustes de fondo distintos de «Rellenar» y «Extender».
 - Barras de otros programas que piden espacio en la pantalla (AppBar).
 - Programas de inicio de la Tienda y entradas `RunOnce` del equipo.
-- `Win+Tab`, `Win+X`, `Win+P` y mover ventanas entre pantallas con el teclado.
+- Copiar al empezar la disposición de iconos que tenía Explorer.
+- Escritorios virtuales en `Win+Tab`: solo muestra las ventanas abiertas.
 
 ## Medición
 

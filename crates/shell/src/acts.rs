@@ -118,6 +118,9 @@ impl App {
                 }
             }
             Act::Window(h) => {
+                if self.overview {
+                    self.end_switch();
+                }
                 self.close(false);
                 wins::activate(h);
             }

@@ -22,6 +22,9 @@ static ALONE: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static ICONS: AtomicIsize = AtomicIsize::new(0);
 const ARRANGE: usize = 1;
+/// Look where the icons are. Nobody says when one has been moved.
+const ICONS_KEPT: usize = 2;
+const EVERY_MS: u32 = 4000;
 
 /// Smooth is the shell.
 pub fn alone() -> bool {
@@ -32,7 +35,7 @@ pub fn taken() -> bool {
     !unsafe { GetShellWindow() }.is_invalid()
 }
 /// Checks change nothing that reaches beyond their own desktop.
-fn testing() -> bool {
+pub fn testing() -> bool {
     std::env::var_os("SMOOTH_TEST").is_some()
 }
 
@@ -62,8 +65,45 @@ impl Drop for Paper {
 struct Desk {
     paper: Option<Paper>,
     icons: Option<crate::desk_icons::Icons>,
+    /// How many icons there were at the last look. They come in bit by bit.
+    count: usize,
+    /// For which set of screens they have been put back.
+    placed: String,
 }
-thread_local!(static DESK: RefCell<Desk> = const { RefCell::new(Desk { paper: None, icons: None }) });
+thread_local!(static DESK: RefCell<Desk> = const { RefCell::new(Desk { paper: None, icons: None, count: 0, placed: String::new() }) });
+
+fn arrangements() -> std::path::PathBuf {
+    util::data_dir().join("desktop.json")
+}
+/// Put the icons where they were left, once for every set of screens. From then on, write down where they are.
+fn keep_icons() {
+    let Some(icons) = DESK.with_borrow(|d| d.icons.clone()) else { return };
+    let now = icons.places();
+    let r = everything();
+    let size = (r.right - r.left, r.bottom - r.top);
+    let screens: Vec<String> = util::monitors().iter().map(|m| format!("{}x{}@{},{}", m.w, m.h, m.x, m.y)).collect();
+    let screens = screens.join(" ");
+    let (steady, placed) = DESK.with_borrow_mut(|d| {
+        let steady = std::mem::replace(&mut d.count, now.len()) == now.len() && !now.is_empty();
+        (steady, d.placed == screens)
+    });
+    if !steady {
+        return;
+    }
+    let mut all: session::Arrangements = smooth_core::store::load(&arrangements());
+    if !placed {
+        if let Some(kept) = all.get(&screens) {
+            icons.put_back(kept, size);
+        }
+        DESK.with_borrow_mut(|d| d.placed = screens);
+        return;
+    }
+    let now: session::Places = now.into_iter().collect();
+    if all.get(&screens) != Some(&now) {
+        all.insert(screens, now);
+        let _ = smooth_core::store::save(&arrangements(), &all);
+    }
+}
 
 /// One picture across all screens, instead of one on each.
 fn spans() -> bool {
@@ -183,6 +223,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 SetTimer(Some(h), ARRANGE, 300, None);
                 LRESULT(0)
             }
+            WM_TIMER if w.0 == ICONS_KEPT => {
+                keep_icons();
+                LRESULT(0)
+            }
             WM_TIMER => {
                 let _ = KillTimer(Some(h), ARRANGE);
                 arrange(h);
@@ -248,6 +292,9 @@ pub fn begin() -> bool {
         ICONS.store(icons.as_ref().map_or(0, |i| id(i.window)), SeqCst);
         DESK.with_borrow_mut(|d| d.icons = icons.clone());
         arrange(h);
+        if icons.is_some() {
+            SetTimer(Some(h), ICONS_KEPT, EVERY_MS, None);
+        }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             if icons.as_ref().is_some_and(|i| i.takes(&m)) {
@@ -292,13 +339,37 @@ pub fn reserve(m: &util::Monitor, top: bool, height: i32) {
     }
 }
 
+/// The program that shows folders when Explorer does not: a copy of the file manager of WinRust beside this program.
+fn file_manager() -> Option<std::path::PathBuf> {
+    Some(std::env::current_exe().ok()?.with_file_name("smooth-files.exe")).filter(|p| p.is_file())
+}
+/// What the shell calls this computer and the recycle bin.
+pub const COMPUTER: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+pub const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+/// Show a folder. `false` when there is nothing of ours to do it.
+pub fn folder(path: &str) -> bool {
+    let args = match path {
+        COMPUTER => "shell:MyComputerFolder".into(),
+        BIN => "--bin".into(),
+        // A quotation mark after a backslash would belong to the path.
+        p => format!("\"{}{}\"", p, if p.ends_with('\\') { "\\" } else { "" }),
+    };
+    file_manager().is_some_and(|exe| util::run(&exe.to_string_lossy(), &args, false))
+}
 /// Win+E.
 pub fn files() {
+    if folder(COMPUTER) {
+        return;
+    }
     // Not `explorer.exe` by itself: without another shell around it would want to be one.
     util::open("shell:MyComputerFolder");
 }
 /// Show a file selected in its folder.
 pub fn reveal(path: &str) {
+    if let Some(exe) = file_manager() {
+        util::run(&exe.to_string_lossy(), &format!("/select,\"{path}\""), false);
+        return;
+    }
     unsafe {
         let mut p = std::ptr::null_mut();
         if SHParseDisplayName(&HSTRING::from(path), None, &mut p, 0, None).is_ok() {
@@ -316,6 +387,51 @@ pub fn run_box() {
         let Some(f) = GetProcAddress(shell, PCSTR(61 as _)) else { return };
         let f: Ask = std::mem::transmute(f);
         f(HWND::default(), HICON::default(), PCWSTR::null(), PCWSTR::null(), PCWSTR::null(), 0);
+    });
+}
+/// Win+P: the window Windows has for a second screen.
+pub fn project() {
+    util::run("DisplaySwitch.exe", "", false);
+}
+/// Win+X: the way to the tools of Windows. `names` are what to call them, in the order of `TOOLS`.
+pub const TOOLS: usize = 8;
+pub fn tools(names: [String; TOOLS]) {
+    let to: [(&'static str, &'static str, bool); TOOLS] = [
+        ("wt.exe", "", false),
+        ("wt.exe", "", true),
+        ("taskmgr.exe", "", false),
+        ("ms-settings:", "", false),
+        ("devmgmt.msc", "", false),
+        ("diskmgmt.msc", "", false),
+        ("compmgmt.msc", "", false),
+        ("eventvwr.msc", "", false),
+    ];
+    // A menu holds up whoever shows it, so it has a thread and a window to itself.
+    util::thread("tools", move || unsafe {
+        let Ok(hi) = GetModuleHandleW(None) else { return };
+        let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("Static"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
+        let Ok(m) = CreatePopupMenu() else { return };
+        for (i, n) in names.iter().enumerate() {
+            // Settings and what follows are another kind of thing.
+            if i == 3 || i == 4 {
+                let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+            }
+            let _ = AppendMenuW(m, MF_STRING, i + 1, &HSTRING::from(n.as_str()));
+        }
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut i);
+        let _ = SetForegroundWindow(h);
+        let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN, i.rcWork.left + 12, i.rcWork.bottom - 8, None, h, None).0 as usize;
+        let _ = DestroyMenu(m);
+        let _ = DestroyWindow(h);
+        if let Some((program, args, admin)) = c.checked_sub(1).and_then(|i| to.get(i)) {
+            if !util::run(program, args, *admin) && *program == "wt.exe" {
+                // Not everybody has the new one.
+                util::run("powershell.exe", args, *admin);
+            }
+        }
     });
 }
 /// Win+D: put the open windows away, or bring back the ones that were.
