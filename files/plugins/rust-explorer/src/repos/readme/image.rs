@@ -4,9 +4,11 @@ use std::{path::Path, ptr, os::windows::io::AsRawHandle};
 use windows::Win32::{Graphics::Imaging::*, System::Com::*};
 
 pub(super) const BUDGET: usize = 2_000_000;
+/// `width` and `height` are its place in the document. When the budget is short `data` has fewer pixels, `size`.
 pub(crate) struct Pixels {
     pub width: i32,
     pub height: i32,
+    pub size: (i32, i32),
     pub data: Vec<u8>,
 }
 struct Apartment;
@@ -32,7 +34,9 @@ pub(super) fn load(root: &Path, file: &Path, link: &str, width: i32, budget: usi
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h).ok()?;
         if w == 0 || h == 0 || w.max(h) > 16384 || w as u64 * h as u64 > 32_000_000 { return None; }
-        let factor = (width as f64 / w as f64).min(1.0).min((budget as f64 / (4.0 * w as f64 * h as f64)).sqrt());
+        let shown = (width as f64 / w as f64).min(1.0);
+        let place = (((w as f64 * shown) as i32).max(1), ((h as f64 * shown) as i32).max(1));
+        let factor = shown.min((budget as f64 / (4.0 * w as f64 * h as f64)).sqrt());
         let (w, h) = (((w as f64 * factor) as u32).max(1), ((h as f64 * factor) as u32).max(1));
         let size = (w * h * 4) as usize;
         if size > budget { return None; }
@@ -49,6 +53,6 @@ pub(super) fn load(root: &Path, file: &Path, link: &str, width: i32, budget: usi
                 *c = ((*c as u16 * a + back as u16 * (255 - a)) / 255) as u8;
             }
         }
-        Some(Pixels { width: w as i32, height: h as i32, data })
+        Some(Pixels { width: place.0, height: place.1, size: (w as i32, h as i32), data })
     }
 }

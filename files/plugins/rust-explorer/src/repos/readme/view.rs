@@ -86,7 +86,11 @@ impl Reader {
         }
         if area.bottom > area.top && area.right > area.left {
             IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
+            // One pass for all the words, as in the other panes.
+            dwrite::begin_text_frame(dc, area.right + sc(18), area.bottom);
             v.paint(dc, area, page, task, self.ticket);
+            dwrite::finish_text_frame();
+            v.thumb(dc, area, page.document.blocks.len());
         }
         RestoreDC(dc, saved);
     }
@@ -110,19 +114,17 @@ struct Layout<'a> {
     row_height: i32,
 }
 
-unsafe fn select(dc: HDC, px: i32, style: u8) -> HFONT {
+unsafe fn slanted(px: i32, weight: i32, face: &'static str) -> isize {
+    thread_local!(static KEPT: RefCell<HashMap<(i32, i32, &'static str), isize>> = RefCell::new(HashMap::new()));
+    let height = sc(px);
+    KEPT.with_borrow_mut(|k| *k.entry((height, weight, face)).or_insert_with(|| CreateFontW(-height, 0, 0, 0, weight, 1, 0, 0, 1, 0, 0, 5, 0, w(face).as_ptr()) as isize))
+}
+/// The fonts are kept: a frame of text may still need them after the block is drawn.
+unsafe fn select(dc: HDC, px: i32, style: u8) {
     let px = if style & (SUB | SUP) != 0 { px * 3 / 4 } else { px };
     let face = if style & CODE != 0 { "Consolas" } else { ui_face() };
     let weight = if style & BOLD != 0 { 600 } else { 400 };
-    let italic = style & ITALIC != 0;
-    let f = if italic { CreateFontW(-sc(px), 0, 0, 0, weight, 1, 0, 0, 1, 0, 0, 5, 0, w(face).as_ptr()) }
-        else { kept_font(px, weight, face) as HFONT };
-    SelectObject(dc, f);
-    if italic { f } else { ptr::null_mut() }
-}
-
-unsafe fn release(dc: HDC, f: HFONT) {
-    if !f.is_null() { font(dc, 14, false); DeleteObject(f); }
+    SelectObject(dc, if style & ITALIC != 0 { slanted(px, weight, face) } else { kept_font(px, weight, face) } as _);
 }
 
 /// Split even an unbroken URL on a character boundary. Never ask DirectWrite to shape a whole book.
@@ -163,9 +165,11 @@ impl<'a> Layout<'a> {
                 Kind::Code => style |= CODE,
                 _ => {}
             }
-            let f = select(dc, px, style);
+            select(dc, px, style);
+            // Consolas: a line of plain characters need not be measured. Long listings stay quick.
+            let advance = if matches!(b.kind, Kind::Code) { width(dc, "00000000") } else { 0 };
             let mut s = span.text.as_str();
-            while !s.is_empty() && pieces.len() < 1024 {
+            while !s.is_empty() && pieces.len() < 16_000 {
                 if let Some(rest) = s.strip_prefix('\n') {
                     s = rest;
                     x = 0;
@@ -176,7 +180,10 @@ impl<'a> Layout<'a> {
                 let inline = style & CODE != 0 && !matches!(b.kind, Kind::Code);
                 let margin = if inline { sc(3) } else { 0 };
                 let part = s[..s.floor_char_boundary(s.len().min(512))].split('\n').next().unwrap_or("");
-                let mut n = fit(dc, part, limit - x - 2 * margin);
+                let plain = advance > 0 && part.len() < 4096 && part.bytes().all(|c| (b' '..=b'~').contains(&c));
+                let known = (part.len() as i32 * advance + 7) / 8;
+                let known = (plain && known <= limit - x).then_some(known);
+                let mut n = if known.is_some() { part.len() } else { fit(dc, part, limit - x - 2 * margin) };
                 if n < part.len() {
                     if let Some(space) = part[..n].rfind(' ') { n = space + 1; }
                     else if x > 0 { n = 0; }
@@ -184,14 +191,13 @@ impl<'a> Layout<'a> {
                 if n == 0 && x > 0 { x = 0; y += line; rows.push(pieces.len()); continue; }
                 if n == 0 { n = part.ceil_char_boundary(1); }
                 let word = &part[..n];
-                let len = width(dc, word) + 2 * margin;
+                let len = known.unwrap_or_else(|| width(dc, word) + 2 * margin);
                 pieces.push(Piece { text: word, x: (cell % cols) as i32 * cell_w + pad + x, y: y + pad,
                     width: len, band: (cell / cols) as i32, style, link: span.link });
                 x += len;
                 s = &s[n..];
                 if n < part.len() { x = 0; y += line; rows.push(pieces.len()); }
             }
-            release(dc, f);
             row_height = row_height.max(y + line + 2 * pad);
         }
         if b.align != 0 && total == 1 {
@@ -285,10 +291,11 @@ impl Viewport {
                         let shift = (room - p.width).max(0);
                         let x = left + match block.align { 1 => shift / 2, 2 => shift, _ => 0 };
                         let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER {
-                            biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: p.width, biHeight: -p.height, biPlanes: 1,
+                            biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: p.size.0, biHeight: -p.size.1, biPlanes: 1,
                             biBitCount: 32, biCompression: BI_RGB, ..Default::default()
                         }, ..Default::default() };
-                        StretchDIBits(dc, x, y, p.width, p.height, 0, 0, p.width, p.height, p.data.as_ptr().cast(), &info, DIB_RGB_COLORS, SRCCOPY);
+                        SetStretchBltMode(dc, HALFTONE);
+                        StretchDIBits(dc, x, y, p.width, p.height, 0, 0, p.size.0, p.size.1, p.data.as_ptr().cast(), &info, DIB_RGB_COLORS, SRCCOPY);
                         if let Some(link) = block.spans.first().and_then(|s| s.link) {
                             self.hits.push((clip(rc(x, y, x + p.width, y + p.height), area), Action::Link(link)));
                         }
@@ -314,6 +321,17 @@ impl Viewport {
                 Some(Reply::Picture(ticket, id, image::load(root, &file, &url, w, budget, bg)))
             }) { self.pending = Some(id); }
         }
+    }
+
+    /// Where one is, by blocks: the heights further down are not known before they are seen.
+    unsafe fn thumb(&self, dc: HDC, area: RECT, blocks: usize) {
+        if self.first == 0 && self.offset == 0 && self.bottom { return; }
+        let track = area.bottom - area.top;
+        let size = (track / 6).max(sc(28)).min(track);
+        let share = if self.bottom { 1.0 } else { self.first as f64 / blocks.max(1) as f64 };
+        let y = area.top + ((track - size) as f64 * share) as i32;
+        SelectClipRgn(dc, ptr::null_mut());
+        fill(dc, rc(area.right + sc(13), y, area.right + sc(16), y + size), mix(ui::listbg(), pal().text, 0.25), sc(3));
     }
 
     unsafe fn block(&mut self, dc: HDC, b: RECT, area: RECT, block: &Block, layout: &Layout<'_>, index: usize) {
@@ -361,9 +379,8 @@ impl Viewport {
                 r.left += sc(3);
             }
             let ink = if p.link.is_some() { blue() } else if block.quote { pal().dim } else { pal().text };
-            let f = select(dc, layout.px, p.style);
+            select(dc, layout.px, p.style);
             dwrite::draw_text_clipped(dc, p.text, r, clip(r, area), ink, FLAGS);
-            release(dc, f);
             if p.style & STRIKE != 0 {
                 let middle = y + layout.line / 2;
                 fill(dc, rc(x, middle, r.right, middle + 1), ink, 0);

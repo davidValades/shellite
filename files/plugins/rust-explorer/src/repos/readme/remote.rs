@@ -25,6 +25,13 @@ fn web(raw: &str) -> Option<Site> {
     let address = address.rsplit('@').next()?;
     let (host, port) = address.split_once(':').unwrap_or((address, ""));
     let host = host.to_ascii_lowercase();
+    // Their names for SSH through the port of the web.
+    let host = match host.as_str() {
+        "ssh.github.com" => "github.com".to_owned(),
+        "altssh.gitlab.com" => "gitlab.com".to_owned(),
+        "altssh.bitbucket.org" => "bitbucket.org".to_owned(),
+        _ => host,
+    };
     if !host.contains('.') || host.split('.').any(|s| s.is_empty() || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) { return None; }
     let port = if !port.is_empty() && keep_port { format!(":{}", port.parse::<u16>().ok()?) } else { String::new() };
     let path = path.trim_end_matches('/');
@@ -68,7 +75,7 @@ mod tests {
     #[test]
     fn only_a_public_page() {
         for raw in ["https://ada:token@github.com/a/p.git?key=secret", "git@github.com:a/p.git",
-            "ssh://git@github.com:2222/a/p.git", "git://github.com/a/p.git", "https://token@github.com/a/p/#token"] {
+            "ssh://git@github.com:2222/a/p.git", "ssh://git@ssh.github.com:443/a/p.git", "git://github.com/a/p.git", "https://token@github.com/a/p/#token"] {
             let site = web(raw).unwrap();
             assert_eq!((site.label, site.url.as_str()), ("GitHub", "https://github.com/a/p"));
         }

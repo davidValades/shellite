@@ -275,6 +275,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     match m {
         WM_PAINT => paint_frame(h, |dc, r| PAGE.with_borrow(|p| SIDE.with_borrow(|s| draw(dc, r, p, s)))),
         WM_ERASEBKGND => return 1,
+        WM_SETCURSOR if SIDE.with_borrow(|s| matches!(s.hot, Some(Spot::Document(_)))) => { SetCursor(LoadCursorW(ptr::null_mut(), IDC_HAND)); return 1; }
         WM_TIMER if wp == SOON => { KillTimer(h, SOON); load(false); }
         WM_MOUSEMOVE | ui::WM_MOUSELEAVE => {
             let hot = if m == WM_MOUSEMOVE {

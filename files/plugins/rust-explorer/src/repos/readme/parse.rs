@@ -1,5 +1,6 @@
 //! Flat, bounded blocks. Attributes are data, never passed to a browser.
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use super::local::LIMIT;
 
 pub(super) const BOLD: u8 = 1;
 pub(super) const ITALIC: u8 = 2;
@@ -63,18 +64,23 @@ struct Builder {
     cell: usize,
     align: i32,
     suppress: Option<&'static str>,
+    /// The level of the heading that a picture interrupts.
+    resume: Option<u8>,
+    /// An HTML block arrives line by line, and a tag may go over several.
+    markup: String,
     count: usize,
     bytes: usize,
 }
 impl Builder {
     fn flush(&mut self) {
         let mut b = std::mem::take(&mut self.block);
-        if b.spans.is_empty() && matches!(b.kind, Kind::Text) { return; }
+        self.cell = 0;
+        let blank = b.spans.iter().all(|s| s.text.trim().is_empty());
+        if blank && !matches!(b.kind, Kind::Rule | Kind::Picture(..) | Kind::Row(..)) { return; }
         b.indent = self.lists.len().saturating_sub(1).min(5) as i32;
         b.quote = self.quotes > 0;
         b.align = self.align;
         self.doc.blocks.push(b);
-        self.cell = 0;
     }
     fn begin(&mut self, kind: Kind) {
         self.flush();
@@ -83,9 +89,14 @@ impl Builder {
     fn push(&mut self, text: &str, extra: u8) {
         if self.suppress.is_some() || text.is_empty() || self.doc.cut { return; }
         self.bytes += text.len();
-        if self.bytes > super::local::LIMIT || self.count >= 6000 || self.block.spans.len() >= 512 {
+        if self.bytes > LIMIT || self.count >= 20_000 {
             self.doc.cut = true;
             return;
+        }
+        // A paragraph of thousands of links is laid out in pieces.
+        if self.block.spans.len() >= 512 {
+            if matches!(self.block.kind, Kind::Row(..)) { return; }
+            self.flush();
         }
         let style = self.style | extra;
         if let Some(span) = self.block.spans.last_mut()
@@ -98,9 +109,9 @@ impl Builder {
     }
     fn link(&mut self, url: &str) {
         self.link = None;
-        if !url.is_empty() && url.len() <= 4096 && self.doc.links.len() < 1024 {
+        if !url.is_empty() && url.len() <= 4096 && self.doc.links.len() < 8192 {
             self.bytes += url.len();
-            if self.bytes > super::local::LIMIT { self.doc.cut = true; return; }
+            if self.bytes > LIMIT { self.doc.cut = true; return; }
             self.link = Some(self.doc.links.len());
             self.doc.links.push(url.to_owned());
         }
@@ -127,7 +138,7 @@ impl Builder {
             Tag::TableRow => self.begin(Kind::Row(self.columns, false)),
             Tag::Link { dest_url, .. } => self.link(&dest_url),
             Tag::Image { dest_url, .. } => {
-                if !matches!(self.block.kind, Kind::Row(..)) { self.begin(Kind::Picture(dest_url.to_string(), 0)); }
+                if !self.inline(&dest_url) { self.picture(&dest_url, 0); }
             }
             _ => {}
         }
@@ -138,14 +149,46 @@ impl Builder {
             TagEnd::Strong => self.style &= !BOLD,
             TagEnd::Strikethrough => self.style &= !STRIKE,
             TagEnd::Link => self.link = None,
-            TagEnd::Image if matches!(self.block.kind, Kind::Picture(..)) => self.flush(),
+            TagEnd::Image => self.pictured(),
             TagEnd::List(_) => { self.flush(); self.lists.pop(); }
             TagEnd::BlockQuote(_) => { self.flush(); self.quotes = self.quotes.saturating_sub(1); }
             TagEnd::TableCell => self.cell += 1,
             TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::CodeBlock | TagEnd::Item |
-            TagEnd::TableRow | TagEnd::TableHead | TagEnd::HtmlBlock => self.flush(),
+            TagEnd::TableRow | TagEnd::TableHead => self.flush(),
+            TagEnd::HtmlBlock => {
+                let all = std::mem::take(&mut self.markup);
+                self.html(&all);
+                self.flush();
+            }
             _ => {}
         }
+    }
+    /// A picture of the internet is not fetched. Its words stay in the line, so ten badges do not take ten lines.
+    fn inline(&self, source: &str) -> bool {
+        matches!(self.block.kind, Kind::Row(..)) || source.contains("://") || source.starts_with("//")
+    }
+    fn picture(&mut self, source: &str, width: i32) {
+        // A heading goes on after its picture.
+        self.resume = if let Kind::Heading(n) = self.block.kind { Some(n) } else { None };
+        self.begin(Kind::Picture(source.to_owned(), width));
+    }
+    fn pictured(&mut self) {
+        if !matches!(self.block.kind, Kind::Picture(..)) { return; }
+        self.flush();
+        if let Some(n) = self.resume.take() { self.block.kind = Kind::Heading(n); }
+    }
+    /// Text between tags: line ends are spaces there, and the usual entities are written out.
+    fn words(&mut self, s: &str) {
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            let c = if c.is_ascii_whitespace() { ' ' } else { c };
+            if c != ' ' || !out.ends_with(' ') { out.push(c); }
+        }
+        if out.contains('&') {
+            for (from, to) in [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&middot;", "·"), ("&amp;", "&")] { out = out.replace(from, to); }
+        }
+        let start = self.block.spans.last().is_none_or(|s| s.text.ends_with([' ', '\n']) || s.cell != self.cell);
+        self.push(if start { out.trim_start_matches(' ') } else { &out }, 0);
     }
     fn html(&mut self, mut s: &str) {
         while !s.is_empty() && !self.doc.cut {
@@ -155,8 +198,8 @@ impl Builder {
                 self.suppress = None;
                 continue;
             }
-            let Some((before, after)) = s.split_once('<') else { self.push(s.trim_end_matches('\n'), 0); break };
-            self.push(before, 0);
+            let Some((before, after)) = s.split_once('<') else { self.words(s); break };
+            self.words(before);
             if let Some(rest) = after.strip_prefix("!--") { self.suppress = Some("-->"); s = rest; continue; }
             let Some((element, rest)) = after.split_once('>') else { break };
             s = rest;
@@ -172,10 +215,11 @@ impl Builder {
                 "a" => { if close { self.link = None; } else { self.link(attr(attrs, "href")); } continue; }
                 "img" => {
                     let alt = attr(attrs, "alt");
-                    if matches!(self.block.kind, Kind::Row(..)) { self.push(alt, 0); continue; }
-                    self.begin(Kind::Picture(attr(attrs, "src").to_owned(), attr(attrs, "width").parse::<i32>().unwrap_or(0).clamp(0, 2048)));
+                    let source = attr(attrs, "src");
+                    if self.inline(source) { self.push(alt, 0); continue; }
+                    self.picture(source, attr(attrs, "width").trim_end_matches("px").parse::<i32>().unwrap_or(0).clamp(0, 2048));
                     self.push(alt, 0);
-                    self.flush();
+                    self.pictured();
                     continue;
                 }
                 n @ ("p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
@@ -184,7 +228,10 @@ impl Builder {
                     if !close && n != "p" { self.block.kind = Kind::Heading(n.as_bytes()[1] - b'0'); }
                     continue;
                 }
-                "kbd" => CODE,
+                "li" => { self.flush(); if !close { self.push("• ", BOLD); } continue; }
+                "div" | "center" | "ul" | "ol" | "table" | "tr" | "details" | "summary" | "blockquote" | "pre" | "hr" | "dt" | "dd" => { self.flush(); continue; }
+                "td" | "th" => { self.push("  ", 0); continue; }
+                "kbd" | "code" => CODE,
                 "b" | "strong" => BOLD,
                 "i" | "em" => ITALIC,
                 "sub" => SUB,
@@ -202,7 +249,8 @@ fn attr<'a>(mut attrs: &'a str, wanted: &str) -> &'a str {
         let (v, tail) = if let Some(q @ ('"' | '\'')) = value.chars().next() {
             value[1..].split_once(q).unwrap_or(("", ""))
         } else { value.split_once(char::is_whitespace).unwrap_or((value, "")) };
-        if key.trim().eq_ignore_ascii_case(wanted) { return v; }
+        // Attributes without a value may stand before it.
+        if key.split_whitespace().next_back().is_some_and(|k| k.eq_ignore_ascii_case(wanted)) { return v; }
         attrs = tail;
     }
     ""
@@ -215,13 +263,14 @@ pub(super) fn parse(text: &str, cut: bool, cancelled: &dyn Fn() -> bool) -> Docu
     let mut budget = 0;
     let end = text.bytes().position(|c| {
         if b"\n[]<>*_~$`|".contains(&c) { budget += 1; }
-        budget > 14000
+        budget > 60_000
     }).unwrap_or(text.len());
     let mut depth = 0usize;
     for event in Parser::new_ext(&text[..end], opts) {
-        if cancelled() || b.doc.cut || b.doc.blocks.len() >= 2400 || depth > 64 { b.doc.cut = true; break; }
+        if cancelled() || b.doc.cut || b.doc.blocks.len() >= 12_000 || depth > 64 { b.doc.cut = true; break; }
         match event {
-            Event::Html(s) | Event::InlineHtml(s) => b.html(&s),
+            Event::Html(s) => b.markup.push_str(&s),
+            Event::InlineHtml(s) => b.html(&s),
             _ if b.suppress.is_some() => {}
             Event::Start(t) => { depth += 1; b.start(t); }
             Event::End(t) => { depth = depth.saturating_sub(1); b.end(t); }
@@ -255,6 +304,34 @@ mod tests {
         assert!(d.blocks.iter().any(|b| matches!(b.kind, Kind::Row(2, false))));
         assert!(d.blocks.iter().any(|b| b.align == 1));
         assert!(!d.blocks.iter().flat_map(|b| &b.spans).any(|s| s.text.contains("secret")));
+    }
+
+    fn plain(d: &Document) -> Vec<String> { d.blocks.iter().map(|b| b.spans.iter().map(|s| s.text.as_str()).collect()).collect() }
+
+    #[test]
+    fn a_tag_over_several_lines_and_words_between_tags() {
+        let d = parse("<p align=\"center\">\n  <img hidden\n    src=\"docs/a.png\"\n    width=\"160\"\n    alt=\"A crab\">\n</p>\n<div>One\ntwo &amp; <b>three</b></div>\n", false, &|| false);
+        assert!(matches!(&d.blocks[0].kind, Kind::Picture(s, 160) if s == "docs/a.png"), "{:?}", d.blocks[0].kind);
+        assert_eq!(d.blocks[0].align, 1);
+        assert_eq!(plain(&d), ["A crab", "One two & three"]);
+    }
+
+    #[test]
+    fn badges_stay_in_one_line_and_a_heading_goes_on_after_its_picture() {
+        let d = parse("[![build](https://x.org/a.svg)](https://x.org) [![docs](https://x.org/b.svg)](https://y.org)\n\n# ![logo](logo.png) Name\n", false, &|| false);
+        assert_eq!(plain(&d), ["build docs", "logo", " Name"]);
+        assert_eq!(d.links.len(), 2);
+        assert_eq!(d.heading("name"), Some(2));
+    }
+
+    #[test]
+    fn a_long_document_is_whole_and_a_long_paragraph_is_split() {
+        let list = "- [thing](https://x.org/a_b) does *something*\n".repeat(3000);
+        let d = parse(&list, false, &|| false);
+        assert!(!d.cut);
+        assert_eq!(d.blocks.len(), 3000);
+        let d = parse(&"[a](b) ".repeat(2000), false, &|| false);
+        assert!(!d.cut && d.blocks.len() > 1 && d.blocks.iter().all(|b| b.spans.len() <= 512));
     }
 
     #[test]

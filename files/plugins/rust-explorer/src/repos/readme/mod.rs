@@ -12,7 +12,7 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Action { Readme, Branches, Site, Link(usize), Copy(usize), Back, Editor }
 
-pub(crate) struct Book { path: PathBuf, document: Document }
+pub(crate) struct Book { path: PathBuf, print: u64, document: Document }
 pub(crate) enum Reply {
     Home(Option<PathBuf>, Option<Book>),
     Site(Option<remote::Site>),
@@ -47,7 +47,8 @@ fn book(root: &Path, path: &Path, stop: &dyn Fn() -> bool) -> Option<Book> {
     let (text, cut) = local::read(root, path)?;
     if stop() || text.trim().is_empty() { return None; }
     let document = parse::parse(&text, cut, stop);
-    (!stop() && (document.cut || !document.blocks.is_empty())).then(|| Book { path: path.into(), document })
+    let print = { let mut h = std::hash::DefaultHasher::new(); std::hash::Hash::hash(&text, &mut h); std::hash::Hasher::finish(&h) };
+    (!stop() && (document.cut || !document.blocks.is_empty())).then(|| Book { path: path.into(), print, document })
 }
 
 fn preference() -> PathBuf { place_file().with_file_name("git-pane-branches") }
@@ -112,9 +113,14 @@ impl Reader {
                 let nested = !self.back.is_empty() && self.home == home && book.is_some();
                 self.home = home;
                 if !nested {
-                    let same = self.book.as_ref().zip(book.as_ref()).is_some_and(|(a, b)| a.path == b.path);
-                    let old = self.view.take();
-                    if same { self.view.get_mut().first = old.first; self.view.get_mut().offset = old.offset; }
+                    let pair = self.book.as_ref().zip(book.as_ref()).filter(|(a, b)| a.path == b.path);
+                    // The window came to the front and nothing has changed: its pictures must not blink.
+                    if pair.is_some_and(|(a, b)| a.print == b.print) { self.view.get_mut().pending = None; }
+                    else {
+                        let same = pair.is_some();
+                        let old = self.view.take();
+                        if same { self.view.get_mut().first = old.first; self.view.get_mut().offset = old.offset; }
+                    }
                     self.book = book;
                     self.back.clear();
                 } else { self.view.get_mut().pending = None; }
