@@ -38,8 +38,10 @@ struct Viewport {
     hits: Vec<(RECT, Action)>,
     images: HashMap<usize, Option<image::Pixels>>,
     heights: HashMap<usize, i32>,
+    /// Of the blocks in sight: measuring their words takes longer than drawing them.
+    layouts: HashMap<usize, view::Layout>,
     pending: Option<usize>,
-    layout: (i32, i32, u32),
+    layout: (i32, i32, u32, &'static str),
     wheel: i32,
 }
 

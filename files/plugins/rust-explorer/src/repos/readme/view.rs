@@ -73,8 +73,8 @@ impl Reader {
         let v = &mut *self.view.borrow_mut();
         let saved = SaveDC(dc);
         let bg = ui::listbg();
-        let key = (area.right - area.left, sc(100), bg);
-        if key != v.layout { v.images.clear(); v.heights.clear(); v.layout = key; }
+        let key = (area.right - area.left, sc(100), bg, ui_face());
+        if key != v.layout { v.images.clear(); v.heights.clear(); v.layouts.clear(); v.layout = key; }
         if page.document.cut {
             font(dc, 12, true);
             let line = rc(area.left, area.top, area.right, area.top + sc(24));
@@ -96,17 +96,22 @@ impl Reader {
     }
 }
 
-struct Piece<'a> {
-    text: &'a str,
+/// Some words of a span, or the room of a tab, which has none.
+struct Piece {
+    span: usize,
+    from: u32,
+    to: u32,
     x: i32,
     y: i32,
     width: i32,
     band: i32,
     style: u8,
-    link: Option<usize>,
 }
-struct Layout<'a> {
-    pieces: Vec<Piece<'a>>,
+impl Piece {
+    fn text<'a>(&self, b: &'a Block) -> &'a str { &b.spans[self.span].text[self.from as usize..self.to as usize] }
+}
+pub(super) struct Layout {
+    pieces: Vec<Piece>,
     height: i32,
     line: i32,
     px: i32,
@@ -140,8 +145,14 @@ unsafe fn fit(dc: HDC, s: &str, room: i32) -> usize {
     lo
 }
 
-impl<'a> Layout<'a> {
-    unsafe fn build(dc: HDC, b: &'a Block, room: i32) -> Self {
+/// Letters that all have the same width in Consolas, so that a line of them need not be measured.
+fn fixed(c: char) -> bool {
+    matches!(c, ' '..='~' | '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{17f}' | '\u{391}'..='\u{3a1}' | '\u{3a3}'..='\u{3c9}' | '\u{410}'..='\u{44f}')
+}
+
+impl Layout {
+    unsafe fn build(dc: HDC, b: &Block, room: i32) -> Self {
+        let code = matches!(b.kind, Kind::Code);
         let px = match b.kind {
             Kind::Heading(1) => 25, Kind::Heading(2) => 20, Kind::Heading(_) => 17, Kind::Code => 13, _ => 14,
         };
@@ -153,11 +164,13 @@ impl<'a> Layout<'a> {
         let cell_w = room / cols as i32;
         let pad = match b.kind { Kind::Code => sc(10), Kind::Row(..) => sc(6), _ => 0 };
         let limit = (cell_w - pad * 2).max(1);
-        let mut pieces: Vec<Piece<'_>> = Vec::new();
+        let mut pieces: Vec<Piece> = Vec::new();
         let mut row_height = line + 2 * pad;
         let (mut x, mut y, mut cell) = (0, 0, 0);
         let mut rows = vec![0usize];
-        for span in &b.spans {
+        // Measuring is what takes time, so a document that needs a lot of it ends sooner.
+        let mut effort = 64_000;
+        for (index, span) in b.spans.iter().enumerate() {
             if span.cell != cell { cell = span.cell; x = 0; y = 0; }
             let mut style = span.style;
             match b.kind {
@@ -166,10 +179,10 @@ impl<'a> Layout<'a> {
                 _ => {}
             }
             select(dc, px, style);
-            // Consolas: a line of plain characters need not be measured. Long listings stay quick.
-            let advance = if matches!(b.kind, Kind::Code) { width(dc, "00000000") } else { 0 };
+            // Of eight letters. Long listings stay quick without measuring each line.
+            let advance = if code { width(dc, "00000000").max(8) } else { 0 };
             let mut s = span.text.as_str();
-            while !s.is_empty() && pieces.len() < 16_000 {
+            while !s.is_empty() && effort > 0 {
                 if let Some(rest) = s.strip_prefix('\n') {
                     s = rest;
                     x = 0;
@@ -177,24 +190,40 @@ impl<'a> Layout<'a> {
                     rows.push(pieces.len());
                     continue;
                 }
-                let inline = style & CODE != 0 && !matches!(b.kind, Kind::Code);
+                let from = (span.text.len() - s.len()) as u32;
+                if let Some(rest) = s.strip_prefix('\t').filter(|_| code) {
+                    let stop = advance / 2;
+                    let len = stop - x % stop;
+                    pieces.push(Piece { span: index, from, to: from, x: pad + x, y: y + pad, width: len.min((limit - x).max(0)), band: 0, style });
+                    x += len;
+                    effort -= 1;
+                    s = rest;
+                    continue;
+                }
+                let inline = style & CODE != 0 && !code;
                 let margin = if inline { sc(3) } else { 0 };
-                let part = s[..s.floor_char_boundary(s.len().min(512))].split('\n').next().unwrap_or("");
-                let plain = advance > 0 && part.len() < 4096 && part.bytes().all(|c| (b' '..=b'~').contains(&c));
-                let known = (part.len() as i32 * advance + 7) / 8;
-                let known = (plain && known <= limit - x).then_some(known);
-                let mut n = if known.is_some() { part.len() } else { fit(dc, part, limit - x - 2 * margin) };
-                if n < part.len() {
+                let part = s[..s.floor_char_boundary(s.len().min(512))].split(|c| c == '\n' || code && c == '\t').next().unwrap_or("");
+                let plain = code && part.chars().all(fixed);
+                let mut n = if plain {
+                    let letters = ((limit - x).max(0) * 8 / advance) as usize;
+                    part.char_indices().nth(letters).map_or(part.len(), |(i, _)| i)
+                } else { fit(dc, part, limit - x - 2 * margin) };
+                // A space that no longer fits ends its line: it must not start the next one.
+                let hangs = !code && !inline && part[n..].starts_with(' ');
+                if hangs { n += 1; }
+                else if n < part.len() {
                     // Code keeps its indentation: only a space far enough to the right ends a line there.
-                    if let Some(space) = part[..n].rfind(' ').filter(|&s| !matches!(b.kind, Kind::Code) || s * 2 > n) { n = space + 1; }
-                    else if x > 0 && !matches!(b.kind, Kind::Code) { n = 0; }
+                    if let Some(space) = part[..n].rfind(' ').filter(|&s| !code || s * 2 > n) { n = space + 1; }
+                    else if x > 0 && !code { n = 0; }
                 }
                 if n == 0 && x > 0 { x = 0; y += line; rows.push(pieces.len()); continue; }
                 if n == 0 { n = part.ceil_char_boundary(1); }
+                effort -= if plain { 1 } else { 4 };
                 let word = &part[..n];
-                let len = known.unwrap_or_else(|| width(dc, word) + 2 * margin);
-                pieces.push(Piece { text: word, x: (cell % cols) as i32 * cell_w + pad + x, y: y + pad,
-                    width: len, band: (cell / cols) as i32, style, link: span.link });
+                let len = if plain { (word.chars().count() as i32 * advance + 7) / 8 } else { width(dc, word) + 2 * margin };
+                let len = if hangs { len.min((limit - x).max(0)) } else { len };
+                pieces.push(Piece { span: index, from, to: from + n as u32, x: (cell % cols) as i32 * cell_w + pad + x, y: y + pad,
+                    width: len, band: (cell / cols) as i32, style });
                 x += len;
                 s = &s[n..];
                 if n < part.len() { x = 0; y += line; rows.push(pieces.len()); }
@@ -259,10 +288,47 @@ fn long_code_keeps_its_indentation() {
         let dc = CreateCompatibleDC(ptr::null_mut());
         ui::set_dpi(96);
         let layout = Layout::build(dc, &doc.blocks[0], sc(300 - 36));
-        assert!(layout.pieces[0].text.starts_with("    first_word("), "{:?}", layout.pieces[0].text);
-        assert_eq!(layout.pieces.last().map(|p| p.text), Some("last"));
-        assert_eq!(layout.pieces.iter().map(|p| p.text).collect::<String>().len(), doc.blocks[0].spans[0].text.len() - 1);
+        assert!(layout.pieces[0].text(&doc.blocks[0]).starts_with("    first_word("), "{:?}", layout.pieces[0].text(&doc.blocks[0]));
+        assert_eq!(layout.pieces.last().map(|p| p.text(&doc.blocks[0])), Some("last"));
+        assert_eq!(layout.pieces.iter().map(|p| p.text(&doc.blocks[0])).collect::<String>().len(), doc.blocks[0].spans[0].text.len() - 1);
         assert!(layout.height <= layout.pieces.last().unwrap().y + layout.line + sc(10 + 31)); // nothing below the last line
+        DeleteDC(dc);
+    }
+}
+
+#[test]
+fn tabs_and_accents_in_code_are_laid_out_without_measuring() {
+    let doc = parse::parse("```\n\tif a {\n\t\t// año, ветка\n\t}\n```", false, &|| false);
+    let b = &doc.blocks[0];
+    unsafe {
+        let dc = CreateCompatibleDC(ptr::null_mut());
+        ui::set_dpi(96);
+        let layout = Layout::build(dc, b, sc(264));
+        let words: Vec<_> = layout.pieces.iter().filter(|p| p.from < p.to).collect();
+        assert_eq!(words.iter().map(|p| p.text(b)).collect::<Vec<_>>(), ["if a {", "// año, ветка", "}"]);
+        assert!(words[1].x > words[0].x && words[2].x == words[0].x && words[0].x > sc(10));
+        select(dc, 13, CODE);
+        assert!((words[1].width - width(dc, words[1].text(b))).abs() <= 2);
+        DeleteDC(dc);
+    }
+}
+
+#[test]
+fn no_line_of_text_starts_with_a_space() {
+    let doc = parse::parse("Opens the project in **one** new window, and *another* one with a [longer name](a.md) after it\n\n| Order | What it does |\n|---|---|\n| open | Opens the project in a new window |", false, &|| false);
+    unsafe {
+        let dc = CreateCompatibleDC(ptr::null_mut());
+        ui::set_dpi(96);
+        for block in &doc.blocks {
+            for room in sc(64)..sc(264) {
+                let layout = Layout::build(dc, block, room);
+                assert_eq!(layout.pieces.iter().map(|p| p.text(block)).collect::<String>(), block.spans.iter().map(|s| s.text.as_str()).collect::<String>());
+                assert!(layout.pieces.iter().all(|p| p.x + p.width <= room));
+                for p in layout.pieces.windows(2).filter(|p| p[1].y > p[0].y) {
+                    assert!(!p[1].text(block).starts_with(' '), "{room}: {:?}", p[1].text(block));
+                }
+            }
+        }
         DeleteDC(dc);
     }
 }
@@ -275,8 +341,9 @@ impl Viewport {
         while self.offset < 0 && self.first > 0 {
             self.first -= 1;
             let block = &blocks[self.first];
-            self.offset += self.heights.get(&self.first).map_or_else(
-                || Layout::build(dc, block, area.right - area.left - inset(block)).height, |h| h + sc(10));
+            self.offset += if let Some(h) = self.heights.get(&self.first) { h + sc(10) } else {
+                self.layouts.entry(self.first).or_insert_with(|| Layout::build(dc, block, area.right - area.left - inset(block))).height
+            };
         }
         self.offset = self.offset.max(0);
         let mut y = area.top + sc(10) - self.offset;
@@ -286,7 +353,7 @@ impl Viewport {
             if y >= area.bottom { break; }
             let left = area.left + inset(block);
             let room = area.right - left;
-            let layout = Layout::build(dc, block, room);
+            let layout = self.layouts.remove(&i).unwrap_or_else(|| Layout::build(dc, block, room));
             let height = self.heights.get(&i).map_or(layout.height, |h| h + sc(10));
             if y + height <= area.top && i + 1 < blocks.len() {
                 self.first = i + 1;
@@ -324,10 +391,12 @@ impl Viewport {
                 }
             }
             if !picture { self.block(dc, rc(left, y, area.right, y + layout.height), area, block, &layout, i); }
+            self.layouts.insert(i, layout);
             y += height;
         }
         self.bottom = last + 1 == blocks.len() && y <= area.bottom;
         self.images.retain(|i, _| (self.first..=last).contains(i));
+        self.layouts.retain(|i, _| (self.first..=last).contains(i));
         if self.pending.is_none() && let Some((id, url, w)) = missing {
             let used: usize = self.images.values().flatten().map(|p| p.data.len()).sum();
             let budget = image::BUDGET.saturating_sub(used);
@@ -350,7 +419,7 @@ impl Viewport {
         fill(dc, rc(area.right + sc(13), y, area.right + sc(16), y + size), mix(ui::listbg(), pal().text, 0.25), sc(3));
     }
 
-    unsafe fn block(&mut self, dc: HDC, b: RECT, area: RECT, block: &Block, layout: &Layout<'_>, index: usize) {
+    unsafe fn block(&mut self, dc: HDC, b: RECT, area: RECT, block: &Block, layout: &Layout, index: usize) {
         let bg = ui::listbg();
         let shade = mix(bg, pal().text, 0.06);
         let edge = mix(bg, pal().text, 0.17);
@@ -386,7 +455,8 @@ impl Viewport {
         }
         for p in &layout.pieces {
             let mut y = top + p.y;
-            if y >= area.bottom || y + layout.line <= area.top { continue; }
+            if p.from == p.to || y >= area.bottom || y + layout.line <= area.top { continue; }
+            let target = block.spans[p.span].link;
             if p.style & SUB != 0 { y += sc(3); }
             if p.style & SUP != 0 { y -= sc(3); }
             let x = b.left + p.x;
@@ -395,14 +465,14 @@ impl Viewport {
                 fill(dc, r, mix(bg, pal().text, 0.10), sc(5));
                 r.left += sc(3);
             }
-            let ink = if p.link.is_some() { blue() } else if block.quote { pal().dim } else { pal().text };
+            let ink = if target.is_some() { blue() } else if block.quote { pal().dim } else { pal().text };
             select(dc, layout.px, p.style);
-            dwrite::draw_text_clipped(dc, p.text, r, clip(r, area), ink, FLAGS);
+            dwrite::draw_text_clipped(dc, p.text(block), r, clip(r, area), ink, FLAGS);
             if p.style & STRIKE != 0 {
                 let middle = y + layout.line / 2;
                 fill(dc, rc(x, middle, r.right, middle + 1), ink, 0);
             }
-            if let Some(link) = p.link { self.hits.push((clip(r, area), Action::Link(link))); }
+            if let Some(link) = target { self.hits.push((clip(r, area), Action::Link(link))); }
         }
     }
 }
