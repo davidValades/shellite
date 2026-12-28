@@ -29,6 +29,9 @@ those who use Shellite: what they will notice, in plain words.
 - The same goes for what is too large for the recycle bin, for a new name that is taken, for dragging with the right button, for the
   checksum of a file, for shutting down and for removing Shellite.
 - Icons move a little when the pointer is over them, in the bar, its panels and the folders. *Settings → Appearance → Motion* turns that off.
+- *Clean…* in the memory panel lists the open programs. It closes those you tick, as their X would, and says how much memory came free. It
+  never forces a program to close: one that asks whether to save stays open, and you are told. It deletes no files, and remembers what you
+  ticked.
 
 ### Changed
 
