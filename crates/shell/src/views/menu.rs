@@ -94,12 +94,39 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
+                i(g::WINDOW, tr("Desktop widgets"), Act::Open(What::Menu(Menu::DesktopWidgets))),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::TaskManager),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
                 None,
                 i(g::CLOSE, tr("Quit"), Act::Quit),
             ]);
+            v
+        }
+        Menu::DesktopWidgets => {
+            use smooth_core::widgets::{ServiceKind, TileSize, TileStyle};
+            use smooth_platform::desk_widgets::{self, Command as WCmd};
+            let mut v = vec![];
+            if !st.cfg.general.desktop_widgets {
+                v.push(i(g::ADD, tr("Desktop widgets"), Act::Set(std::rc::Rc::new(|c: &mut smooth_core::config::Config| c.general.desktop_widgets = true))));
+                return v;
+            }
+            let w = desk_widgets::summary();
+            for (kind, on) in [(ServiceKind::Mail, w.mail), (ServiceKind::GitHub, w.github), (ServiceKind::Calendar, w.calendar)] {
+                v.push(i(if on { g::CHECK } else { NONE }, kind.label(), Act::DesktopWidget(WCmd::ToggleKind(kind, !on))));
+            }
+            v.push(None);
+            for sz in TileSize::ALL {
+                v.push(i(if w.size == sz { g::CHECK } else { NONE }, &format!("{} · {}", tr("Size"), sz.label()), Act::DesktopWidget(WCmd::SetSize(sz))));
+            }
+            v.push(None);
+            for st_opt in TileStyle::ALL {
+                v.push(i(if w.style == st_opt { g::CHECK } else { NONE }, &format!("{} · {}", tr("Style"), st_opt.label()), Act::DesktopWidget(WCmd::SetStyle(st_opt))));
+            }
+            v.push(None);
+            v.push(i(if w.show_label { g::CHECK } else { NONE }, tr("Show names"), Act::DesktopWidget(WCmd::SetLabels(!w.show_label))));
+            v.push(None);
+            v.push(i(g::CLOSE, tr("Hide icons"), Act::Set(std::rc::Rc::new(|c: &mut smooth_core::config::Config| c.general.desktop_widgets = false))));
             v
         }
         Menu::Language => {

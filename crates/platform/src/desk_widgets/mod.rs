@@ -1,5 +1,5 @@
-//! Optional desktop companion to IShellView. Files remain owned by the shell view.
-//! Only the bounded set of account shortcuts and the open panel have child controls.
+//! Optional desktop companion to IShellView and layered per-pixel-alpha desktop widgets.
+//! Files remain owned by the shell view; widgets use Direct2D + UpdateLayeredWindow with zero idle polling.
 mod input;
 mod paint;
 #[cfg(test)]
@@ -9,16 +9,16 @@ use smooth_core::{
     i18n::tr,
     session::Arrangements,
     store,
-    widgets::{self, Area, Layout, Point, Row, Service},
+    widgets::{self, Area, Layout, Point, Row, Service, ServiceKind, TileSize, TileStyle},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicIsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
-        Arc,
+        Arc, Mutex,
     },
 };
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -36,10 +36,152 @@ const READY: u32 = WM_APP + 0x531;
 const SYNC: u32 = READY + 1;
 const SAVE: u32 = READY + 2;
 const RETHEME: u32 = READY + 3;
+const CMD: u32 = READY + 4;
 const RECONCILE: usize = 0x539;
 const SUB: usize = 0x425;
+
 static COMPANION: AtomicIsize = AtomicIsize::new(0);
-thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
+static ACTIVE_ROOT: AtomicIsize = AtomicIsize::new(0);
+static SUMMARY: Mutex<Option<Summary>> = Mutex::new(None);
+static PENDING_CMDS: Mutex<Vec<Command>> = Mutex::new(Vec::new());
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+    static MENU_SIGNS: RefCell<Vec<(u32, char)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Live summary read by Settings and the bar menu with zero disk I/O while running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Summary {
+    pub mail: bool,
+    pub github: bool,
+    pub calendar: bool,
+    pub size: TileSize,
+    pub style: TileStyle,
+    pub show_label: bool,
+    pub hidden: bool,
+}
+
+impl Default for Summary {
+    fn default() -> Self {
+        Self { mail: true, github: true, calendar: true, size: TileSize::Medium, style: TileStyle::Clean, show_label: true, hidden: false }
+    }
+}
+
+impl Summary {
+    fn from_layout(data: &Layout) -> Self {
+        Self {
+            mail: data.has_visible(ServiceKind::Mail),
+            github: data.has_visible(ServiceKind::GitHub),
+            calendar: data.has_visible(ServiceKind::Calendar),
+            size: data.size,
+            style: data.style,
+            show_label: data.show_label,
+            hidden: data.hidden,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    ToggleKind(ServiceKind, bool),
+    SetSize(TileSize),
+    SetStyle(TileStyle),
+    SetLabels(bool),
+    SetHidden(bool),
+}
+
+pub fn summary() -> Summary {
+    if let Ok(guard) = SUMMARY.lock() {
+        if let Some(s) = guard.as_ref() {
+            return s.clone();
+        }
+    }
+    let path = util::data_dir().join("desktop-native-v1.json");
+    let data = settings(&path, false).unwrap_or_else(default_widgets);
+    let data = if !data.initialized && data.accounts.is_empty() { default_widgets() } else { data };
+    let s = Summary::from_layout(&data);
+    if let Ok(mut guard) = SUMMARY.lock() {
+        *guard = Some(s.clone());
+    }
+    s
+}
+
+pub fn send_command(cmd: Command) {
+    let target = {
+        let c = util::hwnd(COMPANION.load(Ordering::SeqCst));
+        if !c.is_invalid() {
+            c
+        } else {
+            util::hwnd(ACTIVE_ROOT.load(Ordering::SeqCst))
+        }
+    };
+    if !target.is_invalid() {
+        if let Ok(mut guard) = SUMMARY.lock() {
+            if let Some(s) = guard.as_mut() {
+                match cmd {
+                    Command::ToggleKind(ServiceKind::Mail, on) => {
+                        s.mail = on;
+                        if on {
+                            s.hidden = false;
+                        }
+                    }
+                    Command::ToggleKind(ServiceKind::GitHub, on) => {
+                        s.github = on;
+                        if on {
+                            s.hidden = false;
+                        }
+                    }
+                    Command::ToggleKind(ServiceKind::Calendar, on) => {
+                        s.calendar = on;
+                        if on {
+                            s.hidden = false;
+                        }
+                    }
+                    Command::SetSize(sz) => s.size = sz,
+                    Command::SetStyle(st) => s.style = st,
+                    Command::SetLabels(on) => s.show_label = on,
+                    Command::SetHidden(h) => s.hidden = h,
+                }
+            }
+        }
+        if let Ok(mut q) = PENDING_CMDS.lock() {
+            q.push(cmd);
+        }
+        post(target, CMD);
+        return;
+    }
+    // Widgets layer is currently off: apply directly to the saved layout so turning it on reflects the choice.
+    let path = util::data_dir().join("desktop-native-v1.json");
+    let mut data = settings(&path, false).unwrap_or_default();
+    if !data.initialized && data.accounts.is_empty() {
+        data = default_widgets();
+    }
+    apply_layout_cmd(&mut data, cmd);
+    let _ = store::save(&path, &data);
+    publish_summary(&data);
+}
+
+fn publish_summary(data: &Layout) {
+    if let Ok(mut guard) = SUMMARY.lock() {
+        *guard = Some(Summary::from_layout(data));
+    }
+}
+
+fn apply_layout_cmd(data: &mut Layout, cmd: Command) {
+    match cmd {
+        Command::ToggleKind(kind, on) => data.set_kind_visible(kind, on),
+        Command::SetSize(size) => data.set_global_size(size),
+        Command::SetStyle(style) => data.set_global_style(style),
+        Command::SetLabels(on) => data.set_global_label(on),
+        Command::SetHidden(hidden) => {
+            data.initialized = true;
+            data.hidden = hidden;
+        }
+    }
+}
+
 fn with<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
     APP.with(|a| Some(f(a.try_borrow_mut().ok()?.as_mut()?)))
 }
@@ -48,6 +190,7 @@ fn post(root: HWND, msg: u32) {
         let _ = PostMessageW(Some(root), msg, WPARAM(0), LPARAM(0));
     }
 }
+
 #[derive(Default)]
 struct Panel {
     id: u32,
@@ -56,7 +199,9 @@ struct Panel {
     index: Option<usize>,
     status: String,
     linking: bool,
+    scroll: f32,
 }
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Close,
@@ -69,6 +214,8 @@ enum Action {
     Visit,
     Nothing,
 }
+
+#[derive(Clone)]
 struct Button {
     action: Action,
     area: Area,
@@ -76,24 +223,32 @@ struct Button {
     active: bool,
     row: Option<Row>,
 }
+
 enum Part {
     Tile(u32),
     Panel,
     Button(Button),
-    Body,
 }
+
 struct Control {
     h: HWND,
     part: Part,
     area: Area,
 }
+
 struct Gesture {
     id: u32,
     start: Point,
+    grab: Point,
     guide: Option<Area>,
+    guide_state: paint::DropState,
+    ghost_win: HWND,
+    guide_win: HWND,
+    ghost_dpi: i32,
     initial: BTreeSet<u32>,
     modified: bool,
 }
+
 enum Reply {
     Settings(Option<Layout>, Arrangements),
     Code(u64, String),
@@ -102,10 +257,12 @@ enum Reply {
     Forgot(u32, bool),
     Failed,
 }
+
 enum Job {
     Read(u64, u32, Service, bool, bool, Arc<AtomicBool>),
     Forget(u32),
 }
+
 struct App {
     root: HWND,
     icons: Option<Icons>,
@@ -119,7 +276,7 @@ struct App {
     contrast: bool,
     look: shellite_look::Look,
     stock: Vec<HICON>,
-    cache: paint::Cache,
+    d2d: Option<paint::D2d>,
     areas: Vec<Area>,
     key: String,
     legacy: Arrangements,
@@ -128,11 +285,16 @@ struct App {
     data: Layout,
     cells: BTreeMap<u32, Area>,
     selected: BTreeSet<u32>,
+    hover_tile: Option<u32>,
     gesture: Option<Gesture>,
     panel: Panel,
+    panel_win: HWND,
+    panel_buttons: Vec<Button>,
+    panel_focus: Option<Action>,
     controls: Vec<Control>,
     font: HFONT,
     hot: Option<Action>,
+    pressed_action: Option<Action>,
     serial: u64,
     cancel: Arc<AtomicBool>,
     jobs: Option<SyncSender<Job>>,
@@ -141,9 +303,22 @@ struct App {
     loaded: bool,
     dirty: bool,
 }
+
 impl Drop for App {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        self.destroy_drag_overlays();
+        if !self.panel_win.is_invalid() {
+            unsafe {
+                let _ = DestroyWindow(self.panel_win);
+            }
+            self.panel_win = HWND::default();
+        }
+        for c in self.controls.drain(..) {
+            unsafe {
+                let _ = DestroyWindow(c.h);
+            }
+        }
         unsafe {
             for h in self.stock.drain(..) {
                 let _ = DestroyIcon(h);
@@ -152,13 +327,16 @@ impl Drop for App {
         }
     }
 }
+
 fn default_widgets() -> Layout {
     let mut data = Layout::default();
     for s in [Service::Gmail, Service::GitHub, Service::GoogleCalendar] {
         let _ = data.add(s);
     }
+    data.initialized = true;
     data
 }
+
 fn sample() -> Layout {
     let mut data = default_widgets();
     for a in data.accounts.values_mut() {
@@ -166,9 +344,17 @@ fn sample() -> Layout {
     }
     data
 }
+
 fn settings(path: &std::path::Path, demo: bool) -> Option<Layout> {
     let data: Layout = match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).ok()?,
+        Ok(bytes) => {
+            let mut l: Layout = serde_json::from_slice(&bytes).ok()?;
+            // Existing saved layouts from earlier versions already chose their widgets.
+            if !l.accounts.is_empty() || !l.cells.is_empty() {
+                l.initialized = true;
+            }
+            l
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if demo {
                 sample()
@@ -180,10 +366,12 @@ fn settings(path: &std::path::Path, demo: bool) -> Option<Layout> {
     };
     (data.accounts.len() <= 32 && data.accounts.keys().all(|i| *i > 3 && *i <= data.next)).then_some(data)
 }
+
 impl App {
     fn new(root: HWND, icons: Option<Icons>, light: bool) -> Self {
         Self::with_mode(root, icons, light, false)
     }
+
     fn with_mode(root: HWND, icons: Option<Icons>, light: bool, companion: bool) -> Self {
         let (tx, answers) = mpsc::channel();
         let demo = icons.is_none() && !companion;
@@ -222,7 +410,7 @@ impl App {
             contrast,
             look: paint::palette(light, contrast),
             stock,
-            cache: Default::default(),
+            d2d: paint::D2d::new().ok(),
             areas: vec![],
             key: String::new(),
             legacy: Default::default(),
@@ -231,11 +419,16 @@ impl App {
             data: Layout::default(),
             cells: Default::default(),
             selected: Default::default(),
+            hover_tile: None,
             gesture: None,
             panel: Panel::default(),
+            panel_win: HWND::default(),
+            panel_buttons: vec![],
+            panel_focus: None,
             controls: vec![],
             font: HFONT::default(),
             hot: None,
+            pressed_action: None,
             serial: 0,
             cancel: Default::default(),
             jobs: None,
@@ -301,35 +494,76 @@ impl App {
         }
         app
     }
+
+    pub(super) fn to_screen(&self, p: Point) -> Point {
+        if self.companion {
+            unsafe { (p.0 + GetSystemMetrics(SM_XVIRTUALSCREEN), p.1 + GetSystemMetrics(SM_YVIRTUALSCREEN)) }
+        } else {
+            let mut pt = POINT { x: p.0, y: p.1 };
+            unsafe {
+                let _ = ClientToScreen(self.root, &mut pt);
+            }
+            (pt.x, pt.y)
+        }
+    }
+
+    pub(super) fn to_client(&self, p: Point) -> Point {
+        if self.companion {
+            unsafe { (p.0 - GetSystemMetrics(SM_XVIRTUALSCREEN), p.1 - GetSystemMetrics(SM_YVIRTUALSCREEN)) }
+        } else {
+            let mut pt = POINT { x: p.0, y: p.1 };
+            unsafe {
+                let _ = ScreenToClient(self.root, &mut pt);
+            }
+            (pt.x, pt.y)
+        }
+    }
+
     fn save(&mut self) {
+        if !self.demo {
+            publish_summary(&self.data);
+        }
         if let Some(tx) = &self.writes {
             self.dirty = tx.try_send(self.data.clone()).is_err();
         }
     }
+
+    fn process_commands(&mut self) {
+        if !self.loaded {
+            return;
+        }
+        let cmds: Vec<Command> = PENDING_CMDS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        if cmds.is_empty() {
+            return;
+        }
+        self.close();
+        for cmd in cmds {
+            apply_layout_cmd(&mut self.data, cmd);
+        }
+        self.save();
+        self.sync(false);
+    }
+
     fn replies(&mut self) {
         while let Ok(reply) = self.answers.try_recv() {
             match reply {
                 Reply::Settings(Some(mut data), legacy) => {
                     let mut seeded = false;
-                    if !self.demo && data.accounts.is_empty() {
+                    if !self.demo && !data.initialized && data.accounts.is_empty() {
                         data = default_widgets();
                         seeded = true;
-                    } else if self.companion && data.accounts.values().all(|a| !a.visible) {
-                        for a in data.accounts.values_mut() {
-                            a.visible = true;
-                        }
-                        seeded = true;
-                    }
-                    if self.companion && data.hidden {
-                        data.hidden = false;
                     }
                     self.data = data;
                     self.legacy = legacy;
                     self.loaded = true;
+                    if !self.demo {
+                        publish_summary(&self.data);
+                    }
                     self.sync(false);
                     if seeded {
                         self.save();
                     }
+                    self.process_commands();
                 }
                 Reply::Settings(None, _) | Reply::Failed => self.error("Cannot save the desktop layout"),
                 Reply::Code(n, code) if n == self.serial => {
@@ -340,6 +574,7 @@ impl App {
                     if let Some(a) = self.data.accounts.get_mut(&id) {
                         a.linked = true;
                         self.save();
+                        self.repaint_tile(id);
                     } else if let Some(jobs) = &self.jobs {
                         let _ = jobs.try_send(Job::Forget(id));
                     }
@@ -359,6 +594,7 @@ impl App {
                     if ok {
                         self.data.unlink(id);
                         self.save();
+                        self.repaint_tile(id);
                         if self.panel.id == id {
                             self.open(id, false, false);
                         }
@@ -370,12 +606,14 @@ impl App {
             }
         }
     }
+
     fn error(&self, msg: &'static str) {
         unsafe {
             MessageBoxW(Some(self.root), &HSTRING::from(tr(msg)), w!("Shellite"), MB_OK | MB_ICONWARNING);
         }
     }
-    fn name(&self, id: u32) -> String {
+
+    pub(super) fn name(&self, id: u32) -> String {
         match id {
             1 => tr("This PC").into(),
             2 => tr("Projects").into(),
@@ -390,13 +628,34 @@ impl App {
             }
         }
     }
+
+    pub(super) fn panel_header(&self) -> (Option<&'static str>, String, String) {
+        let p = &self.panel;
+        if let Some(acc) = self.data.accounts.get(&p.id) {
+            let alias = if self.demo { "demo@example.com".to_string() } else { format!("{}  ·  #{}", acc.service.provider(), p.id - 3) };
+            (Some(acc.service.art()), acc.service.label().into(), alias)
+        } else {
+            (None, tr("Desktop").into(), tr("Demo").into())
+        }
+    }
+
     fn close(&mut self) {
         self.cancel.store(true, Ordering::Release);
         self.serial += 1;
         self.panel = Panel::default();
         self.hot = None;
+        self.pressed_action = None;
+        self.panel_focus = None;
+        self.panel_buttons.clear();
+        if !self.panel_win.is_invalid() {
+            unsafe {
+                let _ = DestroyWindow(self.panel_win);
+            }
+            self.panel_win = HWND::default();
+        }
         self.clear_controls(false);
     }
+
     fn open(&mut self, id: u32, reviews: bool, link: bool) {
         self.close();
         self.panel = Panel { id, reviews, ..Default::default() };
@@ -432,6 +691,7 @@ impl App {
         }
         self.rebuild_panel();
     }
+
     pub(super) fn unlink(&mut self, id: u32, reopen: bool) {
         if unsafe { MessageBoxW(Some(self.root), &HSTRING::from(tr("Remove the credentials from this PC?")), w!("Shellite"), MB_YESNO | MB_DEFBUTTON2) } != IDYES {
             return;
@@ -440,6 +700,7 @@ impl App {
         if self.demo {
             self.data.unlink(id);
             self.save();
+            self.repaint_tile(id);
             if reopen && self.data.accounts.contains_key(&id) {
                 self.open(id, false, false);
             }
@@ -447,7 +708,8 @@ impl App {
             self.error("Try again")
         }
     }
-    fn invoke(&mut self, action: Action) {
+
+    pub(super) fn invoke(&mut self, action: Action) {
         let id = self.panel.id;
         match action {
             Action::Close => {
@@ -460,10 +722,12 @@ impl App {
             Action::Tab(r) => self.open(id, r, false),
             Action::Read(i) => {
                 self.panel.index = Some(i);
+                self.panel.scroll = 0.0;
                 self.rebuild_panel();
             }
             Action::Back => {
                 self.panel.index = None;
+                self.panel.scroll = 0.0;
                 self.rebuild_panel();
             }
             Action::Visit => {
@@ -476,22 +740,22 @@ impl App {
             Action::Nothing => {}
         }
     }
-    fn detail(&self) -> Option<&Row> {
+
+    pub(super) fn detail(&self) -> Option<&Row> {
         self.panel.rows.get(self.panel.index?)
     }
-    fn panel_area(&self) -> Option<Area> {
+
+    pub(super) fn panel_area(&self) -> Option<Area> {
         let r = *self.cells.get(&self.panel.id)?;
         let screen = *self.areas.iter().find(|a| a.contains(r.center()))?;
         let mut p = screen.panel(r);
-        p.dpi = p.dpi.min(p.w * 96 / 394).min(p.h * 96 / 382).max(1);
-        p.w = p.scale(394);
-        p.h = p.scale(382);
+        p.dpi = p.dpi.min(p.w * 96 / 404).min(p.h * 96 / 396).max(1);
+        p.w = p.scale(404);
+        p.h = p.scale(396);
         Some(p)
     }
-    fn reading_area(&self, a: Area) -> Area {
-        Area { x: a.x + a.scale(22), y: a.y + a.scale(135), w: a.scale(350), h: a.scale(176), ..a }
-    }
-    fn buttons(&self) -> Vec<Button> {
+
+    pub(super) fn buttons(&self) -> Vec<Button> {
         let Some(a) = self.panel_area() else { return vec![] };
         let mut out = vec![];
         let p = &self.panel;
@@ -503,35 +767,35 @@ impl App {
         use Action::*;
         let account = self.data.accounts.get(&p.id);
         if let Some(r) = self.detail() {
-            add(Nothing, 12, 70, 370, 56, "", false, Some(r));
-            add(Back, 14, 338, 120, 32, tr("Back"), true, None);
+            add(Nothing, 14, 72, 376, 56, "", false, Some(r));
+            add(Back, 16, 350, 118, 34, tr("Back"), false, None);
             if r.url.is_some() {
-                add(Visit, 162, 338, 218, 32, tr("Open on GitHub"), true, None);
+                add(Visit, 168, 350, 220, 34, tr("Open on GitHub"), true, None);
             }
         } else if let Some(acc) = account {
             let gh = acc.service == Service::GitHub;
             if gh && acc.linked {
-                add(Tab(false), 14, 70, 178, 30, tr("Repositories"), !p.reviews, None);
-                add(Tab(true), 198, 70, 178, 30, tr("Reviews"), p.reviews, None);
+                add(Tab(false), 16, 74, 182, 30, tr("Repositories"), !p.reviews, None);
+                add(Tab(true), 206, 74, 182, 30, tr("Reviews"), p.reviews, None);
             }
             for (i, row) in p.rows.iter().enumerate() {
-                let height = if gh { 54 } else { 62 };
-                add(Read(i), 12, if gh { 105 } else { 70 } + height * i as i32, 370, height, "", false, Some(row));
+                let height = if gh { 55 } else { 64 };
+                add(Read(i), 12, if gh { 110 } else { 74 } + height * i as i32, 380, height, "", false, Some(row));
             }
             if !p.linking {
                 if acc.linked {
                     if p.status == tr("Link the account again") {
-                        add(Link, 14, 338, 160, 32, tr("Link account"), true, None);
+                        add(Link, 16, 350, 164, 34, tr("Link account"), true, None);
                     } else {
-                        add(Refresh, 14, 338, 125, 32, tr("Refresh"), false, None);
+                        add(Refresh, 16, 350, 128, 34, tr("Refresh"), false, None);
                     }
-                    add(Unlink, 191, 338, 188, 32, tr("Unlink account"), false, None);
+                    add(Unlink, 198, 350, 190, 34, tr("Unlink account"), false, None);
                 } else {
-                    add(Link, 14, 338, 365, 32, if self.demo { tr("Use demo account") } else { tr("Link account") }, true, None);
+                    add(Link, 16, 350, 372, 34, if self.demo { tr("Use demo account") } else { tr("Link account") }, true, None);
                 }
             }
         }
-        add(Close, 342, 13, 36, 36, "×", false, None);
+        add(Close, 356, 16, 32, 32, tr("Close"), false, None);
         out
     }
 
@@ -569,23 +833,30 @@ impl App {
             }
         }
     }
+
     fn sync(&mut self, commit: bool) {
         if !self.loaded {
             return;
         }
         self.close();
         unsafe {
-            let mut r = RECT::default();
-            if GetClientRect(self.root, &mut r).is_err() || r.right < 100 || r.bottom < 100 {
-                return;
+            if self.companion {
+                let r = crate::desktop::everything();
+                self.width = r.right - r.left;
+                self.height = r.bottom - r.top;
+                self.dpi = GetDpiForWindow(self.root).max(96) as i32;
+            } else {
+                let mut r = RECT::default();
+                if GetClientRect(self.root, &mut r).is_err() || r.right < 100 || r.bottom < 100 {
+                    return;
+                }
+                self.width = r.right;
+                self.height = r.bottom;
+                self.dpi = GetDpiForWindow(self.root).max(96) as i32;
             }
-            self.width = r.right;
-            self.height = r.bottom;
-            self.dpi = GetDpiForWindow(self.root) as i32;
             self.screens();
             self.occupied.clear();
             if self.companion {
-                self.paper = crate::desktop::paper(self.paper.take());
                 self.occupied = crate::desk_icons::explorer_occupied();
             }
             if let Some(i) = &self.icons {
@@ -608,49 +879,133 @@ impl App {
         }
         self.reflow();
     }
-    fn reflow(&mut self) {
+
+    pub(super) fn reflow(&mut self) {
         self.clear_controls(true);
         let mut ids = if self.demo { vec![1, 2, 3] } else { vec![] };
         ids.extend(self.data.accounts.iter().filter(|(_, a)| a.visible).map(|(&id, _)| id));
-        self.cells = widgets::arrange(&self.areas, &ids, self.data.cells.get(&self.key).unwrap_or(&BTreeMap::new()), &self.occupied);
+        let data = &self.data;
+        self.cells = widgets::arrange_for(&self.areas, &ids, data.cells.get(&self.key).unwrap_or(&BTreeMap::new()), &self.occupied, |id| (data.tile_size(id), data.tile_label(id)));
         if self.data.hidden {
-            self.update_region();
             return;
         }
         for (id, a) in self.cells.clone() {
-            self.control(Part::Tile(id), a, &self.name(id));
+            if self.companion {
+                self.spawn_layered_tile(id, a);
+            } else {
+                self.control(Part::Tile(id), a, &self.name(id));
+            }
         }
-        self.update_region();
     }
-    pub(super) fn update_region(&self) {
-        if !self.companion || self.root.is_invalid() {
-            return;
-        }
+
+    fn spawn_layered_tile(&mut self, id: u32, area: Area) {
         unsafe {
-            let all = CreateRectRgn(0, 0, 0, 0);
-            for c in &self.controls {
-                let r = paint::rect(c.area);
-                let one = CreateRectRgn(r.left, r.top, r.right, r.bottom);
-                CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
-                let _ = DeleteObject(one.into());
-            }
-            if let Some(g) = self.gesture.as_ref().and_then(|g| g.guide) {
-                let r = paint::rect(g);
-                let one = CreateRectRgn(r.left, r.top, r.right, r.bottom);
-                CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
-                let _ = DeleteObject(one.into());
-            }
-            SetWindowRgn(self.root, Some(all), true);
+            let Ok(hi) = GetModuleHandleW(None) else { return };
+            let class = w!("ShelliteWidgetTile");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(input::layered_tile_proc),
+                style: CS_DBLCLKS,
+                hInstance: hi.into(),
+                lpszClassName: class,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+            let (sx, sy) = self.to_screen((area.x, area.y));
+            let Ok(h) = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, &HSTRING::from(self.name(id)), WS_POPUP, sx, sy, area.w, area.h, None, None, Some(hi.into()), None)
+            else {
+                return;
+            };
+            let excluded = BOOL(1);
+            let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK, (&raw const excluded).cast(), 4);
+            self.controls.push(Control { h, part: Part::Tile(id), area });
+            self.repaint_tile(id);
+            let _ = SetWindowPos(h, Some(HWND_BOTTOM), sx, sy, area.w, area.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
     }
+
+    pub(super) fn repaint_tile(&mut self, id: u32) {
+        let Some((h, a)) = self.controls.iter().find(|c| matches!(c.part, Part::Tile(i) if i == id)).map(|c| (c.h, c.area)) else { return };
+        if self.companion {
+            let (sx, sy) = self.to_screen((a.x, a.y));
+            let name = self.name(id);
+            let focus = unsafe { GetFocus() == h };
+            let spec = self.tile_draw(id, a, &name, focus);
+            let alpha = if spec.dragging_origin { 76 } else { 255 };
+            if let Some(d2d) = self.d2d.as_mut() {
+                d2d.present_layered(h, (sx, sy), (a.w, a.h), alpha, |d| d.draw_tile(&spec));
+            }
+        } else {
+            unsafe {
+                let _ = InvalidateRect(Some(h), None, false);
+            }
+        }
+    }
+
+    pub(super) fn repaint_all_tiles(&mut self) {
+        let ids: Vec<u32> = self
+            .controls
+            .iter()
+            .filter_map(|c| match c.part {
+                Part::Tile(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        for id in ids {
+            self.repaint_tile(id);
+        }
+    }
+
+    pub(super) fn repaint_panel(&mut self) {
+        if self.companion {
+            if self.panel_win.is_invalid() {
+                return;
+            }
+            let Some(a) = self.panel_area() else { return };
+            let (sx, sy) = self.to_screen((a.x, a.y));
+            let pad = paint::PANEL_PAD;
+            let (art, title, subtitle) = self.panel_header();
+            let status = self.panel.status.clone();
+            let detail_body = self.detail().map(|r| r.body.clone());
+            let buttons = self.panel_buttons.clone();
+            let spec = paint::PanelDraw {
+                art,
+                title: &title,
+                subtitle: &subtitle,
+                status: &status,
+                detail_body: detail_body.as_deref(),
+                detail_scroll: self.panel.scroll,
+                buttons: &buttons,
+                hot: self.hot,
+                pressed: self.pressed_action,
+                focused: self.panel_focus,
+                look: self.look,
+                contrast: self.contrast,
+                panel_area: a,
+                origin_x: a.x,
+                origin_y: a.y,
+                pad,
+            };
+            if let Some(d2d) = self.d2d.as_mut() {
+                d2d.present_layered(self.panel_win, (sx - pad, sy - pad), (a.w + pad * 2, a.h + pad * 2), 255, |d| d.draw_panel(&spec));
+            }
+        } else {
+            for c in &self.controls {
+                if !matches!(c.part, Part::Tile(_)) {
+                    unsafe {
+                        let _ = InvalidateRect(Some(c.h), None, false);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn apply_theme(&mut self, light: bool) {
         self.look = paint::palette(light, self.contrast);
-        for c in &self.controls {
-            unsafe {
-                let _ = InvalidateRect(Some(c.h), None, false);
-            }
-        }
+        self.repaint_all_tiles();
+        self.repaint_panel();
     }
+
     fn clear_controls(&mut self, all: bool) {
         self.controls.retain(|c| {
             if !all && matches!(c.part, Part::Tile(_)) {
@@ -661,14 +1016,11 @@ impl App {
             }
             false
         });
-        if !all {
-            self.update_region();
-        }
     }
+
     fn control(&mut self, part: Part, area: Area, title: &str) {
         unsafe {
             let (class, style) = match part {
-                Part::Body => (w!("EDIT"), WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32)),
                 Part::Panel => (w!("STATIC"), WINDOW_STYLE(0)),
                 _ => (w!("BUTTON"), WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as _)),
             };
@@ -676,30 +1028,72 @@ impl App {
                 return;
             };
             let _ = SetWindowSubclass(h, Some(input::child), SUB, 0);
-            if matches!(part, Part::Body) {
-                let _ = DeleteObject(self.font.into());
-                self.font = paint::font(area.scale(14), false);
-                SendMessageW(h, WM_SETFONT, Some(WPARAM(self.font.0 as _)), None);
-            }
             self.controls.push(Control { h, part, area });
             let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
     }
+
     fn rebuild_panel(&mut self) {
         self.clear_controls(false);
+        if !self.panel_win.is_invalid() {
+            unsafe {
+                let _ = DestroyWindow(self.panel_win);
+            }
+            self.panel_win = HWND::default();
+        }
         self.hot = None;
+        self.pressed_action = None;
+        self.panel_focus = None;
         let Some(a) = self.panel_area() else { return };
+        self.panel_buttons = self.buttons();
+
+        if self.companion {
+            unsafe {
+                let Ok(hi) = GetModuleHandleW(None) else { return };
+                let class = w!("ShelliteWidgetPanel");
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(input::layered_panel_proc),
+                    style: CS_DBLCLKS,
+                    hInstance: hi.into(),
+                    lpszClassName: class,
+                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                    ..Default::default()
+                };
+                RegisterClassW(&wc);
+                let pad = paint::PANEL_PAD;
+                let (sx, sy) = self.to_screen((a.x, a.y));
+                let Ok(h) = CreateWindowExW(
+                    WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                    class,
+                    w!("Shellite Widget"),
+                    WS_POPUP,
+                    sx - pad,
+                    sy - pad,
+                    a.w + pad * 2,
+                    a.h + pad * 2,
+                    None,
+                    None,
+                    Some(hi.into()),
+                    None,
+                ) else {
+                    return;
+                };
+                self.panel_win = h;
+                self.repaint_panel();
+                let _ = ShowWindow(h, SW_SHOW);
+                let _ = SetForegroundWindow(h);
+            }
+            return;
+        }
+
+        // Demo / shell-alone mode: child controls on root so UI Automation and private_desktop tests work.
         self.control(Part::Panel, a, "");
-        for b in self.buttons() {
+        for b in self.panel_buttons.clone() {
             let name = if b.action == Action::Close { tr("Close").to_string() } else { b.name.clone() };
             let area = b.area;
             self.control(Part::Button(b), area, &name);
         }
-        if let Some(body) = self.detail().map(|r| r.body.clone()) {
-            self.control(Part::Body, self.reading_area(a), &body);
-        }
-        self.update_region();
-        if let Some(h) = self.controls.iter().find(|c| matches!(c.part, Part::Body)).or_else(|| self.controls.iter().find(|c| matches!(c.part, Part::Button(_)))) {
+        if let Some(h) = self.controls.iter().find(|c| matches!(c.part, Part::Button(_))) {
             unsafe {
                 if GetForegroundWindow() == self.root || IsChild(self.root, GetFocus()).as_bool() {
                     let _ = SetFocus(Some(h.h));
@@ -707,15 +1101,33 @@ impl App {
             }
         }
     }
-    fn focus(&self, id: u32) {
-        if let Some(c) = self.controls.iter().find(|c| matches!(c.part,Part::Tile(i) if i==id)) {
+
+    pub(super) fn destroy_drag_overlays(&mut self) {
+        if let Some(g) = &mut self.gesture {
+            unsafe {
+                if !g.ghost_win.is_invalid() {
+                    let _ = DestroyWindow(g.ghost_win);
+                    g.ghost_win = HWND::default();
+                }
+                if !g.guide_win.is_invalid() {
+                    let _ = DestroyWindow(g.guide_win);
+                    g.guide_win = HWND::default();
+                }
+            }
+        }
+    }
+
+    pub(super) fn focus(&self, id: u32) {
+        if let Some(c) = self.controls.iter().find(|c| matches!(c.part, Part::Tile(i) if i == id)) {
             unsafe {
                 let _ = SetFocus(Some(c.h));
             }
         }
     }
+
     fn toggle(&mut self) {
         self.close();
+        self.data.initialized = true;
         self.data.hidden = !self.data.hidden;
         self.sync(false);
         self.save();
@@ -724,30 +1136,52 @@ impl App {
         }
     }
 }
+
 const ADD: usize = 0x8800;
 const TOGGLE: usize = 0x8900;
 const EXISTING: usize = 0x9000;
+const KIND_TOGGLE: usize = 0x9100;
+const SIZE_BASE: usize = 0x9200;
+const STYLE_BASE: usize = 0x9300;
+const LABEL_TOGGLE: usize = 0x9400;
+
 impl App {
-    pub(super) fn add_menu(&self, m: HMENU) {
+    pub(super) fn populate_widget_menu(&self, m: HMENU, signs: &mut Vec<(u32, char)>) {
         unsafe {
-            let Ok(sub) = CreatePopupMenu() else { return };
+            let Ok(widgets_sub) = CreatePopupMenu() else { return };
+            for (idx, kind) in ServiceKind::ALL.iter().enumerate() {
+                let id = KIND_TOGGLE + idx;
+                let flags = MF_STRING | if self.data.has_visible(*kind) { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
+                let _ = AppendMenuW(widgets_sub, flags, id, &HSTRING::from(kind.label()));
+            }
+            let _ = AppendMenuW(widgets_sub, MF_SEPARATOR, 0, None);
+            let Ok(add_sub) = CreatePopupMenu() else { return };
             for (index, s) in Service::ALL.iter().enumerate() {
                 let name = format!("{}  ·  {}", s.label(), s.provider());
-                let _ = AppendMenuW(sub, MF_STRING, ADD + index, &HSTRING::from(name));
+                let _ = AppendMenuW(add_sub, MF_STRING, ADD + index, &HSTRING::from(name));
             }
             for (index, (id, a)) in self.data.accounts.iter().enumerate().filter(|(_, (_, a))| !a.visible) {
                 let name = format!("{}  ·  #{}", a.service.provider(), id - 3);
-                let _ = AppendMenuW(sub, MF_STRING, EXISTING + index, &HSTRING::from(name));
+                let _ = AppendMenuW(add_sub, MF_STRING, EXISTING + index, &HSTRING::from(name));
             }
-            let _ = AppendMenuW(m, MF_POPUP, sub.0 as _, &HSTRING::from(tr("Add widget")));
+            let _ = AppendMenuW(widgets_sub, MF_POPUP, add_sub.0 as _, &HSTRING::from(tr("Add widget")));
+            signs.push((add_sub.0 as u32, '\u{E710}'));
+            let _ = AppendMenuW(m, MF_POPUP, widgets_sub.0 as _, &HSTRING::from(tr("Widgets")));
+            signs.push((widgets_sub.0 as u32, '\u{E71D}'));
         }
     }
+
     fn menu(&self, m: HMENU) {
         if !self.loaded {
             return;
         }
         unsafe {
             let Ok(sub) = CreatePopupMenu() else { return };
+            for (idx, kind) in ServiceKind::ALL.iter().enumerate() {
+                let flags = MF_STRING | if self.data.has_visible(*kind) { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
+                let _ = AppendMenuW(sub, flags, KIND_TOGGLE + idx, &HSTRING::from(kind.label()));
+            }
+            let _ = AppendMenuW(sub, MF_SEPARATOR, 0, None);
             for (index, s) in Service::ALL.iter().enumerate() {
                 let name = format!("{}  ·  {}", s.label(), s.provider());
                 let _ = AppendMenuW(sub, MF_STRING, ADD + index, &HSTRING::from(name));
@@ -756,14 +1190,23 @@ impl App {
                 let name = format!("{}  ·  #{}", a.service.provider(), id - 3);
                 let _ = AppendMenuW(sub, MF_STRING, EXISTING + index, &HSTRING::from(name));
             }
-            let _ = InsertMenuW(m, 0, MF_BYPOSITION | MF_POPUP, sub.0 as _, &HSTRING::from(tr("Add widget")));
+            let _ = InsertMenuW(m, 0, MF_BYPOSITION | MF_POPUP, sub.0 as _, &HSTRING::from(tr("Widgets")));
             let _ = InsertMenuW(m, 1, MF_BYPOSITION | MF_STRING, TOGGLE, &HSTRING::from(if self.data.hidden { tr("Show icons") } else { tr("Hide icons") }));
             let _ = InsertMenuW(m, 2, MF_BYPOSITION | MF_SEPARATOR, 0, None);
         }
     }
-    fn command(&mut self, n: usize) {
+
+    pub(super) fn command(&mut self, n: usize) {
         if n == TOGGLE {
             self.toggle();
+            return;
+        }
+        if (KIND_TOGGLE..KIND_TOGGLE + ServiceKind::ALL.len()).contains(&n) {
+            let kind = ServiceKind::ALL[n - KIND_TOGGLE];
+            let next = !self.data.has_visible(kind);
+            self.data.set_kind_visible(kind, next);
+            self.sync(false);
+            self.save();
             return;
         }
         let id = if n >= EXISTING {
@@ -788,9 +1231,11 @@ impl App {
         }
     }
 }
+
 pub(crate) fn extend(m: HMENU) {
     with(|a| a.menu(m));
 }
+
 /// Retain the shell's drawing of item images, overlays, labels and drop highlights.
 /// Add a focus rim only after it has painted the selected file.
 pub(crate) unsafe fn notification(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
@@ -825,9 +1270,11 @@ pub(crate) unsafe fn notification(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Opti
         }
     }
 }
+
 pub(crate) fn command(id: u32) -> bool {
     id >= ADD as u32 && with(|a| a.command(id as usize)).is_some()
 }
+
 pub(crate) fn changed(commit: bool) {
     with(|app| unsafe {
         if commit {
@@ -837,15 +1284,19 @@ pub(crate) fn changed(commit: bool) {
         }
     });
 }
+
 pub(crate) fn active() -> bool {
     with(|a| a.loaded).unwrap_or(false)
 }
+
 pub(crate) fn owns(h: HWND) -> bool {
-    with(|a| a.controls.iter().any(|c| c.h == h)).unwrap_or(false)
+    with(|a| a.panel_win == h || a.controls.iter().any(|c| c.h == h)).unwrap_or(false)
 }
+
 pub(crate) fn begin(root: HWND, icons: Option<Icons>, light: bool) -> bool {
     begin_mode(root, icons, light, false)
 }
+
 fn begin_mode(root: HWND, icons: Option<Icons>, light: bool, companion: bool) -> bool {
     unsafe {
         let app = App::with_mode(root, icons, light, companion);
@@ -856,14 +1307,20 @@ fn begin_mode(root: HWND, icons: Option<Icons>, light: bool, companion: bool) ->
             return false;
         }
         let _ = WTSRegisterSessionNotification(root, NOTIFY_FOR_THIS_SESSION);
+        if !app.demo {
+            ACTIVE_ROOT.store(util::id(root), Ordering::SeqCst);
+        }
         APP.set(Some(app));
         true
     }
 }
+
 pub(crate) fn retheme(light: bool) {
     with(|a| a.apply_theme(light));
 }
+
 pub(crate) fn end(root: HWND) {
+    let _ = ACTIVE_ROOT.compare_exchange(util::id(root), 0, Ordering::SeqCst, Ordering::SeqCst);
     let detached = APP.with(|slot| slot.borrow_mut().take());
     let Some(mut app) = detached else { return };
     app.close();
@@ -879,30 +1336,17 @@ pub(crate) fn end(root: HWND) {
         let _ = WTSUnRegisterSessionNotification(root);
     }
 }
+
 unsafe extern "system" fn companion_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_WINDOWPOSCHANGING => {
-                let p = &mut *(l.0 as *mut WINDOWPOS);
-                p.hwndInsertAfter = HWND_BOTTOM;
-                p.flags &= !SWP_NOZORDER;
-                LRESULT(0)
-            }
-            WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
-                let r = crate::desktop::everything();
-                let _ = SetWindowPos(h, Some(HWND_BOTTOM), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
-                DefWindowProcW(h, msg, w, l)
-            }
-            WM_ERASEBKGND => {
-                with(|app| app.background(HDC(w.0 as _)));
-                LRESULT(1)
-            }
             WM_CLOSE => {
                 let _ = DestroyWindow(h);
                 LRESULT(0)
             }
             WM_DESTROY => {
                 let _ = COMPANION.compare_exchange(util::id(h), 0, Ordering::SeqCst, Ordering::SeqCst);
+                let _ = ACTIVE_ROOT.compare_exchange(util::id(h), 0, Ordering::SeqCst, Ordering::SeqCst);
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -910,7 +1354,8 @@ unsafe extern "system" fn companion_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
     }
 }
-/// Optional desktop widgets alongside Explorer (no injection; bottom-pinned window clipped to widget tiles).
+
+/// Optional desktop widgets alongside Explorer (no injection; per-pixel alpha layered windows).
 pub(crate) fn set_companion(on: bool, light: bool) {
     let existing = util::hwnd(COMPANION.load(Ordering::SeqCst));
     if !on {
@@ -943,35 +1388,17 @@ pub(crate) fn set_companion(on: bool, light: bool) {
             ..Default::default()
         };
         RegisterClassW(&wc);
-        let r = crate::desktop::everything();
-        let Ok(root) = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            class,
-            w!("Shellite Widgets"),
-            WS_POPUP | WS_CLIPCHILDREN,
-            r.left,
-            r.top,
-            r.right - r.left,
-            r.bottom - r.top,
-            None,
-            None,
-            Some(hi.into()),
-            None,
-        ) else {
+        let Ok(root) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!("Shellite Widgets"), WS_POPUP, 0, 0, 1, 1, None, None, Some(hi.into()), None) else {
             return;
         };
         if COMPANION.compare_exchange(0, util::id(root), Ordering::SeqCst, Ordering::SeqCst).is_err() {
             let _ = DestroyWindow(root);
             return;
         }
-        let excluded = BOOL(1);
-        let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(root, windows::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK, (&raw const excluded).cast(), 4);
-        SetWindowRgn(root, Some(CreateRectRgn(0, 0, 0, 0)), false);
         if !begin_mode(root, None, light, true) {
             let _ = DestroyWindow(root);
             return;
         }
-        let _ = ShowWindow(root, SW_SHOWNOACTIVATE);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
@@ -979,6 +1406,7 @@ pub(crate) fn set_companion(on: bool, light: bool) {
         }
     });
 }
+
 unsafe extern "system" fn demo_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
@@ -999,6 +1427,7 @@ unsafe extern "system" fn demo_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
     }
 }
+
 /// Standalone and offline. Does not acquire the shell mutex, enumerate files or run startup actions.
 pub fn demo(args: &[String]) -> Result<()> {
     unsafe {
@@ -1017,7 +1446,8 @@ pub fn demo(args: &[String]) -> Result<()> {
             app.width = 1320;
             app.height = 930;
             app.screens();
-            app.cells = widgets::arrange(&app.areas, &[1, 2, 3, 4, 5, 6], &BTreeMap::new(), &[]);
+            let data = &app.data;
+            app.cells = widgets::arrange_for(&app.areas, &[1, 2, 3, 4, 5, 6], &BTreeMap::new(), &[], |id| (data.tile_size(id), data.tile_label(id)));
             let view = args[1].as_str();
             let id = match view {
                 "icons" => 0,

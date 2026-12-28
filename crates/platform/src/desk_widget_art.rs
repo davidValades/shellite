@@ -14,9 +14,8 @@ pub fn icon(kind: &str, size: u32) -> Vec<u8> {
         return Vec::new();
     }
     let mut out = Vec::with_capacity((size * size * 4) as usize);
-    // Coverage samples include transparent pixels in the divisor, so there is
-    // no second alpha multiplication and no fringe on light wallpapers.
-    let samples = if size <= 64 { 4 } else { 2 };
+    // 4x4 supersampling keeps edges and small inner details razor-sharp across Small, Medium and Large DPI scales.
+    let samples = if size <= 160 { 4 } else { 2 };
     let count = samples * samples;
     let step = 64.0 / (size * samples) as f32;
     for row in 0..size {

@@ -214,6 +214,19 @@ fn rows(l: &mut List, p: Page) {
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.switch(tr("Sign in without Explorer"), tr("An experiment. Hold Shift while signing in to get Explorer back."), st.desktop, Act::Desktop(!st.desktop));
             l.toggle(tr("Desktop widgets"), tr("Optional account icons on the desktop for Mail, GitHub and Calendar"), cfg.general.desktop_widgets, |c| c.general.desktop_widgets ^= true);
+            if cfg.general.desktop_widgets {
+                use smooth_core::widgets::{ServiceKind, TileSize, TileStyle};
+                use smooth_platform::desk_widgets::{self, Command as WCmd};
+                let w = desk_widgets::summary();
+                for (kind, on) in [(ServiceKind::Mail, w.mail), (ServiceKind::GitHub, w.github), (ServiceKind::Calendar, w.calendar)] {
+                    l.switch(kind.label(), "", on, Act::DesktopWidget(WCmd::ToggleKind(kind, !on)));
+                }
+                let sizes: Vec<_> = TileSize::ALL.into_iter().map(|s| (s.label().to_string(), w.size == s, Act::DesktopWidget(WCmd::SetSize(s)))).collect();
+                l.choose(tr("Size"), "", &sizes);
+                let styles: Vec<_> = TileStyle::ALL.into_iter().map(|s| (s.label().to_string(), w.style == s, Act::DesktopWidget(WCmd::SetStyle(s)))).collect();
+                l.choose(tr("Style"), "", &styles);
+                l.switch(tr("Show names"), "", w.show_label, Act::DesktopWidget(WCmd::SetLabels(!w.show_label)));
+            }
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
         }

@@ -66,6 +66,7 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    DesktopWidgets,
     Power,
     /// The languages to choose from.
     Language,
@@ -233,6 +234,7 @@ pub enum Act {
     Autostart(bool),
     /// Sign in without Explorer.
     Desktop(bool),
+    DesktopWidget(os::desk_widgets::Command),
     /// Fan at full speed, or back to automatic.
     Turbo,
     GameMode,

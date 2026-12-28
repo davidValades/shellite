@@ -410,6 +410,13 @@ impl App {
                 });
                 self.dirty |= topic::VIEW;
             }
+            Act::DesktopWidget(cmd) => {
+                smooth_platform::desk_widgets::send_command(cmd);
+                if self.shown.menu.is_some() {
+                    self.close_menu();
+                }
+                self.dirty |= topic::VIEW;
+            }
             Act::Turbo => {
                 let Some(active) = self.st.cooling.as_ref().filter(|c| c.turbo.enabled).map(|c| c.turbo.active) else { return };
                 if self.st.turbo_waits() {
