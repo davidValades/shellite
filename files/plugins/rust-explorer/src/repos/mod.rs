@@ -8,6 +8,7 @@ use ui::{pal, sc, rc};
 mod catalog;
 mod editors;
 pub(crate) mod project;
+mod readme;
 pub(crate) mod side;
 mod status;
 mod view;
@@ -19,6 +20,7 @@ pub(crate) enum Update {
     Listed(u64, catalog::Catalog, Found),
     Checked(u64, usize, Option<status::Summary>),
     Graph(u64, project::Content),
+    Reader(u64, Box<readme::Reply>),
     /// Of the project whose files are shown.
     State(u64, Option<status::Summary>),
     Editors(Found),
@@ -190,6 +192,7 @@ fn scan(hwnd: isize, generation: u64, stop: Arc<AtomicBool>) {
 pub(crate) fn received(h: HWND, update: Update) {
     let update = match update {
         Update::Graph(id, content) => return side::received(id, content),
+        Update::Reader(id, reply) => return side::document(h, id, *reply),
         Update::State(id, state) => return side::state_received(id, state),
         Update::Editors(found) => {
             PAGE.with_borrow_mut(|p| (p.editors, p.editor) = (found.editors, found.editor));
@@ -390,7 +393,9 @@ mod tests {
     #[test]
     fn every_text_is_in_every_language() {
         let sources = [include_str!("mod.rs"), include_str!("side.rs"), include_str!("view.rs"), include_str!("catalog.rs"), include_str!("editors.rs"),
-            include_str!("project/mod.rs"), include_str!("project/view.rs"), include_str!("project/data.rs")];
+            include_str!("project/mod.rs"), include_str!("project/view.rs"), include_str!("project/data.rs"),
+            include_str!("readme/mod.rs"), include_str!("readme/view.rs"), include_str!("readme/parse.rs"),
+            include_str!("readme/image.rs"), include_str!("readme/local.rs"), include_str!("readme/remote.rs")];
         let mut found = 0;
         for text in sources.iter().flat_map(|s| s.split(concat!("t", "!(\"")).skip(1).chain(s.split(concat!("tf", "!(\"")).skip(1))) {
             // Up to where the call ends; other macros that end in a t have no such arms.

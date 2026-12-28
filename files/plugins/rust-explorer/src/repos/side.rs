@@ -7,13 +7,14 @@ use ui::{fill, text, mix, kept_font, ui_face};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Spot { Commit(usize), Open, Editor, Pick, Terminal, Close }
+enum Spot { Commit(usize), Open, Editor, Pick, Terminal, Close, Document(readme::Action) }
 
 /// Whose graph it is.
 struct Subject { path: PathBuf, name: String, branch: String, check: Check, folder: bool }
 
 #[derive(Default)]
 struct Side {
+    reader: readme::Reader,
     path: PathBuf,
     items: Vec<Item>,
     lanes: usize,
@@ -37,10 +38,15 @@ thread_local! {
 }
 const SOON: usize = 1;
 
-fn head() -> i32 { sc(72) }
+impl Side {
+    fn head(&self) -> i32 { sc(if self.reader.tabs() { 114 } else { 72 }) }
+    fn task(&self) -> readme::Task {
+        readme::Task { hwnd: unsafe { GetParent(WINDOW.get()) } as isize, serial: self.serial, root: self.path.clone(), stop: self.stop.clone() }
+    }
+}
 fn foot() -> i32 { sc(60) }
 fn row() -> i32 { sc(52) }
-fn fits(r: RECT) -> usize { ((r.bottom - head() - foot()) / row()).max(1) as usize }
+fn fits(r: RECT, s: &Side) -> usize { ((r.bottom - s.head() - foot()) / row()).max(1) as usize }
 
 /// Switched off for folders with its cross, and on again from the menu. Kept for the next time, as the details pane is.
 fn marker() -> PathBuf { place_file().with_file_name("git-pane-off") }
@@ -117,6 +123,16 @@ pub(crate) unsafe fn place(x: i32, y: i32, width: i32, height: i32) {
     let before = shown();
     SetWindowPos(win, HWND_TOP, x, y, width, height, SWP_NOACTIVATE | if width > 0 { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW });
     if !before && width > 0 { load(false); }
+    if before && width <= 0 {
+        KillTimer(win, SOON);
+        SIDE.with_borrow_mut(|s| {
+            s.stop.store(true, Ordering::Relaxed);
+            s.serial += 1;
+            s.reader = Default::default();
+            s.items = Vec::new();
+            s.read = None;
+        });
+    }
 }
 pub(super) fn dirty() { if !WINDOW.get().is_null() { unsafe { InvalidateRect(WINDOW.get(), ptr::null(), 0); } } }
 
@@ -136,20 +152,26 @@ pub(super) fn keep_for(dir: &Path) -> bool {
 pub(super) fn load(again: bool) {
     dirty();
     if !shown() { return; }
-    let Some(Subject { path, branch, folder, .. }) = PAGE.with_borrow(subject) else { return };
+    let Some(Subject { path, branch, folder, .. }) = PAGE.with_borrow(subject) else {
+        SIDE.with_borrow_mut(|s| {
+            s.stop.store(true, Ordering::Relaxed);
+            *s = Side { serial: s.serial + 1, ..Default::default() };
+        });
+        return;
+    };
     let wants_editors = folder && PAGE.with_borrow(|p| p.editors.is_empty());
     let task = SIDE.with_borrow_mut(|s| {
         // Beside files the state has to be read as well, even when the graph has come along from the list.
-        let stale = again || folder && s.read.is_none();
+        let stale = again || s.read.is_none();
         if s.path == path && !stale { return None; }
         // A window that is brought to the front again and again must not start Git each time.
         if s.path == path && s.read.is_some_and(|t| t.elapsed().as_millis() < 1000) { return None; }
         s.read = Some(std::time::Instant::now());
-        s.branch = branch;
+        s.branch = branch.clone();
         s.stop.store(true, Ordering::Relaxed);
         s.serial += 1;
         s.stop = Arc::default();
-        if s.path != path { s.items = Vec::new(); s.top = 0; s.state = State::Loading; s.check = Check::Waiting; }
+        if s.path != path { s.reader = Default::default(); s.items = Vec::new(); s.top = 0; s.state = State::Loading; s.check = Check::Waiting; }
         s.path = path.clone();
         s.hot = None;
         Some((s.serial, s.stop.clone()))
@@ -159,13 +181,27 @@ pub(super) fn load(again: bool) {
     if std::thread::Builder::new().name("repo-graph".into()).spawn(move || {
         let cancelled = || stop.load(Ordering::Relaxed);
         let post = |update| !cancelled() && wm::ROWS.post(hwnd, listing::Answer::Repos(update)).is_ok();
-        if !post(Update::Graph(serial, project::graph_of(&path, &cancelled))) || !folder { return; }
+        let home = readme::discover(&path, &cancelled);
+        let graph = matches!(home, readme::Reply::Home(_, None));
+        if !post(Update::Reader(serial, Box::new(home))) { return; }
+        if graph && !post(Update::Graph(serial, project::graph_of(&path, &cancelled))) { return; }
+        if !post(Update::Reader(serial, Box::new(readme::website(&path, &branch, &cancelled)))) || !folder { return; }
         let state = status::executable().and_then(|git| status::inspect(&git, &path, &cancelled));
         if post(Update::State(serial, state)) && wants_editors { 
             let (editors, editor) = editors::find();
             post(Update::Editors(Found { editors, editor, pending: None }));
          }
     }).is_err() { received(serial, Content::Failed); }
+}
+pub(super) fn document(h: HWND, serial: u64, reply: readme::Reply) {
+    let folder = SIDE.with_borrow_mut(|s| {
+        if s.serial != serial { return None; }
+        let dir = s.reader.receive(reply);
+        if s.reader.reading() { s.items = Vec::new(); s.top = 0; }
+        dirty();
+        dir
+    });
+    if let Some(dir) = folder { go(h, dir); }
 }
 pub(super) fn received(serial: u64, content: Content) {
     SIDE.with_borrow_mut(|s| {
@@ -208,9 +244,11 @@ fn buttons(r: RECT) -> [(Spot, RECT); 4] {
 fn hit(r: RECT, x: i32, y: i32) -> Option<Spot> {
     if let Some(b) = buttons(r).iter().find(|b| ui::inside(&b.1, x, y)) { return Some(b.0); }
     if PANEL.get().is_null() && ui::inside(&cross(r), x, y) { return Some(Spot::Close); }
-    if y < head() || y >= r.bottom - foot() { return None; }
+    if y >= r.bottom - foot() { return None; }
     SIDE.with_borrow(|s| {
-        let i = s.top + ((y - head()) / row()) as usize;
+        if let Some(action) = s.reader.hit(x, y) { return Some(Spot::Document(action)); }
+        if y < s.head() || s.reader.reading() { return None; }
+        let i = s.top + ((y - s.head()) / row()) as usize;
         (i < s.items.len()).then_some(Spot::Commit(i))
     })
 }
@@ -237,6 +275,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     match m {
         WM_PAINT => paint_frame(h, |dc, r| PAGE.with_borrow(|p| SIDE.with_borrow(|s| draw(dc, r, p, s)))),
         WM_ERASEBKGND => return 1,
+        WM_SETCURSOR if SIDE.with_borrow(|s| matches!(s.hot, Some(Spot::Document(_)))) => { SetCursor(LoadCursorW(ptr::null_mut(), IDC_HAND)); return 1; }
         WM_TIMER if wp == SOON => { KillTimer(h, SOON); load(false); }
         WM_MOUSEMOVE | ui::WM_MOUSELEAVE => {
             let hot = if m == WM_MOUSEMOVE {
@@ -247,9 +286,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_MOUSEWHEEL => {
             SIDE.with_borrow_mut(|s| {
+                if s.reader.reading() { s.reader.scroll((wp >> 16) as i16 as i32); return; }
                 let (steps, rest) = wheel_steps(s.wheel, (wp >> 16) as i16 as i32 * 3);
                 s.wheel = rest;
-                s.top = (s.top as i32 - steps).clamp(0, s.items.len().saturating_sub(fits(r)) as i32) as usize;
+                s.top = (s.top as i32 - steps).clamp(0, s.items.len().saturating_sub(fits(r, s)) as i32) as usize;
                 s.hot = None;
             });
             InvalidateRect(h, ptr::null(), 0);
@@ -259,6 +299,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let main = GetParent(h);
             let Some(Subject { path, folder, .. }) = PAGE.with_borrow(subject) else { return 0 };
             match hit(r, x, y) {
+                Some(Spot::Document(action)) if SIDE.with_borrow(|s| s.path == path) => {
+                    use readme::Action;
+                    if matches!(action, Action::Readme | Action::Branches) {
+                        readme::remember(action == Action::Branches);
+                        SIDE.with_borrow_mut(|s| { s.read = None; s.state = State::Loading; });
+                        load(true);
+                    } else {
+                        SIDE.with_borrow_mut(|s| s.reader.activate(action, s.task()));
+                        dirty();
+                    }
+                }
+                Some(Spot::Document(_)) => {}
                 Some(Spot::Close) => toggle(main),
                 Some(Spot::Open) if folder => project::changes(),
                 Some(Spot::Open) => go(main, path),
@@ -300,6 +352,7 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
         text(dc, "\u{E711}", b, pal().dim, DT_CENTER);
     }
     font(dc, 13, false);
+    let right = if s.path == repo.path { s.reader.header(dc, right) } else { right };
     let (words, color) = view::state(repo.check, true);
     let words_w = project::measure(dc, &words);
     let room = right - sc(18);
@@ -311,17 +364,20 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
     }
 
     let end = r.bottom - foot();
-    if s.items.is_empty() || s.path != repo.path {
+    let head = s.head();
+    if s.reader.reading() && s.path == repo.path {
+        s.reader.draw(dc, rc(sc(18), head, r.right - sc(18), end), s.task());
+    } else if s.items.is_empty() || s.path != repo.path {
         let message = match s.state {
             State::Failed => t!("Нет истории", "No history to show", es: "No se pudo leer el historial", cs: "Historii nelze načíst", ja: "履歴を読み込めません", pt: "Não foi possível ler o histórico", zh: "无法读取历史", de: "Verlauf nicht lesbar", fr: "Historique illisible", tr: "Geçmiş okunamadı", tw: "無法讀取歷程記錄", ko: "기록을 읽을 수 없음", uk: "Не вдалося прочитати історію", ar: "تعذّرت قراءة السجل", pl: "Nie można odczytać historii"),
             State::Ready => t!("Нет коммитов", "No commits yet", es: "Todavía no hay commits", cs: "Zatím žádné commity", ja: "コミットはまだありません", pt: "Ainda não há commits", zh: "还没有提交", de: "Noch keine Commits", fr: "Aucun commit pour l’instant", tr: "Henüz commit yok", tw: "尚無提交", ko: "아직 커밋 없음", uk: "Комітів ще немає", ar: "لا توجد عمليات إيداع بعد", pl: "Nie ma jeszcze commitów"),
             State::Loading => "",
         };
         font(dc, 14, false);
-        if s.path == repo.path { text(dc, message, rc(0, head(), r.right, head() + sc(90)), pal().dim, DT_CENTER); }
+        if s.path == repo.path { text(dc, message, rc(0, head, r.right, head + sc(90)), pal().dim, DT_CENTER); }
     } else {
-        for (k, item) in s.items.iter().enumerate().skip(s.top).take(fits(r) + 1) {
-            let top = head() + (k - s.top) as i32 * row();
+        for (k, item) in s.items.iter().enumerate().skip(s.top).take(fits(r, s) + 1) {
+            let top = head + (k - s.top) as i32 * row();
             let b = rc(sc(8), top, r.right - sc(8), top + row());
             if s.hot == Some(Spot::Commit(k)) { fill(dc, rc(b.left, top + sc(2), b.right, b.bottom - sc(2)), pal().hover, sc(8)); }
             commit_row(dc, b, item, s.lanes);
@@ -329,10 +385,10 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
         // The rows run on under the buttons.
         fill(dc, rc(1, end, r.right, r.bottom), bg, 0);
         let all = s.items.len() as i32;
-        let fit = fits(r) as i32;
+        let fit = fits(r, s) as i32;
         if all > fit {
-            let (track, size) = (end - head(), ((end - head()) * fit / all).max(sc(28)));
-            let y = head() + (track - size) * s.top as i32 / (all - fit).max(1);
+            let (track, size) = (end - head, ((end - head) * fit / all).max(sc(28)));
+            let y = head + (track - size) * s.top as i32 / (all - fit).max(1);
             fill(dc, rc(r.right - sc(5), y, r.right - sc(2), y + size), mix(bg, pal().text, 0.25), sc(3));
         }
     }
@@ -361,6 +417,13 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
                 "\u{E70D}"
             }
         };
+        // A long word in a narrow pane is written smaller before it is cut.
+        if spot != Spot::Pick {
+            for size in [12, 11] {
+                if project::measure(dc, label) <= b.right - b.left - sc(if spot == Spot::Editor { 4 } else { 8 }) { break; }
+                font(dc, size, true);
+            }
+        }
         let ink = if main { ink_on(pal().accent) } else { pal().text };
         text(dc, label, rc(b.left + sc(4), b.top, b.right - sc(if spot == Spot::Editor { 0 } else { 4 }), b.bottom), ink, DT_CENTER);
     }
@@ -376,6 +439,17 @@ fn ink_on(c: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_document_cannot_replace_the_new_selection() {
+        SIDE.with_borrow_mut(|s| s.serial = 9);
+        document(ptr::null_mut(), 8, readme::Reply::Home(Some("old.md".into()), None));
+        SIDE.with_borrow(|s| assert!(!s.reader.tabs()));
+        document(ptr::null_mut(), 9, readme::Reply::Home(Some("new.md".into()), None));
+        SIDE.with_borrow(|s| assert!(s.reader.tabs()));
+        close();
+        SIDE.with_borrow(|s| assert!(!s.reader.tabs()));
+    }
 
     #[test]
     fn the_buttons_fit_and_do_not_overlap() {

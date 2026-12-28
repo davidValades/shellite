@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }
 winrust-picker = { path = "picker" }
 shellite-look = { path = "../../look" }
 winrust-common = { path = "../../common", features = ["dwrite"] }

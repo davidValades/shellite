@@ -11,6 +11,8 @@ those who use Shellite: what they will notice, in plain words.
 - One click on a project shows its branches beside the list, two clicks go in. It opens in the editor you choose, or in a terminal.
 - A folder of a Git project opens like any other, with its branches on the right, however you got there.
 - From there one click shows what has changed, or a commit. The history shows where branches part and where they meet.
+- The README of a project is there too, in the same place as its branches: pick either, and that is what the next one shows. A button
+  opens its page on GitHub, GitLab or wherever it lives. Pictures of the internet are not fetched.
 - Looking at a repository never changes it, and never runs a program that came with it.
 - Several desktops when Shellite is your desktop: `Win`+`Ctrl`+`D` makes one, `Win`+`Ctrl`+`←` and `→` switch, `Win`+`Ctrl`+`F4` closes
   the one you are on and hands its windows to its neighbour. `Win`+`Tab` shows the windows of the one you are on.
