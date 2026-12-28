@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/logo.png" width="160" alt="El caparazón de un cangrejo sobre dos cristales azules"></p>
 <h1 align="center">Shellite</h1>
 <p align="center">Windows 11 sin Explorer. Escritorio, barra, Inicio y carpetas, en Rust.<br>Y Explorer siempre está a un paso.</p>
-<p align="center"><a href="README.md">English</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="#instalar">Instalar</a> · <a href="#medido">Medido</a> · <a href="#explorer-siempre-vuelve">Volver</a> · <a href="#gracias">Gracias</a></p>
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/dark.jpg">
@@ -14,11 +14,50 @@
 > Arranca junto a Explorer. Prescindir de Explorer es un ajuste, y viene apagado.
 > Los programas aún no están firmados ([política de firma](docs/CODE-SIGNING.md), en inglés). Windows Defender ha parado uno mientras ocupaba el sitio de Explorer.
 
+## Qué es
+
+- **El escritorio.** Fondo, iconos, papelera, atajos con `Win`, notificaciones, programas de inicio y escritorios virtuales (`Win`+`Ctrl`+`D`, `←`, `→`, `F4`), sin `explorer.exe`.
+- **La barra.** Islas flotantes en lugar de la barra de tareas: aplicaciones con vistas en vivo, música, temporizadores, portapapeles, ajustes rápidos, búsqueda, limpieza de memoria (*Clean…*) y un botón *Mostrar escritorio* con vista previa al pasar el puntero sin ocultar la barra.
+- **Widgets en el escritorio.** Iconos opcionales de solo lectura sobre el escritorio para Correo, GitHub y Calendario, disponibles tanto junto a Explorer como en modo sin Explorer.
+- **Administrador de tareas.** Ventana propia con resumen de aplicaciones, buscador de procesos y gráficas de 60 segundos de CPU, memoria, disco y red, manteniendo `Ctrl`+`Mayús`+`Esc` para el Administrador de Windows.
+- **Carpetas.** Un gestor de archivos propio con pestañas, búsqueda, archivos ZIP que se abren como carpetas y menús y cuadros de diálogo integrados con el estilo de Shellite.
+- **Repositorios.** Todos tus proyectos Git en un sitio: lector de README, grafo de ramas, Fetch/Pull/Push, filtro de referencias, staging y commits locales, visor de diferencias en dos columnas y comparación entre commits.
+
+La Configuración de Windows, la Microsoft Store y sus aplicaciones siguen funcionando. Los iconos se animan suavemente al pasar el puntero y los botones de cierre se iluminan en rojo con una cruz giratoria; *Configuración → Apariencia → Animar los iconos* desactiva el movimiento. Con [MiniMonitor](https://github.com/davidValades/minimonitor) también tienes una isla para temperaturas y ventiladores en *Configuración → Barra → Islas*.
+
 ## De cerca
 
 ![Inicio, el panel y los ajustes rápidos sobre una imagen de colinas](docs/images/panels.jpg)
 
 ![Una carpeta en el gestor de Shellite](docs/images/folders.png)
+
+## Widgets en el escritorio
+
+![Widget opcional de Correo abierto junto a los iconos del escritorio en tema oscuro](docs/images/desktop-mail.png)
+
+![Widget opcional de GitHub mostrando repositorios recientes en tema claro](docs/images/desktop-github.png)
+
+Activa *Configuración → General → Windows → Widgets en el escritorio* para colocar iconos de cuenta en modo lectura sobre el escritorio (desactivado por defecto):
+
+- **Correo** (Gmail y Outlook): los últimos 4 mensajes en texto plano y vista de lectura integrada.
+- **GitHub**: repositorios recientes y revisiones solicitadas, con enlace para abrir el repositorio o la PR en GitHub.
+- **Calendario** (Google Calendar y Microsoft Graph): las próximas 4 citas y su detalle.
+
+Cada widget ocupa una celda de una cuadrícula invisible sin tarjetas fijas, intercambia su posición al arrastrarlo (`Esc` cancela) y un doble clic en el fondo oculta o recupera los iconos. Tanto *Mostrar escritorio* (`Win`+`D`) como pasar el puntero por encima para previsualizar el escritorio mantienen visibles la barra y los widgets. Junto a Explorer se muestran en una capa anclada al fondo y recortada exactamente a sus iconos para no interferir con los clics ni los archivos de Explorer, sin inyección ni hooks.
+
+Las cuentas se vinculan mediante el flujo OAuth oficial en el navegador con permisos estrictamente de solo lectura. Shellite no recoge contraseñas, cifra los tokens en local con DPAPI de Windows, solo carga datos al abrir el panel y cancela el trabajo al cerrarlo (sin sondeo en segundo plano). *Quitar del escritorio* oculta el icono conservando la cuenta vinculada; *Desvincular cuenta* pide confirmación y borra las credenciales locales. Puedes probarlos sin conexión con `shellite --desktop-demo` o consultar la configuración OAuth y el diseño en [docs/ESCRITORIO.md](docs/ESCRITORIO.md).
+
+## Administrador de tareas
+
+![Resumen del Administrador de tareas de Shellite en tema oscuro](docs/images/tasks.png)
+
+![Gráficas de rendimiento del Administrador de tareas en tema claro](docs/images/tasks-performance.png)
+
+Se abre desde el menú contextual de la barra, la búsqueda de Inicio, los paneles de CPU o memoria, el menú `Win`+`X` de Shellite o con `shellite --tasks`. `Ctrl`+`Mayús`+`Esc` sigue abriendo el Administrador de tareas de Windows aunque Shellite no esté abierto.
+
+- **Resumen** agrupa las aplicaciones del escritorio actual y solicita un cierre normal para que puedan pedir guardar los cambios.
+- **Procesos** permite filtrar por nombre o PID (`Ctrl`+`F`), ordenar por consumo de CPU, memoria privada o E/S e inspeccionar un proceso antes de forzar su cierre (con confirmación previa; los procesos elevados, críticos o protegidos no se fuerzan).
+- **Rendimiento** muestra el último minuto de CPU, memoria física, disco más activo y tráfico de red. `F5` pausa o reanuda el muestreo, y la recogida de datos se detiene automáticamente al minimizar u ocultar la ventana.
 
 ## Tus repositorios
 
@@ -142,7 +181,7 @@ gh attestation verify shellite.exe --repo davidValades/shellite
 
 Si el aviso no te convence, espera a una versión firmada. No apagues el antivirus por esto.
 
-No pregunta nada. Unas veces al día mira en GitHub si hay una versión nueva y te avisa; llega con un clic. Se apaga en *Ajustes → General*.
+No pregunta nada. Unas veces al día mira en GitHub si hay una versión nueva y te avisa; llega con un clic. Se apaga en *Configuración → General*.
 
 ## Explorer siempre vuelve
 
@@ -151,6 +190,10 @@ No pregunta nada. Unas veces al día mira en GitHub si hay una versión nueva y 
 - Medio minuto después de iniciar sesión, Windows lo comprueba. Si no están ni Shellite ni Explorer, abre Explorer.
 - Al salir de Shellite, o si falla tres veces en un minuto, Explorer arranca al momento.
 - El modo seguro y las demás cuentas no cambian. No se toca ningún archivo del sistema.
+
+## Privacidad
+
+Sin telemetría ni cuentas obligatorias. Unas veces al día Shellite comprueba en GitHub si hay una nueva versión (se puede desactivar). Todo lo demás que usa la red solo se activa cuando lo enciendes: el tiempo, los calendarios, la actividad de GitHub, los límites de planes de IA y los widgets opcionales de escritorio para Correo, GitHub y Calendario (con tokens OAuth de solo lectura cifrados en local con DPAPI de Windows y consultados solo al abrir cada panel).
 
 ## Gracias
 
