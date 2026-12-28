@@ -3,6 +3,20 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.2.2
+
+### Git
+
+- Fetch, Pull and Push in the Branches pane and the History tab, or with Ctrl+Shift+F, Ctrl+Shift+L and Ctrl+Shift+P. Pull only fast-forwards and Push never forces, and Shellite shows the destination before contacting the remote.
+- Browse local branches, remotes, tags and stashes in History, or press Ctrl+B to filter references by name. Selecting a reference filters the commit graph without switching branches, applying a stash or touching your files.
+- Stage and unstage individual files in Changes with + and −, or press Space on the selected row, while keeping your working edits intact.
+- Write a commit message and run Commit (Ctrl+Enter) or Commit & Push (Ctrl+Shift+Enter) directly from Changes. If you cancel or cannot push, the local commit stays on your branch.
+- The new Git buttons animate on hover and stay static when Animate icons is turned off under Settings → Appearance.
+
+### Appearance
+
+- Close and delete buttons across window previews, panels, settings, notifications, tasks, calendar events, saved clips, timers and folder tabs now turn red with a white cross on hover. Cancel and clear-search buttons keep their neutral style.
+
 ## 0.2.1
 
 ### Task Manager
