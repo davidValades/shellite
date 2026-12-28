@@ -111,6 +111,34 @@ fn detail(st: &State, i: Island) -> String {
     }
 }
 
+/// Everything an island shows of a measurement, as exactly as it can be seen. The numbers move all the time, what is
+/// on the screen seldom does.
+fn reading(st: &State, i: Island) -> String {
+    let load = |v: f32| format!("{} {} {}", percent(v), v > 0.8, v > 0.92);
+    let s = &st.stats;
+    let more = match i {
+        Island::Memory if s.mem_total > 0 => load(s.mem_used as f32 / s.mem_total as f32),
+        Island::Cpu => {
+            // Half a pixel up or down is not seen.
+            let steps = (H - 22.0) * 2.0;
+            let line: Vec<u32> = (0..CHART).map(|n| st.cpu.iter().rev().nth(n).map_or(0, |v| (v.clamp(0.0, 1.0) * steps).round() as u32)).collect();
+            format!("{} {line:?}", load(s.cpu))
+        }
+        Island::Disk => s.disks.first().map_or(String::new(), |d| load(if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 })),
+        Island::Cooling => {
+            let k = st.cooling.as_ref();
+            format!("{:?} {} {}", k.map(|k| (k.cpu_heat(), k.gpu_heat(), &k.turbo, &k.game)), st.turbo_waits(), st.game_waits())
+        }
+        _ => String::new(),
+    };
+    detail(st, i) + &more
+}
+/// What the islands with measurements on the bar show now.
+pub fn readings(st: &State) -> Vec<(Island, String)> {
+    let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Cooling);
+    st.cfg.bar.order.iter().copied().filter(measured).map(|i| (i, reading(st, i))).collect()
+}
+
 /// Islands that are one big button: what they are called and what they open.
 fn whole(st: &State, i: Island) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
@@ -208,6 +236,8 @@ pub fn fan(p: &smooth_compose::painter::Painter, r: Rect, size: f32, col: Color)
     p.circle(r.cx(), r.cy(), s * 0.2, col);
 }
 
+/// How many looks at the processor its island shows.
+const CHART: usize = 30;
 fn gauge(f: &mut Flow, v: f32, glyph: char) {
     let c = f.c;
     f.add(24.0, |ui, r| {
@@ -366,10 +396,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(8.0);
             f.add(52.0, |ui, r| {
                 let mut h: Vec<f32> = st.cpu.iter().copied().collect();
-                while h.len() < 30 {
+                while h.len() < CHART {
                     h.insert(0, 0.0);
                 }
-                ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - 30..], 1.6, load_color(&c, v), true);
+                ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - CHART..], 1.6, load_color(&c, v), true);
             });
         }
         Island::Disk => {

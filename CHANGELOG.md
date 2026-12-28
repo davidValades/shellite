@@ -35,6 +35,9 @@ those who use Shellite: what they will notice, in plain words.
 
 - `install.ps1 -ReplaceExplorer` goes all the way: Explorer and the taskbar leave at once, and Shellite is your desktop, also after signing
   in. Without it everything stays as it was: Shellite starts next to Explorer.
+- Folders with thousands of files open faster, and those that lie open in the background do less.
+- The bar does less while nothing happens. It paints the processor, the memory, the disk, the network and the temperatures only when
+  what you see of them changes, and each on its own.
 
 ### Fixed
 

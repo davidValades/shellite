@@ -36,9 +36,9 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    /// `None` for the temperatures when nobody asked.
+    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<Option<Cooling>>),
     ProgramMemory(Arc<Targets>, Vec<Option<u64>>),
-    Cooling(Option<Cooling>),
     /// Whether signing in without Explorer could be switched.
     Desktop(Result<(), String>),
     Copied(Copied),
@@ -230,6 +230,7 @@ pub enum Processes {
 pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
+    pub cooling: bool,
     pub processes: Option<Processes>,
 }
 
@@ -260,8 +261,8 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
                     None
                 }
             };
-            link.send(Msg::Stats(now, list));
-            link.send(Msg::Cooling(cooling()));
+            // Together: every message can wake up the interface.
+            link.send(Msg::Stats(now, list, ask.cooling.then(cooling)));
         }
     });
     tx
