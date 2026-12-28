@@ -7,6 +7,8 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use ui::{pal, sc, rc};
 mod catalog;
 mod editors;
+mod remote;
+mod toolbar;
 pub(crate) mod project;
 mod readme;
 pub(crate) mod side;
@@ -18,6 +20,8 @@ pub(crate) use catalog::{root, title};
 pub(crate) fn is(dir: &Path) -> bool { dir.as_os_str() == ui::REPOS }
 
 pub(crate) enum Update {
+    Local(Box<project::local::Reply>),
+    Remote(Box<remote::Reply>),
     Listed(u64, catalog::Catalog, Found),
     Checked(u64, usize, Option<status::Summary>),
     Graph(u64, project::Content),
@@ -192,6 +196,8 @@ fn scan(hwnd: isize, generation: u64, stop: Arc<AtomicBool>) {
 
 pub(crate) fn received(h: HWND, update: Update) {
     let update = match update {
+        Update::Local(reply) => return project::local::received(h, *reply),
+        Update::Remote(reply) => return remote::received(h, *reply),
         Update::Graph(id, content) => return side::received(id, content),
         Update::Reader(id, reply) => return side::document(h, id, *reply),
         Update::State(id, state) => return side::state_received(id, state),
@@ -334,6 +340,7 @@ pub(crate) unsafe fn key(msg: &MSG) -> bool {
     let vk = msg.wParam as u32;
     let mods = winrust_common::shortcuts::current_mods();
     let h = GetParent(panel);
+    if msg.hwnd != edit && toolbar::shortcut(h, msg, side::graph_root) { return true; }
     use winrust_common::shortcuts::{MOD_CONTROL, Action, get};
     if get(Action::ExplorerSearch).matches(mods, vk) { return focus_search(None); }
     if get(Action::ExplorerAddress).matches(mods, vk) { address_focus(); return true; }
@@ -398,7 +405,8 @@ mod tests {
     #[test]
     fn every_text_is_in_every_language() {
         let sources = [include_str!("mod.rs"), include_str!("side.rs"), include_str!("view.rs"), include_str!("catalog.rs"), include_str!("editors.rs"),
-            include_str!("project/mod.rs"), include_str!("project/view.rs"), include_str!("project/data.rs"),
+            include_str!("project/mod.rs"), include_str!("project/view.rs"), include_str!("project/data.rs"), include_str!("project/refs.rs"),
+            include_str!("remote.rs"), include_str!("toolbar.rs"), include_str!("project/local.rs"), include_str!("project/compose.rs"),
             include_str!("readme/mod.rs"), include_str!("readme/view.rs"), include_str!("readme/parse.rs"),
             include_str!("readme/image.rs"), include_str!("readme/local.rs"), include_str!("readme/remote.rs")];
         let mut found = 0;

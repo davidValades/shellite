@@ -36,7 +36,7 @@ struct State {
 
 thread_local! { static STATE: Cell<State> = Cell::default(); }
 
-pub(super) struct Frame {
+pub(crate) struct Frame {
     state: State,
     hot: i32,
     hovered: Option<Id>,
@@ -44,6 +44,18 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    // Independent child windows must not consume the tab strip's flights or wake its timer.
+    pub(crate) fn for_panel(panel: &Panel, hot: i32) -> Self {
+        Self::new(panel.0.take(), hot, ownstyle::icon_motion().filter(|_| winrust_common::motion::enabled()), now())
+    }
+
+    pub(crate) fn finish_panel(self, panel: &Panel) -> bool {
+        let state = self.end();
+        let moving = !state.moving.is_empty();
+        panel.0.set(state);
+        moving
+    }
+
     pub(super) fn begin(hot: i32) -> Self {
         let motion = ownstyle::icon_motion().filter(|_| winrust_common::motion::enabled());
         Self::new(STATE.take(), hot, motion, now())
@@ -91,13 +103,16 @@ impl Frame {
         STATE.set(state);
     }
 
-    pub(super) unsafe fn draw(&mut self, dc: HDC, key: Option<i32>, glyph: &str, r: RECT, color: u32, size: i32) {
+    pub(crate) unsafe fn draw(&mut self, dc: HDC, key: Option<i32>, glyph: &str, r: RECT, color: u32, size: i32) {
         let pose = key.zip(glyph.chars().next()).and_then(|id| self.pose(id, sc(size) as f32));
         unsafe {
             if !pose.is_some_and(|p| moved(dc, glyph, r, color, p)) { text(dc, glyph, r, color, DT_CENTER); }
         }
     }
 }
+
+#[derive(Default)]
+pub(crate) struct Panel(Cell<State>);
 
 unsafe fn moved(dc: HDC, glyph: &str, r: RECT, color: u32, p: Pose) -> bool {
     let in_place = p.degrees != 0. && glyph.chars().next().is_some_and(|c| gesture(c).in_place());
@@ -180,6 +195,26 @@ unsafe fn posed(dc: HDC, glyph: &str, r: RECT, color: u32, p: Pose) -> bool {
 mod tests {
     use super::*;
     const NORMAL: Option<IconMotion> = Some(IconMotion { calm: false, enter: 420, leave: 280 });
+
+    #[test]
+    fn git_gestures_finish_and_can_be_switched_off_mid_flight() {
+        for (glyph, direction) in [('\u{E72C}', 0.), ('\u{E74B}', 1.), ('\u{E74A}', -1.)] {
+            let sample = |state, time, motion| {
+                let mut frame = Frame::new(state, 1, motion, time);
+                let pose = frame.pose((1, glyph), 15.);
+                (frame.end(), pose)
+            };
+            let (s, _) = sample(State::default(), 0, NORMAL);
+            let (s, pose) = sample(s, 150, NORMAL);
+            let p = pose.unwrap();
+            if direction == 0. { assert!(p.degrees > 0.); } else { assert_eq!(p.y.signum(), direction); }
+            let (off, pose) = sample(s, 160, None);
+            assert!(pose.is_none() && off.moving.is_empty());
+            let (s, _) = sample(State::default(), 0, NORMAL);
+            let (rest, pose) = sample(s, 500, NORMAL);
+            assert!(pose.is_none() && rest.moving.is_empty());
+        }
+    }
 
     #[test]
     fn one_shot_interruption_and_no_idle_frames() {

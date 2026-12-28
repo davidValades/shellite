@@ -8,6 +8,18 @@ use std::rc::Rc;
 
 pub mod glyph;
 
+fn close_icon(ch: char, act: &Act) -> bool {
+    ch == g::CLOSE && matches!(act, Act::Close | Act::CloseWindow(_) | Act::NoteDismiss(_) | Act::StashDelete(_) | Act::TodoDelete(_) | Act::EventDelete(_) | Act::TimerStop)
+}
+
+#[test]
+fn close_highlight_requires_both_symbol_and_action() {
+    assert!(close_icon(g::CLOSE, &Act::CloseWindow(1)));
+    assert!(close_icon(g::CLOSE, &Act::TimerStop));
+    assert!(!close_icon(g::CLOSE, &Act::None));
+    assert!(!close_icon(g::ADD, &Act::Close));
+}
+
 pub mod g {
     //! Glyphs of Segoe Fluent Icons.
     pub const SETTINGS: char = '\u{E713}';
@@ -115,6 +127,7 @@ pub struct Spot {
     pub role: Role,
     /// Corner radius of the hover highlight; `None`: no highlight.
     pub glow: Option<f32>,
+    pub close_icon: bool,
     /// A slider's value.
     pub value: f32,
     /// Shown in a bubble while hovering.
@@ -254,6 +267,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             detail: String::new(),
             role: Role::Button,
             glow: Some(glow),
+            close_icon: false,
             value: 0.0,
             tip: None,
             drag: None,
@@ -274,8 +288,16 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
 
     pub fn icon_button(&mut self, r: Rect, glyph: char, label: &str, act: Act) -> &mut Spot {
-        self.glyph(glyph, r, 15.0, self.c.dim);
-        self.spot(r, label, r.h / 2.0, act)
+        let close = close_icon(glyph, &act);
+        if close {
+            // The hover layer paints its own white symbol above the resting one.
+            self.p.icon(glyph, r, 15.0, self.c.dim);
+        } else {
+            self.glyph(glyph, r, 15.0, self.c.dim);
+        }
+        let spot = self.spot(r, label, r.h / 2.0, act);
+        spot.close_icon = close;
+        spot
     }
     pub fn button(&mut self, r: Rect, glyph: Option<char>, label: &str, kind: Kind, act: Act) -> &mut Spot {
         let (bg, fg) = match kind {

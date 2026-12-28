@@ -13,10 +13,11 @@ pub(super) fn name(tab: Tab) -> &'static str {
 
 pub(super) fn header() -> i32 { sc(44) }
 fn tab_width(w: i32) -> i32 { ((w - sc(16)) / 3).clamp(1, sc(116)) }
-fn start(p: &Project) -> i32 { header() + sc(if p.detail { 44 } else { 6 }) }
+pub(super) fn has_bar(p: &Project) -> bool { TAB.get() == Tab::History && !p.detail }
+fn start(p: &Project) -> i32 { if has_bar(p) { refs::start() } else if compose::shown(p) { compose::top() } else { header() + sc(44) } }
 fn height(p: &Project) -> i32 { sc(if p.detail { 21 } else if TAB.get() == Tab::History { 52 } else { 48 }) }
 fn visible(p: &Project, r: RECT) -> usize { ((r.bottom - start(p)) / height(p)).max(1) as usize }
-unsafe fn client(h: HWND) -> RECT {
+pub(super) unsafe fn client(h: HWND) -> RECT {
     let mut r = RECT::default();
     GetClientRect(h, &mut r);
     r
@@ -27,7 +28,7 @@ pub(super) unsafe fn create(h: HWND) -> HWND {
     let class = w("ShelliteGitProject");
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: class.as_ptr(),
         hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW), ..Default::default() });
-    let win = CreateWindowExW(0, class.as_ptr(), w("Git").as_ptr(), WS_CHILD | WS_VSCROLL, 0, 0, 0, 0,
+    let win = CreateWindowExW(0, class.as_ptr(), w("Git").as_ptr(), WS_CHILD | WS_CLIPCHILDREN | WS_VSCROLL, 0, 0, 0, 0,
         h, ptr::null_mut(), inst, ptr::null());
     if !win.is_null() {
         let light = winrust_common::style::style().light();
@@ -41,10 +42,15 @@ pub(super) unsafe fn sync(h: HWND) {
     let bar = PROJECT.with_borrow_mut(|p| {
         let page = visible(p, r);
         p.top = p.top.min(p.len().saturating_sub(page));
-        SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_POS | SIF_PAGE,
-            nMax: p.len().saturating_sub(1) as i32, nPage: page as u32, nPos: p.top as i32, ..Default::default() }
+        // Keep the history's client width stable when the compact list takes over the scrollbar.
+        let panel = has_bar(p).then(|| p.refs.compact_scroll(r)).flatten();
+        let (len, page, pos) = panel.unwrap_or((p.len(), page, p.top));
+        let keep = if has_bar(p) { SIF_DISABLENOSCROLL } else { 0 };
+        SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_POS | SIF_PAGE | keep,
+            nMax: len.saturating_sub(1) as i32, nPage: page as u32, nPos: pos as i32, ..Default::default() }
     });
     SetScrollInfo(h, SB_VERT, &bar, 1);
+    compose::layout(h, client(h));
     InvalidateRect(h, ptr::null(), 0);
 }
 
@@ -85,8 +91,53 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     match m {
         WM_PAINT => paint_frame(h, |dc, r| PROJECT.with_borrow(|p| draw(dc, r, p))),
         WM_ERASEBKGND => return 1,
+        WM_CTLCOLOREDIT => {
+            let dc = wp as HDC;
+            SetTextColor(dc, pal().text);
+            SetBkColor(dc, ui::pill());
+            SetDCBrushColor(dc, ui::pill());
+            return GetStockObject(DC_BRUSH) as isize;
+        }
+        WM_COMMAND if compose::input(lp as HWND) => {
+            if wp >> 16 == 0x0300 { compose::changed(h); }
+            if matches!(wp >> 16, 0x0100 | 0x0200) { InvalidateRect(h, ptr::null(), 0); }
+        }
         WM_SIZE => sync(h),
+        WM_TIMER if wp == toolbar::TIMER => toolbar::tick(h),
+        WM_CHAR if PROJECT.with_borrow(|p| has_bar(p) && p.refs.focused) => {
+            if let Some(c) = char::from_u32(wp as u32).filter(|c| !c.is_control()) {
+                PROJECT.with_borrow_mut(|p| p.refs.type_char(c));
+                sync(h);
+            }
+        }
+        WM_LBUTTONDOWN => {
+            if PROJECT.with_borrow(compose::shown) {
+                let width = client(h).right;
+                PROJECT.with_borrow_mut(|p| p.composer.down = compose::hit(p, width, x, y, hit(p, y)));
+                InvalidateRect(h, ptr::null(), 0);
+                return 0;
+            }
+            let action = toolbar::hit(client(h).right, header(), x, y);
+            PROJECT.with_borrow_mut(|p| if has_bar(p) { p.bar.pressed = action; });
+            if action.is_some() { InvalidateRect(h, ptr::null(), 0); }
+        }
         WM_LBUTTONUP => {
+            if PROJECT.with_borrow(compose::shown) {
+                let width = client(h).right;
+                let (down, up) = PROJECT.with_borrow_mut(|p| (p.composer.down.take(), compose::hit(p, width, x, y, hit(p, y))));
+                if down.is_some() || up.is_some() {
+                    InvalidateRect(h, ptr::null(), 0);
+                    if let Some(button) = up.filter(|_| down == up) { local::start(h, button); }
+                    return 0;
+                }
+            }
+            if let Some(a) = PROJECT.with_borrow_mut(|p| p.bar.pressed.take()) {
+                InvalidateRect(h, ptr::null(), 0);
+                if toolbar::hit(client(h).right, header(), x, y) == Some(a) && PROJECT.with_borrow(has_bar) {
+                    if let Some((path, _)) = root() { remote::start(GetParent(h), path, a); }
+                }
+                return 0;
+            }
             if y < header() {
                 if x >= sc(8) {
                     let i = ((x - sc(8)) / tab_width(client(h).right)) as usize;
@@ -94,22 +145,45 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 }
             } else if browsing() {
                 SetFocus(h);
-                if PROJECT.with_borrow(|p| p.detail && y < start(p)) { back(); }
+                let area = client(h);
+                if PROJECT.with_borrow(|p| has_bar(p) && p.refs.covers(area, x, y)) {
+                    choose_ref(h, |panel| panel.click(area, y));
+                } else if PROJECT.with_borrow(|p| p.detail && y < start(p)) { back(); }
                 else if let Some(i) = PROJECT.with_borrow(|p| hit(p, y)) { open(i); }
             }
         }
         WM_MOUSEMOVE | ui::WM_MOUSELEAVE => {
+            let area = client(h);
             let hot = if m == WM_MOUSEMOVE {
                 TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
-                PROJECT.with_borrow(|p| hit(p, y))
+                PROJECT.with_borrow(|p| if has_bar(p) && p.refs.covers(area, x, y) { None } else { hit(p, y) })
             } else { None };
-            if PROJECT.with_borrow_mut(|p| std::mem::replace(&mut p.hot, hot)) != hot { InvalidateRect(h, ptr::null(), 0); }
+            let action = (m == WM_MOUSEMOVE).then(|| toolbar::hit(client(h).right, header(), x, y)).flatten();
+            if PROJECT.with_borrow_mut(|p| {
+                let prev = p.bar.hot;
+                let before = p.composer.hot;
+                p.composer.hot = if m == WM_MOUSEMOVE { compose::hit(p, area.right, x, y, hot) } else { p.composer.down = None; None };
+                p.bar.hot = action.filter(|_| has_bar(p));
+                if m == ui::WM_MOUSELEAVE { p.bar.pressed = None; }
+                let changed = has_bar(p) && p.refs.hover(area, x, if m == WM_MOUSEMOVE { y } else { -1 });
+                std::mem::replace(&mut p.hot, hot) != hot || prev != p.bar.hot || before != p.composer.hot || changed
+            }) { InvalidateRect(h, ptr::null(), 0); }
         }
         WM_MOUSEWHEEL | WM_VSCROLL if browsing() => {
             let r = client(h);
+            if m == WM_MOUSEWHEEL {
+                let mut pt = POINT { x, y };
+                ScreenToClient(h, &mut pt);
+                if PROJECT.with_borrow(|p| has_bar(p) && p.refs.covers(r, pt.x, pt.y)) {
+                    PROJECT.with_borrow_mut(|p| p.refs.scroll(r, (wp >> 16) as i16 as i32));
+                    sync(h);
+                    return 0;
+                }
+            }
             PROJECT.with_borrow_mut(|p| {
-                let top = p.top as i32;
-                let page = visible(p, r) as i32;
+                let panel = has_bar(p).then(|| p.refs.compact_scroll(r)).flatten();
+                let (len, page, top) = panel.unwrap_or((p.len(), visible(p, r), p.top));
+                let (page, top) = (page as i32, top as i32);
                 let next = if m == WM_MOUSEWHEEL {
                     let (steps, rest) = wheel_steps(p.wheel, (wp >> 16) as i16 as i32 * 3);
                     p.wheel = rest;
@@ -123,17 +197,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             GetScrollInfo(h, SB_VERT, &mut info);
                             info.nTrackPos
                         }
-                        SB_TOP => 0, SB_BOTTOM => p.len() as i32, _ => top,
+                        SB_TOP => 0, SB_BOTTOM => len as i32, _ => top,
                     }
                 };
-                p.top = next.max(0) as usize;
+                if panel.is_some() { p.refs.scroll_to(r, next.max(0) as usize); }
+                else { p.top = next.max(0) as usize; }
                 p.hot = None;
+                p.composer.reset_hover();
             });
             sync(h);
         }
         WM_XBUTTONUP if wp >> 16 == 1 && PROJECT.with_borrow(|p| p.detail) => back(),
         WM_XBUTTONUP => nav(GetParent(h), wp >> 16 == 1),
-        WM_DESTROY => { cancel(); release_frame(); }
+        WM_DESTROY => { compose::destroy(); cancel(); release_frame(); }
         _ => return DefWindowProcW(h, m, wp, lp),
     }
     0
@@ -177,7 +253,13 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Project) {
         super::super::view::fork(dc, left + sc(12), sc(22), link());
         text(dc, &p.branch, rc(left + sc(29), 0, right - sc(8), bottom), link(), DT_LEFT);
     }
-    if browsing() { body(dc, r, p); }
+    let mut graph = r;
+    if has_bar(p) {
+        p.bar.draw(WINDOW.get(), dc, r.right, header());
+        graph.left = p.refs.draw(dc, r);
+    }
+    if browsing() && graph.left < graph.right { body(dc, graph, p); }
+    if compose::shown(p) { compose::paint(dc, r, p); }
     SelectObject(dc, old);
 }
 
@@ -206,11 +288,11 @@ unsafe fn body(dc: HDC, r: RECT, p: &Project) {
             else if TAB.get() == Tab::History { t!("Нет коммитов", "No commits yet", es: "Todavía no hay commits", cs: "Zatím žádné commity", ja: "コミットはまだありません", pt: "Ainda não há commits", zh: "还没有提交", de: "Noch keine Commits", fr: "Aucun commit pour l’instant", tr: "Henüz commit yok", tw: "尚無提交", ko: "아직 커밋 없음", uk: "Комітів ще немає", ar: "لا توجد عمليات إيداع بعد", pl: "Nie ma jeszcze commitów") }
             else { t!("Нет изменений", "No local changes", es: "Sin cambios locales", cs: "Žádné místní změny", ja: "ローカルの変更はありません", pt: "Sem alterações locais", zh: "没有本地更改", de: "Keine lokalen Änderungen", fr: "Aucune modification locale", tr: "Yerel değişiklik yok", tw: "沒有本機變更", ko: "로컬 변경 사항 없음", uk: "Немає локальних змін", ar: "لا توجد تغييرات محلية", pl: "Brak lokalnych zmian") };
         font(dc, 14, false);
-        text(dc, message, rc(0, start, r.right, start + sc(90)), pal().dim, DT_CENTER);
+        text(dc, message, rc(r.left, start, r.right, start + sc(90)), pal().dim, DT_CENTER);
     }
     for i in p.top..(p.top + visible(p, r) + 1).min(p.len()) {
         let top = start + (i - p.top) as i32 * height(p);
-        let row = rc(sc(10), top, r.right - sc(10), top + height(p));
+        let row = rc(r.left + sc(10), top, r.right - sc(10), top + height(p));
         if p.detail { line(dc, row, &p.patch.lines[i], p.column); continue; }
         if i == p.selected || p.hot == Some(i) {
             let color = if i == p.selected { mix(ui::listbg(), pal().accent, 0.11) } else { pal().hover };
@@ -281,7 +363,8 @@ unsafe fn entry(dc: HDC, r: RECT, item: &Item, lanes: usize) {
             };
             font(dc, 14, true);
             text(dc, symbol, rc(r.left, r.top, left, r.bottom), color, DT_CENTER);
-            let pill = rc(right - sc(116), y - sc(12), right, y + sc(12));
+            let end = right - sc(35);
+            let pill = rc(end - sc(116), y - sc(12), end, y + sc(12));
             fill(dc, pill, mix(ui::listbg(), color, 0.12), sc(12));
             font(dc, 12, true);
             text(dc, tag, pill, color, DT_CENTER);

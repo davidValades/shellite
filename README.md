@@ -45,7 +45,23 @@ Git itself does the reading, in the background. Looking changes nothing, and it 
 
 ![What changed in a file, line by line](docs/images/changes.png)
 
-> So far this only looks: commit, pull and push come later.
+In the *Branches* graph or *History*, **Fetch** updates remote references, **Pull** fast-forwards the branch and **Push** publishes it without forcing.
+Use **Ctrl+Shift+F**, **Ctrl+Shift+L** or **Ctrl+Shift+P**, respectively. Pull and Push require an upstream branch.
+Check the destination before confirming. These operations use the project's Git configuration and hooks.
+For static icons, turn off *Settings → Appearance → Animate icons*.
+
+Open **Branches, tags and stashes** to browse history by reference. A check mark identifies the current branch.
+In a narrow window, click *All branches* or the active filter to open the panel.
+Press **Ctrl+B** to search by name, then use the arrow keys and **Enter** to choose. **Esc** clears the search and then returns focus to the graph.
+Selecting a reference only filters the view. It never switches branches, applies a stash or redirects Pull or Push.
+**F5** rereads the local references. Use **Fetch** to update remote branches.
+
+In *Changes*, click **+** to stage a file or **−** to unstage it while keeping your edits.
+You can also select a row and press **Space**. **Tab** moves between the list and the message.
+**Commit** (**Ctrl+Enter**) records only staged changes. If you edit a staged file again, the two versions appear in separate rows.
+**Commit & Push** (**Ctrl+Shift+Enter**) creates the local commit and asks you to confirm the destination before publishing.
+If you cancel the push or it fails, the commit stays on your branch.
+
 > Projects somewhere else? Set the environment variable `SHELLITE_REPOS` to their folder.
 
 ## Measured

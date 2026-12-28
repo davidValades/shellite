@@ -94,6 +94,8 @@ fn main() {
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         git(&["merge", "-q", "--no-ff", "-m", "Unir la vista rápida", "vista-rapida"]);
         commit("ajustes.md", "Reunir los ajustes en seis páginas");
+        std::fs::write(project.join("README.md"), "# Trabajo guardado\n").unwrap();
+        git(&["stash", "push", "-q", "-m", "Borrador del README"]);
         std::fs::write(project.join("README.md"), "# Shellite\n\nExplorador de archivos\n").unwrap();
         git(&["add", "README.md"]);
         std::fs::write(project.join("src/main.rs"), "fn main() {\n    println!(\"Archivos, Cambios e Historial\");\n}\n").unwrap();
@@ -144,6 +146,9 @@ fn main() {
     std::env::set_var("LOCALAPPDATA", dir.join("local"));
     std::env::set_var("SMOOTH_HOME", dir.join("local/Shellite"));
     std::env::set_var("SHELLITE_OPENED", dir.join("opened.txt"));
+    // Exercise the graph even when the disposable project has a README.
+    std::fs::create_dir_all(dir.join("roaming/rust-explorer")).unwrap();
+    std::fs::write(dir.join("roaming/rust-explorer/git-pane-branches"), "").unwrap();
     let _ = std::fs::remove_file(dir.join("roaming/WinRust/repo-editor.txt"));
     let _ = std::fs::remove_file(dir.join("roaming/WinRust/repo-pending.txt"));
     std::thread::spawn(move || unsafe {
@@ -218,7 +223,7 @@ fn main() {
             let told = std::fs::read_to_string(&opened).expect("the editor was started");
             let told: Vec<_> = told.lines().collect();
             assert_eq!(told, [inside.as_str(), inside.as_str()]);
-            at(side, WM_LBUTTONUP, 200, 72 + 26);
+            at(side, WM_LBUTTONUP, 200, 114 + 44 + 34 + 26);
             wait(900);
             assert_eq!(title(), inside);
             assert!(!IsWindowVisible(list).as_bool(), "the commit is shown, not the files");
@@ -262,6 +267,19 @@ fn main() {
             let _ = MoveWindow(win, 50, 50, 1120, 760, true);
             wait(700);
             let side = beside().expect("there is room again");
+            at(side, WM_LBUTTONUP, 60, 114 + 44 + 14);
+            assert!(tabs() && beside().is_none(), "the references link opens the history");
+            let history = FindWindowExW(Some(win), None, w!("ShelliteGitProject"), None).unwrap();
+            for c in "borrador".chars() {
+                PostMessageW(Some(history), WM_CHAR, WPARAM(c as usize), LPARAM(0)).unwrap();
+            }
+            wait(350);
+            shoot(win, &dir.join("refs-search.png"));
+            PostMessageW(Some(history), WM_KEYDOWN, WPARAM(13), LPARAM(0)).unwrap();
+            wait(950);
+            shoot(win, &dir.join("stash.png"));
+            at(history, WM_LBUTTONUP, 55, 22);
+            let side = beside().expect("back at the graph");
             let area = edges(side);
             let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(win) as i32;
             at(side, WM_LBUTTONUP, 40, (area.bottom - area.top) * 96 / dpi - 30);
@@ -279,17 +297,37 @@ fn main() {
             click(165, 22);
             assert!(!IsWindowVisible(list).as_bool());
             shoot(win, &dir.join("changes.png"));
-            click(100, 120);
+            let message = FindWindowExW(Some(project), None, w!("EDIT"), None).expect("commit message");
+            let draft = w!("Actualizar la guía del proyecto");
+            // EM_REPLACESEL simulates typing, including EN_CHANGE on a multiline edit.
+            SendMessageW(message, 0x00c2, Some(WPARAM(1)), Some(LPARAM(draft.as_ptr() as isize)));
+            wait(350);
+            shoot(win, &dir.join("commit-draft.png"));
+            click(100, 200);
+            assert!(!IsWindowVisible(message).as_bool(), "the preview has no commit controls");
             shoot(win, &dir.join("diff.png"));
             click(22, 65);
+            assert!(IsWindowVisible(message).as_bool(), "the editor returns after the preview");
+            let mut text = [0u16; 128];
+            let n = SendMessageW(message, WM_GETTEXT, Some(WPARAM(text.len())), Some(LPARAM(text.as_mut_ptr() as isize))).0;
+            assert_eq!(String::from_utf16_lossy(&text[..n as usize]), "Actualizar la guía del proyecto");
             click(285, 22);
             shoot(win, &dir.join("history.png"));
-            click(100, 78);
+            // Select a branch without switching HEAD, then get the unfiltered graph back.
+            click(60, 125 + 2 * 30 + 15);
+            shoot(win, &dir.join("branch-filter.png"));
+            click(60, 125 + 15);
+            at(project, WM_MOUSEMOVE, 155, 64);
+            shoot(win, &dir.join("pull-hover.png"));
+            click(360, 44 + 44 + 37 + 26);
             shoot(win, &dir.join("commit.png"));
             click(22, 65);
             let _ = MoveWindow(win, 50, 50, 440, 620, true);
             wait(500);
             shoot(win, &dir.join("history-small.png"));
+            click(90, 101);
+            shoot(win, &dir.join("references-small.png"));
+            click(90, 101);
             let _ = MoveWindow(win, 50, 50, 1120, 760, true);
             click(55, 22);
             assert!(IsWindowVisible(list).as_bool());

@@ -35,7 +35,23 @@ Mirar no cambia nada, y no ejecuta ningún hook ni filtro que venga con un repos
 
 ![Lo que ha cambiado en un archivo, línea a línea](docs/images/changes.png)
 
-> De momento solo se mira: commit, pull y push vienen después.
+En el grafo de *Ramas* o en *Historial*, **Fetch** actualiza las referencias, **Pull** avanza la rama sin crear una fusión y **Push** publica la rama sin forzar.
+Usa **Ctrl+Mayús+F**, **Ctrl+Mayús+L** o **Ctrl+Mayús+P**, respectivamente. Pull y Push requieren una rama con seguimiento remoto.
+Comprueba el destino antes de confirmar. Estas operaciones usan la configuración y los hooks de Git del proyecto.
+Para dejar los iconos estáticos, desactiva *Configuración → Apariencia → Animar los iconos*.
+
+Abre **Ramas, etiquetas y stashes** para explorar el historial por referencia. La marca ✓ identifica la rama activa.
+En una ventana estrecha, pulsa *Todas las ramas* o el nombre del filtro para desplegar el panel.
+Con **Ctrl+B** puedes buscar por nombre, moverte con las flechas y elegir con **Intro**. **Esc** limpia la búsqueda y después devuelve el foco al grafo.
+Elegir una referencia solo filtra la vista. No cambia la rama activa, no aplica stashes y no cambia el destino de Pull o Push.
+**F5** vuelve a leer las referencias locales. Para actualizar las ramas remotas usa **Fetch**.
+
+En *Cambios*, pulsa **+** para preparar un archivo o **−** para sacarlo del índice conservando tus ediciones.
+También puedes seleccionar una fila y pulsar **Espacio**. Con **Tab** alternas entre la lista y el mensaje.
+**Commit** (**Ctrl+Intro**) guarda solo lo preparado. Si sigues editando un archivo preparado, verás las dos versiones en filas distintas.
+**Commit & Push** (**Ctrl+Mayús+Intro**) crea el commit local y te pide confirmar el destino antes de publicar.
+Si cancelas el envío o falla, el commit queda en tu rama.
+
 > ¿Tienes los proyectos en otro sitio? Pon su carpeta en la variable de entorno `SHELLITE_REPOS`.
 
 ## Medido

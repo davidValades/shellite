@@ -6,7 +6,10 @@ use data::Request;
 pub(crate) use data::{Content, Item};
 pub(super) use view::{commit_row, link, measure};
 mod data;
+mod compose;
+pub(super) mod local;
 mod graph;
+mod refs;
 mod view;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -14,6 +17,10 @@ enum Tab { #[default] Files, Changes, History }
 
 #[derive(Default)]
 struct Project {
+    snapshot: Arc<Vec<u8>>,
+    composer: compose::Composer,
+    refs: refs::Panel,
+    bar: toolbar::Bar,
     dir: PathBuf,
     /// Another folder of the project is on its way: that alone is no reason to read Git again.
     moved: bool,
@@ -40,7 +47,7 @@ impl Project {
         if self.detail { return self.rows.get(self.selected).cloned().map(Request::Preview); }
         match TAB.get() {
             Tab::Changes => Some(Request::Changes),
-            Tab::History => Some(Request::History(self.offset)),
+            Tab::History => Some(Request::History(self.offset, self.refs.selected.as_ref().map(refs::Entry::tip))),
             Tab::Files => None,
         }
     }
@@ -51,11 +58,11 @@ thread_local! {
     static WINDOW: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static TAB: Cell<Tab> = const { Cell::new(Tab::Files) };
     static SERIAL: Cell<u64> = const { Cell::new(0) };
-    static WANTED: RefCell<Option<(PathBuf, String)>> = const { RefCell::new(None) };
+    static WANTED: RefCell<Option<(PathBuf, Option<String>)>> = const { RefCell::new(None) };
 }
 
 /// The first page of the history, for the list of projects.
-pub(super) fn graph_of(root: &Path, stop: &dyn Fn() -> bool) -> Content { data::read(root, Request::History(0), stop).unwrap_or(Content::Failed) }
+pub(super) fn graph_of(root: &Path, stop: &dyn Fn() -> bool) -> Content { data::read(root, Request::History(0, None), stop).unwrap_or(Content::Failed) }
 pub(super) fn lanes(items: &[Item]) -> usize {
     items.iter().map(|i| if let Item::Commit { graph, .. } = i { graph.lanes() } else { 1 }).max().unwrap_or(1)
 }
@@ -83,7 +90,7 @@ pub(super) fn beside_files(h: HWND, again: bool) {
 }
 
 /// The project that is opened next shows this commit in its history.
-pub(super) fn open_at(root: &Path, commit: String) { WANTED.set(Some((root.to_owned(), commit))); }
+pub(super) fn open_at(root: &Path, commit: Option<String>) { WANTED.set(Some((root.to_owned(), commit))); }
 
 pub(super) fn window() -> HWND { WINDOW.get() }
 /// Whether the folder that is shown belongs to a project.
@@ -218,6 +225,9 @@ fn switch(tab: Tab) {
         return;
     }
     show(tab);
+    if tab == Tab::History && WANTED.with_borrow(|w| w.as_ref().is_some_and(|(_, c)| c.is_none())) {
+        PROJECT.with_borrow_mut(|p| p.refs.focused = true);
+    }
     unsafe {
         let h = GetParent(win);
         layout(h);
@@ -229,6 +239,7 @@ fn switch(tab: Tab) {
 /// F5: the branch may be another one by now, too.
 pub(crate) fn refresh(h: HWND) {
     listing::git::refresh(h, &cur_dir());
+    PROJECT.with_borrow_mut(|p| if !p.detail { p.refs.loaded = false; p.offset = 0; });
     reload();
 }
 
@@ -243,17 +254,27 @@ fn reload() {
         p.failed = false;
         p.hot = None;
         p.patch = data::Patch::default();
+        p.composer.reset_hover();
         if !p.detail { p.rows = Vec::new(); p.selected = 0; }
         p.top = 0;
         p.column = 0;
-        Some((request, p.root.clone(), p.stop.clone()))
+        let index = !p.refs.loaded && matches!(request, Request::History(..));
+        Some((request, p.root.clone(), p.stop.clone(), index, p.refs.selected.clone()))
     });
-    let Some((request, root, stop)) = task else { return };
+    let Some((mut request, root, stop, index, selected)) = task else { return };
     let h = unsafe { GetParent(WINDOW.get()) };
     let hwnd = h as isize;
     unsafe { view::sync(WINDOW.get()); ui::status_dirty(h); }
     if std::thread::Builder::new().name("repo-view".into()).spawn(move || {
         let cancelled = || stop.load(Ordering::Relaxed);
+        if index {
+            let entries = refs::read(&root, &cancelled);
+            if cancelled() { return; }
+            if let Request::History(_, tip) = &mut request {
+                *tip = selected.and_then(|old| entries.as_ref()?.iter().find(|e| e.same(&old)).map(refs::Entry::tip));
+            }
+            if wm::ROWS.post(hwnd, listing::Answer::Project(id, Content::References(entries))).is_err() { return; }
+        }
         let result = data::read(&root, request, &cancelled).unwrap_or(Content::Failed);
         if !cancelled() { let _ = wm::ROWS.post(hwnd, listing::Answer::Project(id, result)); }
     }).is_err() { received(h, id, Content::Failed); }
@@ -261,9 +282,23 @@ fn reload() {
 
 pub(crate) fn received(h: HWND, id: u64, content: Content) {
     if id != SERIAL.get() || !browsing() { return; }
+    if let Content::References(entries) = content {
+        PROJECT.with_borrow_mut(|p| p.refs.replace(entries));
+        return unsafe { view::sync(WINDOW.get()); };
+    }
     PROJECT.with_borrow_mut(|p| {
         p.loading = false;
         match content {
+            Content::References(_) => unreachable!(),
+            Content::Changes(rows, raw) => {
+                p.composer.update(&rows);
+                p.snapshot = Arc::new(raw);
+                p.rows = rows;
+                if let Some((selected, top)) = p.composer.restore.take() {
+                    p.selected = selected.min(p.rows.len().saturating_sub(1));
+                    p.top = top.min(p.selected);
+                }
+            }
             Content::List(items) => {
                 p.lanes = lanes(&items);
                 p.rows = items;
@@ -272,11 +307,19 @@ pub(crate) fn received(h: HWND, id: u64, content: Content) {
             Content::Failed => p.failed = true,
         }
     });
-    if let Some((_, wanted)) = WANTED.take() {
+    if let Some((_, Some(wanted))) = WANTED.take() {
         let place = PROJECT.with_borrow(|p| p.rows.iter().position(|i| matches!(i, Item::Commit { hash, .. } if *hash == wanted)));
         if let Some(i) = place { return open(i); }
     }
     unsafe { view::sync(WINDOW.get()); ui::status_dirty(h); }
+}
+
+fn choose_ref(h: HWND, change: impl FnOnce(&mut refs::Panel) -> bool) {
+    if PROJECT.with_borrow_mut(|p| {
+        if !change(&mut p.refs) { return false; }
+        p.offset = 0;
+        true
+    }) { reload(); } else { unsafe { view::sync(h); } }
 }
 
 fn open(i: usize) {
@@ -286,7 +329,7 @@ fn open(i: usize) {
             None => return false,
             Some(Item::Previous) => p.offset = p.offset.saturating_sub(data::PAGE),
             Some(Item::Next) => p.offset += data::PAGE,
-            _ => { p.selected = i; p.saved = p.top; p.detail = true; }
+            _ => { p.refs.focused = false; p.selected = i; p.saved = p.top; p.detail = true; }
         }
         true
     }) { reload(); }
@@ -315,7 +358,12 @@ pub(crate) unsafe fn key(msg: &MSG) -> bool {
     let vk = msg.wParam as u32;
     let mods = winrust_common::shortcuts::current_mods();
     use winrust_common::shortcuts::{MOD_CONTROL, Action, get};
+    if PROJECT.with_borrow(compose::shown) && compose::key(win, msg, mods) { return true; }
     if msg.hwnd != win && msg.hwnd != list { return false; }
+    if toolbar::shortcut(GetParent(win), msg, || {
+        if !browsing() { return side::graph_root(); }
+        PROJECT.with_borrow(|p| view::has_bar(p).then(|| p.root.clone()))
+    }) { return true; }
     if mods == MOD_CONTROL && matches!(vk, 0x21 | 0x22) {
         let tabs = [Tab::Files, Tab::Changes, Tab::History];
         let index = tabs.iter().position(|&t| t == TAB.get()).unwrap_or_default();
@@ -323,6 +371,20 @@ pub(crate) unsafe fn key(msg: &MSG) -> bool {
         return true;
     }
     if !browsing() { return false; }
+    if PROJECT.with_borrow(view::has_bar) {
+        if mods == MOD_CONTROL && vk == 0x42 {
+            SetFocus(win);
+            if msg.lParam & (1 << 30) == 0 {
+                choose_ref(win, |panel| { panel.focused ^= true; false });
+            }
+            return true;
+        }
+        if mods == 0 && PROJECT.with_borrow(|p| p.refs.focused) && matches!(vk, 0x08 | 0x0d | 0x1b | 0x21..=0x28) {
+            let r = view::client(win);
+            choose_ref(win, |panel| panel.key(r, vk));
+            return true;
+        }
+    }
     if get(Action::ExplorerSearch).matches(mods, vk) { search_focus(); return true; }
     if get(Action::ExplorerAddress).matches(mods, vk) { address_focus(); return true; }
     if get(Action::ExplorerRefresh).matches(mods, vk) {

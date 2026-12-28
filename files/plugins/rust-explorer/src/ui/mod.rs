@@ -22,7 +22,7 @@ mod empty_click;
 mod list_proc;
 mod tab_bar;
 mod layout;
-mod icon_motion;
+pub(crate) mod icon_motion;
 mod paint;
 mod status;
 mod tips;

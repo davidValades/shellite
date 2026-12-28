@@ -23,8 +23,12 @@ impl Item {
     }
 }
 
-pub(super) enum Request { Changes, History(usize), Preview(Item) }
-pub(crate) enum Content { List(Vec<Item>), Patch(Patch), Failed }
+pub(super) enum Request { Changes, History(usize, Option<(String, bool)>), Preview(Item) }
+pub(crate) enum Content { List(Vec<Item>), Changes(Vec<Item>, Vec<u8>), References(Option<Vec<super::refs::Entry>>), Patch(Patch), Failed }
+
+pub(super) fn snapshot(git: &Path, root: &Path, stop: &dyn Fn() -> bool) -> Option<Vec<u8>> {
+    Some(status::run(git, root, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=all"], stop)?.0)
+}
 
 #[derive(Default)]
 pub(crate) struct Patch {
@@ -135,15 +139,18 @@ pub(super) fn read(root: &Path, request: Request, stop: &dyn Fn() -> bool) -> Op
     let run = |args: &[&str]| status::run(&git, root, args, stop);
     match request {
         Request::Changes => {
-            let (raw, _) = run(&["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=all"])?;
-            Some(Content::List(changes(&raw)?))
+            let raw = snapshot(&git, root, stop)?;
+            let mut rows = changes(&raw)?;
+            rows.sort_by_key(|i| !matches!(i, Item::File { staged: true, .. }));
+            Some(Content::Changes(rows, raw))
         }
-        Request::History(offset) => {
-            let count = format!("--max-count={}", offset + PAGE + 1);
+        Request::History(offset, selected) => {
+            let count = format!("--max-count={}", if selected.as_ref().is_some_and(|s| s.1) { 1 } else { offset + PAGE + 1 });
             let log = |tips: &[&str]| run(&[&["log", &count, "-z", "--topo-order", "--decorate=full",
-                "--format=%H%x00%P%x00%an%x00%as%x00%D%x00%s", "HEAD"], tips, &["--"]].concat());
+                "--format=%H%x00%P%x00%an%x00%as%x00%D%x00%s"], tips, &["--"]].concat());
+            if let Some((id, _)) = selected { return Some(Content::List(history(&log(&[&id])?.0, offset)?)); }
             // One broken name must not hide the history of the branch in use.
-            let result = log(&["--branches", "--remotes", "--tags"]).or_else(|| log(&[]));
+            let result = log(&["HEAD", "--branches", "--remotes", "--tags"]).or_else(|| log(&["HEAD"]));
             if result.is_none() && offset == 0 {
                 let (head, _) = run(&["status", "--porcelain=v2", "--branch", "--untracked-files=no", "--ignore-submodules=all"])?;
                 if head.starts_with(b"# branch.oid (initial)") { return Some(Content::List(Vec::new())); }

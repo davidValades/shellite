@@ -140,9 +140,15 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
         if text_r.right > text_r.left { text(dc, &labels[i], text_r, mix(pal().dim, pal().text, ta.max(th)), DT_LEFT); }
         if labels.len() > 1 && l.close[i].right > 0 && (on || th > 0.05) {
             let c = l.close[i];
-            glow(dc, CLOSE + i as i32, c, mix(pal().bg, pal().active, ta), pal().hover, sc(6), hot == CLOSE + i as i32);
+            let key = CLOSE + i as i32;
+            let t = hv(key, hot == key);
+            if t > 0.0 {
+                use winrust_common::style::rgb;
+                let red = mix(rgb(196, 43, 28), rgb(165, 38, 25), press_t(key));
+                fill(dc, c, mix(base, red, t), c.bottom - c.top);
+            }
             SelectObject(dc, f_small);
-            icons.draw(dc, Some(CLOSE + i as i32), "\u{E711}", c, mix(pal().dim, pal().text, if hot == CLOSE + i as i32 { 1.0 } else { 0.4 }), 12);
+            icons.draw(dc, Some(key), "\u{E711}", c, mix(mix(pal().dim, pal().text, 0.4), 0xffffff, t), 12);
         }
     }
     // where a dragged tab would land: the halo in that gap (also while a tab from another explorer is over this window),

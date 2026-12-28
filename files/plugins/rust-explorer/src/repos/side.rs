@@ -7,13 +7,15 @@ use ui::{fill, text, mix, kept_font, ui_face};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Spot { Grip, Commit(usize), Open, Editor, Pick, Terminal, Close, Document(readme::Action) }
+enum Spot { Grip, Commit(usize), Open, Editor, Pick, Terminal, Close, Document(readme::Action), Git(remote::Action), References }
 
 /// Whose graph it is.
 struct Subject { path: PathBuf, name: String, branch: String, check: Check, folder: bool }
 
 #[derive(Default)]
 struct Side {
+    bar: toolbar::Bar,
+    reference_motion: ui::icon_motion::Panel,
     reader: readme::Reader,
     path: PathBuf,
     items: Vec<Item>,
@@ -39,7 +41,9 @@ thread_local! {
 const SOON: usize = 1;
 
 impl Side {
-    fn head(&self) -> i32 { sc(if self.reader.tabs() { 114 } else { 72 }) }
+    fn bar_top(&self) -> i32 { sc(if self.reader.tabs() { 114 } else { 72 }) }
+    fn head(&self) -> i32 { self.bar_top() + if self.reader.reading() { 0 } else { toolbar::height() + sc(34) } }
+    fn references(&self, r: RECT) -> RECT { rc(sc(14), self.head() - sc(34), r.right - sc(14), self.head() - sc(4)) }
     fn task(&self) -> readme::Task {
         readme::Task { hwnd: unsafe { GetParent(WINDOW.get()) } as isize, serial: self.serial, root: self.path.clone(), stop: self.stop.clone() }
     }
@@ -143,6 +147,21 @@ pub(crate) unsafe fn place(x: i32, y: i32, width: i32, height: i32) {
 }
 pub(super) fn dirty() { if !WINDOW.get().is_null() { unsafe { InvalidateRect(WINDOW.get(), ptr::null(), 0); } } }
 
+pub(super) fn graph_root() -> Option<PathBuf> {
+    if !shown() { return None; }
+    let path = PAGE.with_borrow(subject)?.path;
+    SIDE.with_borrow(|s| (s.path == path && !s.reader.reading()).then_some(path))
+}
+
+pub(super) fn refresh_graph(root: &Path) {
+    if SIDE.with_borrow_mut(|s| {
+        if s.path != root || s.reader.reading() { return false; }
+        s.read = None;
+        s.top = 0;
+        true
+    }) { load(true); }
+}
+
 /// The selection moved with the keyboard: it may go on moving.
 pub(super) fn soon() {
     if shown() { unsafe { SetTimer(WINDOW.get(), SOON, 140, None); } }
@@ -180,6 +199,7 @@ pub(super) fn load(again: bool) {
         s.stop = Arc::default();
         if s.path != path { s.reader = Default::default(); s.items = Vec::new(); s.top = 0; s.state = State::Loading; s.check = Check::Waiting; }
         s.path = path.clone();
+        s.bar = Default::default();
         s.hot = None;
         Some((s.serial, s.stop.clone()))
     });
@@ -255,6 +275,10 @@ fn hit(r: RECT, x: i32, y: i32) -> Option<Spot> {
     if y >= r.bottom - foot() { return None; }
     SIDE.with_borrow(|s| {
         if let Some(action) = s.reader.hit(x, y) { return Some(Spot::Document(action)); }
+        if !s.reader.reading() && s.head() <= r.bottom - foot() {
+            if ui::inside(&s.references(r), x, y) { return Some(Spot::References); }
+            if let Some(a) = toolbar::hit(r.right, s.bar_top(), x, y) { return Some(Spot::Git(a)); }
+        }
         if y < s.head() || s.reader.reading() { return None; }
         let i = s.top + ((y - s.head()) / row()) as usize;
         (i < s.items.len()).then_some(Spot::Commit(i))
@@ -288,12 +312,23 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_SETCURSOR if (lp & 0xFFFF) as u32 == HTCLIENT && splitter::cursor(h) => return 1,
         WM_SETCURSOR if SIDE.with_borrow(|s| matches!(s.hot, Some(Spot::Document(_)))) => { SetCursor(LoadCursorW(ptr::null_mut(), IDC_HAND)); return 1; }
         WM_TIMER if wp == SOON => { KillTimer(h, SOON); load(false); }
+        WM_TIMER if wp == toolbar::TIMER => toolbar::tick(h),
+        WM_LBUTTONDOWN => {
+            if let Some(Spot::Git(a)) = hit(r, x, y) {
+                SIDE.with_borrow_mut(|s| s.bar.pressed = Some(a));
+                dirty();
+            }
+        }
         WM_MOUSEMOVE | ui::WM_MOUSELEAVE => {
             let hot = if m == WM_MOUSEMOVE {
                 TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
                 hit(r, x, y)
             } else { None };
-            if SIDE.with_borrow_mut(|s| std::mem::replace(&mut s.hot, hot)) != hot { InvalidateRect(h, ptr::null(), 0); }
+            if SIDE.with_borrow_mut(|s| {
+                s.bar.hot = match hot { Some(Spot::Git(a)) => Some(a), _ => None };
+                if m == ui::WM_MOUSELEAVE { s.bar.pressed = None; }
+                std::mem::replace(&mut s.hot, hot)
+            }) != hot { InvalidateRect(h, ptr::null(), 0); }
         }
         WM_MOUSEWHEEL => {
             SIDE.with_borrow_mut(|s| {
@@ -306,6 +341,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             InvalidateRect(h, ptr::null(), 0);
         }
         WM_LBUTTONUP => {
+            let pressed = SIDE.with_borrow_mut(|s| s.bar.pressed.take());
+            if let Some(a) = pressed {
+                dirty();
+                if hit(r, x, y) == Some(Spot::Git(a)) {
+                    if let Some(path) = graph_root() { remote::start(GetParent(h), path, a); }
+                }
+                return 0;
+            }
             SetFocus(focus_target(ST.with_borrow(|s| s.list)));
             let main = GetParent(h);
             let Some(Subject { path, folder, .. }) = PAGE.with_borrow(subject) else { return 0 };
@@ -321,18 +364,24 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         dirty();
                     }
                 }
-                Some(Spot::Grip | Spot::Document(_)) => {}
+                Some(Spot::Grip | Spot::Document(_) | Spot::Git(_)) => {}
                 Some(Spot::Close) => toggle(main),
                 Some(Spot::Open) if folder => project::changes(),
                 Some(Spot::Open) => go(main, path),
                 Some(Spot::Editor) => act_editor(main, false),
                 Some(Spot::Pick) => act_editor(main, true),
                 Some(Spot::Terminal) => act_terminal(main),
+                Some(Spot::References) => {
+                    if graph_root().as_ref() == Some(&path) {
+                        project::open_at(&path, None);
+                        if folder { project::history(); } else { go(main, path); }
+                    }
+                }
                 Some(Spot::Commit(i)) => {
                     // The graph can still be that of the project selected before.
                     let commit = SIDE.with_borrow(|s| match s.items.get(i) { Some(Item::Commit { hash, .. }) if s.path == path => Some(hash.clone()), _ => None });
                     if let Some(hash) = commit {
-                        project::open_at(&path, hash);
+                        project::open_at(&path, Some(hash));
                         if folder { project::history(); } else { go(main, path); }
                     }
                 }
@@ -376,6 +425,18 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
 
     let end = r.bottom - foot();
     let head = s.head();
+    if !s.reader.reading() && s.path == repo.path && head <= end {
+        s.bar.draw(WINDOW.get(), dc, r.right, s.bar_top());
+        let b = s.references(r);
+        if s.hot == Some(Spot::References) { fill(dc, b, pal().hover, sc(8)); }
+        font(dc, 13, true);
+        let caption = t!("Ветки, метки и stash", "Branches, tags and stashes", es: "Ramas, etiquetas y stashes", cs: "Větve, značky a stash", ja: "ブランチ、タグ、スタッシュ", pt: "Ramos, etiquetas e stashes", zh: "分支、标签和暂存", de: "Branches, Tags und Stashes", fr: "Branches, étiquettes et stashes", tr: "Dallar, etiketler ve stash’ler", tw: "分支、標籤和暫存", ko: "브랜치, 태그 및 스태시", uk: "Гілки, теги й stash", ar: "الفروع والوسوم والتغييرات المخزنة", pl: "Gałęzie, tagi i schowki");
+        text(dc, caption, rc(b.left + sc(7), b.top, b.right - sc(24), b.bottom), project::link(), DT_LEFT);
+        let mut frame = ui::icon_motion::Frame::for_panel(&s.reference_motion, if s.hot == Some(Spot::References) { 0 } else { -1 });
+        SelectObject(dc, kept_font(12, 400, winrust_common::style::icon_face()) as _);
+        frame.draw(dc, Some(0), "\u{E76C}", rc(b.right - sc(24), b.top, b.right, b.bottom), project::link(), 12);
+        if frame.finish_panel(&s.reference_motion) { SetTimer(WINDOW.get(), toolbar::TIMER, 16, None); }
+    }
     if s.reader.reading() && s.path == repo.path {
         s.reader.draw(dc, rc(sc(18), head, r.right - sc(18), end), s.task());
     } else if s.items.is_empty() || s.path != repo.path {
