@@ -147,6 +147,8 @@ impl App {
     pub(super) fn background(&self, dc: HDC) {
         if self.demo {
             backdrop(dc, self.width, self.height, self.look.light)
+        } else if self.companion {
+            crate::desktop::draw_paper(dc, self.paper.as_ref())
         } else {
             crate::desktop::draw(dc)
         }

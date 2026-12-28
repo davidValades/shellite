@@ -94,6 +94,23 @@ pub fn split(line: &str) -> (String, String) {
     (line[..end].into(), line[end..].trim().into())
 }
 
+/// What "Show desktop" does: minimize open windows without asking Explorer to raise its
+/// desktop over the bar, or restore the ones it put away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShowDesktop {
+    Minimize(Vec<isize>),
+    Restore(Vec<isize>),
+}
+
+pub fn show_desktop_plan(open: Vec<isize>, away: &mut Vec<isize>) -> ShowDesktop {
+    if open.is_empty() || (!away.is_empty() && open.iter().all(|h| away.contains(h))) {
+        ShowDesktop::Restore(away.drain(..).rev().collect())
+    } else {
+        *away = open.clone();
+        ShowDesktop::Minimize(open)
+    }
+}
+
 /// What is left of a screen for maximised windows.
 pub fn work_area(screen: Rect, top: bool, bar: f32) -> Rect {
     let bar = bar.clamp(0.0, screen.h / 2.0);
@@ -293,5 +310,18 @@ mod tests {
         assert_eq!(work_area(m, false, 60.0), rect(2560.0, -197.0, 1080.0, 1860.0));
         assert_eq!(work_area(m, true, 60.0), rect(2560.0, -137.0, 1080.0, 1860.0));
         assert_eq!(work_area(m, false, 9999.0).h, 960.0);
+    }
+    #[test]
+    fn show_desktop_minimizes_and_restores_without_getting_stuck() {
+        let mut away = vec![];
+        assert_eq!(show_desktop_plan(vec![10, 20, 30], &mut away), ShowDesktop::Minimize(vec![10, 20, 30]));
+        assert_eq!(show_desktop_plan(vec![], &mut away), ShowDesktop::Restore(vec![30, 20, 10]));
+        assert!(away.is_empty());
+        assert_eq!(show_desktop_plan(vec![10, 20], &mut away), ShowDesktop::Minimize(vec![10, 20]));
+        // If one window refused to minimize, the second click still restores the rest.
+        assert_eq!(show_desktop_plan(vec![20], &mut away), ShowDesktop::Restore(vec![20, 10]));
+        assert_eq!(show_desktop_plan(vec![10], &mut away), ShowDesktop::Minimize(vec![10]));
+        // A newly opened window is minimized instead of restoring the earlier set.
+        assert_eq!(show_desktop_plan(vec![99], &mut away), ShowDesktop::Minimize(vec![99]));
     }
 }

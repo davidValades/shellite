@@ -654,3 +654,5 @@ Unexpected response = Unexpected response
 Cannot save the desktop layout = Cannot save the desktop layout
 OAuth client not configured = OAuth client not configured
 Windows could not access the credentials = Windows could not access the credentials
+Desktop widgets = Widgety na ploše
+Optional account icons on the desktop for Mail, GitHub and Calendar = Volitelné ikony účtů na ploše pro Poštu, GitHub a Kalendář

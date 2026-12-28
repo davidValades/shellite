@@ -657,3 +657,5 @@ Unexpected response = Resposta inesperada
 Cannot save the desktop layout = Não foi possível salvar o layout
 OAuth client not configured = Cliente OAuth não configurado
 Windows could not access the credentials = Windows não pôde acessar as credenciais
+Desktop widgets = Widgets na área de trabalho
+Optional account icons on the desktop for Mail, GitHub and Calendar = Ícones opcionais de contas na área de trabalho para E-mail, GitHub e Calendário

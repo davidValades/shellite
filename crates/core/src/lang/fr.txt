@@ -654,3 +654,5 @@ Unexpected response = Réponse inattendue
 Cannot save the desktop layout = Enregistrement du bureau impossible
 OAuth client not configured = Client OAuth non configuré
 Windows could not access the credentials = Identifiants Windows inaccessibles
+Desktop widgets = Widgets sur le bureau
+Optional account icons on the desktop for Mail, GitHub and Calendar = Icônes de compte facultatives sur le bureau pour Courrier, GitHub et Calendrier

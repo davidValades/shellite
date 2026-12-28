@@ -22,10 +22,27 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 static ALONE: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static ICONS: AtomicIsize = AtomicIsize::new(0);
+static WIDGETS: AtomicBool = AtomicBool::new(false);
+static WIDGETS_LIGHT: AtomicBool = AtomicBool::new(false);
 const ARRANGE: usize = 1;
 /// Look where the icons are. Nobody says when one has been moved.
 const ICONS_KEPT: usize = 2;
 const EVERY_MS: u32 = 4000;
+const SET_WIDGETS: u32 = WM_APP + 0x540;
+
+/// Enable or disable the optional desktop widgets live (in shell mode or alongside Explorer).
+pub fn set_widgets(on: bool, light: bool) {
+    WIDGETS.store(on, SeqCst);
+    WIDGETS_LIGHT.store(light, SeqCst);
+    let h = hwnd(WINDOW.load(SeqCst));
+    if !h.is_invalid() {
+        unsafe {
+            let _ = PostMessageW(Some(h), SET_WIDGETS, WPARAM(usize::from(on)), LPARAM(isize::from(light)));
+        }
+    } else {
+        crate::desk_widgets::set_companion(on, light);
+    }
+}
 
 /// Smooth is the shell.
 pub fn alone() -> bool {
@@ -114,7 +131,7 @@ pub fn testing() -> bool {
     std::env::var_os("SMOOTH_TEST").is_some()
 }
 
-fn everything() -> RECT {
+pub(crate) fn everything() -> RECT {
     unsafe {
         let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
         RECT { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) }
@@ -123,7 +140,7 @@ fn everything() -> RECT {
 
 /// What the wallpaper looks like where the desktop begins at 0, 0. It is drawn again behind every icon that moves, so it
 /// is kept ready.
-struct Paper {
+pub(crate) struct Paper {
     /// What it was made from; made again only when that changes.
     key: String,
     parts: Vec<(HBITMAP, RECT)>,
@@ -184,7 +201,7 @@ fn keep_icons() {
 fn spans() -> bool {
     util::reg_text(HKEY_CURRENT_USER, r"Control Panel\Desktop", "WallpaperStyle").as_deref() == Some("22")
 }
-fn paper(old: Option<Paper>) -> Option<Paper> {
+pub(crate) fn paper(old: Option<Paper>) -> Option<Paper> {
     let all = everything();
     let screens = util::monitors();
     let places: Vec<RECT> = if spans() { vec![all] } else { screens.iter().map(|m| RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h }).collect() };
@@ -246,16 +263,19 @@ fn arrange(h: HWND) {
         let _ = InvalidateRect(Some(h), None, true);
     }
 }
-pub(crate) fn draw(dc: HDC) {
-    DESK.with_borrow(|d| unsafe {
+pub(crate) fn draw_paper(dc: HDC, paper: Option<&Paper>) {
+    unsafe {
         let from = CreateCompatibleDC(Some(dc));
-        for (b, r) in d.paper.iter().flat_map(|p| &p.parts) {
+        for (b, r) in paper.iter().flat_map(|p| &p.parts) {
             let old = SelectObject(from, (*b).into());
             let _ = BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(from), 0, 0, SRCCOPY);
             SelectObject(from, old);
         }
         let _ = DeleteDC(from);
-    });
+    }
+}
+pub(crate) fn draw(dc: HDC) {
+    DESK.with_borrow(|d| draw_paper(dc, d.paper.as_ref()));
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -314,6 +334,20 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_TIMER => {
                 let _ = KillTimer(Some(h), ARRANGE);
                 arrange(h);
+                LRESULT(0)
+            }
+            SET_WIDGETS => {
+                let on = w.0 != 0;
+                let light = l.0 != 0;
+                if on {
+                    if crate::desk_widgets::active() {
+                        crate::desk_widgets::retheme(light);
+                    } else if let Some(icons) = DESK.with_borrow(|d| d.icons.clone()) {
+                        crate::desk_widgets::begin(h, Some(icons), light);
+                    }
+                } else {
+                    crate::desk_widgets::end(h);
+                }
                 LRESULT(0)
             }
             // Alt+F4 on the desktop must not take the desktop away.
@@ -381,15 +415,8 @@ pub fn begin() -> bool {
         let Ok(hi) = GetModuleHandleW(None) else { return };
         // Programs look for the desktop by this name.
         let class = w!("Progman");
-        let native = std::env::var("SHELLITE_NATIVE_DESKTOP").as_deref() == Ok("1");
-        let wc = WNDCLASSW {
-            style: if native { CS_DBLCLKS } else { Default::default() },
-            lpfnWndProc: Some(proc),
-            hInstance: hi.into(),
-            lpszClassName: class,
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            ..Default::default()
-        };
+        let native = WIDGETS.load(SeqCst) || std::env::var("SHELLITE_NATIVE_DESKTOP").as_deref() == Ok("1");
+        let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
         RegisterClassW(&wc);
         let r = everything();
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, class, w!("Program Manager"), WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, Some(hi.into()), None) else { return };
@@ -408,7 +435,7 @@ pub fn begin() -> bool {
         DESK.with_borrow_mut(|d| d.icons = icons.clone());
         icons.iter().for_each(crate::desk_menu::begin);
         if native && icons.is_some() {
-            crate::desk_widgets::begin(h, icons.clone(), crate::desk_menu::dressed().1.light);
+            crate::desk_widgets::begin(h, icons.clone(), WIDGETS_LIGHT.load(SeqCst) || crate::desk_menu::dressed().1.light);
         }
         arrange(h);
         if file_manager().is_some() {
@@ -574,22 +601,23 @@ pub fn tools(names: [String; TOOLS]) {
         }
     });
 }
-/// Win+D: put the open windows away, or bring back the ones that were.
+/// Win+D and the Show desktop button: minimize open windows without asking Explorer
+/// to raise its desktop over Shellite's bar, or restore the ones that were put away.
 pub fn show_desktop(open: Vec<isize>) {
     static AWAY: Mutex<Vec<isize>> = Mutex::new(vec![]);
     let mut away = AWAY.lock().unwrap_or_else(|e| e.into_inner());
-    if open.is_empty() {
-        // The one that was in front comes last.
-        for h in away.drain(..).rev() {
-            unsafe {
-                if IsWindowVisible(hwnd(h)).as_bool() && IsIconic(hwnd(h)).as_bool() {
-                    let _ = ShowWindowAsync(hwnd(h), SW_RESTORE);
+    let live: Vec<isize> = open.into_iter().filter(|&h| unsafe { IsWindowVisible(hwnd(h)).as_bool() && !IsIconic(hwnd(h)).as_bool() }).collect();
+    match session::show_desktop_plan(live, &mut away) {
+        session::ShowDesktop::Minimize(list) => list.into_iter().for_each(crate::wins::minimize),
+        session::ShowDesktop::Restore(list) => {
+            for h in list {
+                unsafe {
+                    if IsWindowVisible(hwnd(h)).as_bool() && IsIconic(hwnd(h)).as_bool() {
+                        let _ = ShowWindowAsync(hwnd(h), SW_RESTORE);
+                    }
                 }
             }
         }
-    } else {
-        open.iter().for_each(|h| crate::wins::minimize(*h));
-        *away = open;
     }
 }
 

@@ -16,7 +16,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicIsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
         Arc,
     },
@@ -27,7 +27,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::{Ole::OleInitialize, RemoteDesktop::*},
+        System::{LibraryLoader::GetModuleHandleW, Ole::OleInitialize, RemoteDesktop::*},
         UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
 };
@@ -35,8 +35,10 @@ use windows::{
 const READY: u32 = WM_APP + 0x531;
 const SYNC: u32 = READY + 1;
 const SAVE: u32 = READY + 2;
+const RETHEME: u32 = READY + 3;
 const RECONCILE: usize = 0x539;
 const SUB: usize = 0x425;
+static COMPANION: AtomicIsize = AtomicIsize::new(0);
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
 fn with<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
     APP.with(|a| Some(f(a.try_borrow_mut().ok()?.as_mut()?)))
@@ -109,6 +111,8 @@ struct App {
     icons: Option<Icons>,
     list: HWND,
     demo: bool,
+    companion: bool,
+    paper: Option<crate::desktop::Paper>,
     width: i32,
     height: i32,
     dpi: i32,
@@ -148,11 +152,17 @@ impl Drop for App {
         }
     }
 }
-fn sample() -> Layout {
+fn default_widgets() -> Layout {
     let mut data = Layout::default();
     for s in [Service::Gmail, Service::GitHub, Service::GoogleCalendar] {
-        let id = data.add(s).unwrap();
-        data.accounts.get_mut(&id).unwrap().linked = true;
+        let _ = data.add(s);
+    }
+    data
+}
+fn sample() -> Layout {
+    let mut data = default_widgets();
+    for a in data.accounts.values_mut() {
+        a.linked = true;
     }
     data
 }
@@ -172,8 +182,11 @@ fn settings(path: &std::path::Path, demo: bool) -> Option<Layout> {
 }
 impl App {
     fn new(root: HWND, icons: Option<Icons>, light: bool) -> Self {
+        Self::with_mode(root, icons, light, false)
+    }
+    fn with_mode(root: HWND, icons: Option<Icons>, light: bool, companion: bool) -> Self {
         let (tx, answers) = mpsc::channel();
-        let demo = icons.is_none();
+        let demo = icons.is_none() && !companion;
         let list = icons.as_ref().and_then(|i| desk_menu::list(i.window)).unwrap_or_default();
         let mut stock = vec![];
         if demo {
@@ -201,6 +214,8 @@ impl App {
             icons,
             list,
             demo,
+            companion,
+            paper: None,
             width: 960,
             height: 680,
             dpi: 96,
@@ -294,11 +309,27 @@ impl App {
     fn replies(&mut self) {
         while let Ok(reply) = self.answers.try_recv() {
             match reply {
-                Reply::Settings(Some(data), legacy) => {
+                Reply::Settings(Some(mut data), legacy) => {
+                    let mut seeded = false;
+                    if !self.demo && data.accounts.is_empty() {
+                        data = default_widgets();
+                        seeded = true;
+                    } else if self.companion && data.accounts.values().all(|a| !a.visible) {
+                        for a in data.accounts.values_mut() {
+                            a.visible = true;
+                        }
+                        seeded = true;
+                    }
+                    if self.companion && data.hidden {
+                        data.hidden = false;
+                    }
                     self.data = data;
                     self.legacy = legacy;
                     self.loaded = true;
                     self.sync(false);
+                    if seeded {
+                        self.save();
+                    }
                 }
                 Reply::Settings(None, _) | Reply::Failed => self.error("Cannot save the desktop layout"),
                 Reply::Code(n, code) if n == self.serial => {
@@ -553,6 +584,10 @@ impl App {
             self.dpi = GetDpiForWindow(self.root) as i32;
             self.screens();
             self.occupied.clear();
+            if self.companion {
+                self.paper = crate::desktop::paper(self.paper.take());
+                self.occupied = crate::desk_icons::explorer_occupied();
+            }
             if let Some(i) = &self.icons {
                 let _ = ShowWindow(i.window, if self.data.hidden { SW_HIDE } else { SW_SHOWNOACTIVATE });
                 let n = SendMessageW(self.list, LVM_GETITEMCOUNT, None, None).0;
@@ -579,10 +614,41 @@ impl App {
         ids.extend(self.data.accounts.iter().filter(|(_, a)| a.visible).map(|(&id, _)| id));
         self.cells = widgets::arrange(&self.areas, &ids, self.data.cells.get(&self.key).unwrap_or(&BTreeMap::new()), &self.occupied);
         if self.data.hidden {
+            self.update_region();
             return;
         }
         for (id, a) in self.cells.clone() {
             self.control(Part::Tile(id), a, &self.name(id));
+        }
+        self.update_region();
+    }
+    pub(super) fn update_region(&self) {
+        if !self.companion || self.root.is_invalid() {
+            return;
+        }
+        unsafe {
+            let all = CreateRectRgn(0, 0, 0, 0);
+            for c in &self.controls {
+                let r = paint::rect(c.area);
+                let one = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+                CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
+                let _ = DeleteObject(one.into());
+            }
+            if let Some(g) = self.gesture.as_ref().and_then(|g| g.guide) {
+                let r = paint::rect(g);
+                let one = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+                CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
+                let _ = DeleteObject(one.into());
+            }
+            SetWindowRgn(self.root, Some(all), true);
+        }
+    }
+    pub(super) fn apply_theme(&mut self, light: bool) {
+        self.look = paint::palette(light, self.contrast);
+        for c in &self.controls {
+            unsafe {
+                let _ = InvalidateRect(Some(c.h), None, false);
+            }
         }
     }
     fn clear_controls(&mut self, all: bool) {
@@ -595,6 +661,9 @@ impl App {
             }
             false
         });
+        if !all {
+            self.update_region();
+        }
     }
     fn control(&mut self, part: Part, area: Area, title: &str) {
         unsafe {
@@ -629,6 +698,7 @@ impl App {
         if let Some(body) = self.detail().map(|r| r.body.clone()) {
             self.control(Part::Body, self.reading_area(a), &body);
         }
+        self.update_region();
         if let Some(h) = self.controls.iter().find(|c| matches!(c.part, Part::Body)).or_else(|| self.controls.iter().find(|c| matches!(c.part, Part::Button(_)))) {
             unsafe {
                 if GetForegroundWindow() == self.root || IsChild(self.root, GetFocus()).as_bool() {
@@ -658,6 +728,20 @@ const ADD: usize = 0x8800;
 const TOGGLE: usize = 0x8900;
 const EXISTING: usize = 0x9000;
 impl App {
+    pub(super) fn add_menu(&self, m: HMENU) {
+        unsafe {
+            let Ok(sub) = CreatePopupMenu() else { return };
+            for (index, s) in Service::ALL.iter().enumerate() {
+                let name = format!("{}  ·  {}", s.label(), s.provider());
+                let _ = AppendMenuW(sub, MF_STRING, ADD + index, &HSTRING::from(name));
+            }
+            for (index, (id, a)) in self.data.accounts.iter().enumerate().filter(|(_, (_, a))| !a.visible) {
+                let name = format!("{}  ·  #{}", a.service.provider(), id - 3);
+                let _ = AppendMenuW(sub, MF_STRING, EXISTING + index, &HSTRING::from(name));
+            }
+            let _ = AppendMenuW(m, MF_POPUP, sub.0 as _, &HSTRING::from(tr("Add widget")));
+        }
+    }
     fn menu(&self, m: HMENU) {
         if !self.loaded {
             return;
@@ -760,9 +844,12 @@ pub(crate) fn owns(h: HWND) -> bool {
     with(|a| a.controls.iter().any(|c| c.h == h)).unwrap_or(false)
 }
 pub(crate) fn begin(root: HWND, icons: Option<Icons>, light: bool) -> bool {
+    begin_mode(root, icons, light, false)
+}
+fn begin_mode(root: HWND, icons: Option<Icons>, light: bool, companion: bool) -> bool {
     unsafe {
-        let app = App::new(root, icons, light);
-        if !app.demo && (app.list.is_invalid() || !SetWindowSubclass(app.list, Some(input::list), SUB, 0).as_bool()) {
+        let app = App::with_mode(root, icons, light, companion);
+        if !app.demo && !app.companion && (app.list.is_invalid() || !SetWindowSubclass(app.list, Some(input::list), SUB, 0).as_bool()) {
             return false;
         }
         if !SetWindowSubclass(root, Some(input::host), SUB, 0).as_bool() {
@@ -772,6 +859,123 @@ pub(crate) fn begin(root: HWND, icons: Option<Icons>, light: bool) -> bool {
         APP.set(Some(app));
         true
     }
+}
+pub(crate) fn retheme(light: bool) {
+    with(|a| a.apply_theme(light));
+}
+pub(crate) fn end(root: HWND) {
+    let detached = APP.with(|slot| slot.borrow_mut().take());
+    let Some(mut app) = detached else { return };
+    app.close();
+    app.clear_controls(true);
+    unsafe {
+        if let Some(icons) = &app.icons {
+            let _ = ShowWindow(icons.window, SW_SHOWNOACTIVATE);
+        }
+        if !app.list.is_invalid() {
+            let _ = RemoveWindowSubclass(app.list, Some(input::list), SUB);
+        }
+        let _ = RemoveWindowSubclass(root, Some(input::host), SUB);
+        let _ = WTSUnRegisterSessionNotification(root);
+    }
+}
+unsafe extern "system" fn companion_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_WINDOWPOSCHANGING => {
+                let p = &mut *(l.0 as *mut WINDOWPOS);
+                p.hwndInsertAfter = HWND_BOTTOM;
+                p.flags &= !SWP_NOZORDER;
+                LRESULT(0)
+            }
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                let r = crate::desktop::everything();
+                let _ = SetWindowPos(h, Some(HWND_BOTTOM), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+                DefWindowProcW(h, msg, w, l)
+            }
+            WM_ERASEBKGND => {
+                with(|app| app.background(HDC(w.0 as _)));
+                LRESULT(1)
+            }
+            WM_CLOSE => {
+                let _ = DestroyWindow(h);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                let _ = COMPANION.compare_exchange(util::id(h), 0, Ordering::SeqCst, Ordering::SeqCst);
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(h, msg, w, l),
+        }
+    }
+}
+/// Optional desktop widgets alongside Explorer (no injection; bottom-pinned window clipped to widget tiles).
+pub(crate) fn set_companion(on: bool, light: bool) {
+    let existing = util::hwnd(COMPANION.load(Ordering::SeqCst));
+    if !on {
+        let old = util::hwnd(COMPANION.swap(0, Ordering::SeqCst));
+        if !old.is_invalid() {
+            unsafe {
+                let _ = PostMessageW(Some(old), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        return;
+    }
+    if !existing.is_invalid() {
+        unsafe {
+            let _ = PostMessageW(Some(existing), RETHEME, WPARAM(usize::from(light)), LPARAM(0));
+        }
+        return;
+    }
+    let _ = std::thread::Builder::new().name("desktop-widgets".into()).spawn(move || unsafe {
+        if OleInitialize(None).is_err() {
+            return;
+        }
+        let Ok(hi) = GetModuleHandleW(None) else { return };
+        let class = w!("ShelliteDesktopWidgets");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(companion_proc),
+            style: CS_DBLCLKS,
+            hInstance: hi.into(),
+            lpszClassName: class,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let r = crate::desktop::everything();
+        let Ok(root) = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class,
+            w!("Shellite Widgets"),
+            WS_POPUP | WS_CLIPCHILDREN,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            None,
+            None,
+            Some(hi.into()),
+            None,
+        ) else {
+            return;
+        };
+        if COMPANION.compare_exchange(0, util::id(root), Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            let _ = DestroyWindow(root);
+            return;
+        }
+        SetWindowRgn(root, Some(CreateRectRgn(0, 0, 0, 0)), false);
+        if !begin_mode(root, None, light, true) {
+            let _ = DestroyWindow(root);
+            return;
+        }
+        let _ = ShowWindow(root, SW_SHOWNOACTIVATE);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
 }
 unsafe extern "system" fn demo_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {

@@ -656,3 +656,5 @@ Unexpected response = Unexpected response
 Cannot save the desktop layout = Cannot save the desktop layout
 OAuth client not configured = OAuth client not configured
 Windows could not access the credentials = Windows could not access the credentials
+Desktop widgets = デスクトップウィジェット
+Optional account icons on the desktop for Mail, GitHub and Calendar = メール、GitHub、カレンダー用のオプションのデスクトップアイコン

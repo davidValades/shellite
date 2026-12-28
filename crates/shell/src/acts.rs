@@ -28,14 +28,13 @@ pub struct At {
 impl App {
     pub fn show_desktop(&mut self) {
         self.close(false);
-        if smooth_platform::desktop::alone() {
-            let mut open: Vec<_> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
-            open.sort_by_key(|h| *h != self.st.active);
-            return smooth_platform::desktop::show_desktop(open);
+        let mut open: Vec<_> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
+        open.sort_by_key(|h| *h != self.st.active);
+        smooth_platform::desktop::show_desktop(open);
+        for s in &self.screens {
+            s.raise();
         }
-        if !taskbar::toggle_desktop() {
-            self.say(tr("Show desktop"), tr("That did not work"));
-        }
+        self.after(Tick::Windows, 80);
     }
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.

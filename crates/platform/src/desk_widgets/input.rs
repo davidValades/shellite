@@ -95,6 +95,9 @@ impl App {
         if let Some(g) = &mut self.gesture {
             g.guide = Some(r);
         }
+        if self.companion {
+            self.update_region();
+        }
     }
     pub(super) fn finish(&mut self, p: Option<Point>) {
         let Some(g) = self.gesture.take() else { return };
@@ -103,6 +106,9 @@ impl App {
         }
         if let Some(old) = g.guide {
             self.guide(old);
+        }
+        if self.companion {
+            self.update_region();
         }
         let Some(p) = p else {
             self.selected = g.initial;
@@ -144,6 +150,10 @@ impl App {
                     let _ = AppendMenuW(m, MF_STRING, 2, &HSTRING::from(tr("Remove from desktop")));
                     if self.data.accounts.get(&id).is_some_and(|a| a.linked) {
                         let _ = AppendMenuW(m, MF_STRING, 3, &HSTRING::from(tr("Unlink account")));
+                    }
+                    if self.companion {
+                        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+                        self.add_menu(m);
                     }
                 }
             }
@@ -389,6 +399,7 @@ pub(super) unsafe extern "system" fn host(h: HWND, m: u32, w: WPARAM, l: LPARAM,
                         a.save();
                     }
                 }
+                RETHEME => a.apply_theme(w.0 != 0),
                 WM_TIMER if w.0 == RECONCILE => {
                     let _ = KillTimer(Some(h), RECONCILE);
                     a.sync(false);

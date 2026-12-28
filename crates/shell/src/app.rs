@@ -368,10 +368,17 @@ impl App {
             a.at(t, now);
         }
         a.arrived();
+        a.sync_desktop_widgets();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
         Ok(a)
+    }
+    fn sync_desktop_widgets(&self) {
+        if !self.run.trial && !self.run.hands_off {
+            let on = self.st.cfg.general.desktop_widgets || std::env::var("SHELLITE_NATIVE_DESKTOP").as_deref() == Ok("1");
+            smooth_platform::desktop::set_widgets(on, !self.st.pal.dark);
+        }
     }
 
     // Time.
@@ -2268,6 +2275,9 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
+            if was.look.theme != now.look.theme {
+                self.sync_desktop_widgets();
+            }
             if was.look.animated_icons != now.look.animated_icons || was.look.style != now.look.style || was.look.speed != now.look.speed {
                 self.tell_folders();
             }
@@ -2291,6 +2301,9 @@ impl App {
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();
+        }
+        if was.general.desktop_widgets != now.general.desktop_widgets {
+            self.sync_desktop_widgets();
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
@@ -2411,6 +2424,9 @@ pub fn start(run: Run) -> Result<()> {
     // For dragging things onto the bar.
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     App::new(run)?.main_loop();
+    if !run.trial && !run.hands_off && !desktop::alone() {
+        smooth_platform::desktop::set_widgets(false, false);
+    }
     Ok(())
 }
 

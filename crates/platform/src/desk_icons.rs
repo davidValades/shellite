@@ -183,6 +183,35 @@ pub fn snapshot() -> Result<()> {
         store::save(&path, &data).map_err(|_| Error::from(E_FAIL))
     }
 }
+/// Read-only list of icon rectangles on Explorer's desktop so companion widgets avoid them.
+/// Requires COM/OLE to be initialised on the calling thread and never injects into Explorer.
+pub(crate) fn explorer_occupied() -> Vec<smooth_core::widgets::Area> {
+    use windows::Win32::System::{Com::*, Variant::VARIANT};
+    if !crate::desktop::explorer_is_shell() {
+        return vec![];
+    }
+    unsafe {
+        let Ok(all): Result<IShellWindows> = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL) else { return vec![] };
+        let empty = VARIANT::default();
+        let Ok(service): Result<IServiceProvider> = all.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut 0, SWFO_NEEDDISPATCH).and_then(|d| d.cast()) else {
+            return vec![];
+        };
+        let Ok(browser): Result<IShellBrowser> = service.QueryService(&SID_STopLevelBrowser) else { return vec![] };
+        let Ok(view) = browser.QueryActiveShellView() else { return vec![] };
+        let Ok(fv): Result<IFolderView> = view.cast() else { return vec![] };
+        let count = fv.ItemCount(SVGIO_ALLVIEW).unwrap_or(0).max(0);
+        let mut out = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            if let Ok(item) = fv.Item(index) {
+                if let Ok(p) = fv.GetItemPosition(item) {
+                    out.push(smooth_core::widgets::Area { x: p.x, y: p.y, w: 96, h: 94, dpi: 96 });
+                }
+                CoTaskMemFree(Some(item as _));
+            }
+        }
+        out
+    }
+}
 impl Icons {
     /// Put them into this window. `None` when they are switched off, or when Windows has no view to give.
     /// The thread must be a single-threaded apartment and go on handling messages.

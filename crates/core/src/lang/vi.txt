@@ -657,3 +657,5 @@ Unexpected response = Unexpected response
 Cannot save the desktop layout = Cannot save the desktop layout
 OAuth client not configured = OAuth client not configured
 Windows could not access the credentials = Windows could not access the credentials
+Desktop widgets = Tiện ích trên màn hình nền
+Optional account icons on the desktop for Mail, GitHub and Calendar = Biểu tượng tài khoản tùy chọn trên màn hình nền cho Thư, GitHub và Lịch
