@@ -3,6 +3,24 @@
 /// The app that is also the desktop.
 pub const EXPLORER: &str = "Microsoft.Windows.Explorer";
 
+/// Keep the user's existing pin and custom icon when Shellite handles folders.
+pub fn folder_pin(id: &str, windows: &str) -> bool {
+    id.eq_ignore_ascii_case(EXPLORER)
+        || id.eq_ignore_ascii_case("explorer.exe")
+        || (!windows.is_empty() && id.rsplit_once('\\').is_some_and(|(dir, name)| dir.eq_ignore_ascii_case(windows) && name.eq_ignore_ascii_case("explorer.exe")))
+}
+
+#[test]
+fn only_the_windows_folder_launcher_is_redirected() {
+    let root = r"C:\Windows";
+    for id in [EXPLORER, "microsoft.windows.explorer", "explorer.exe", r"c:\windows\EXPLORER.EXE"] {
+        assert!(folder_pin(id, root));
+    }
+    for id in [r"D:\tools\explorer.exe", r"C:\Windows\explorer.exe /select,a", "Explorer.lnk", ""] {
+        assert!(!folder_pin(id, root));
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Task {
     pub id: String,

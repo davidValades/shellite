@@ -1532,6 +1532,12 @@ impl App {
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mut owner = HashMap::new();
         for w in &list {
+            if smooth_platform::apps::folder_window(&w.exe) {
+                if let Some(pin) = st.pins().iter().find(|id| smooth_platform::apps::folder_launcher(id)) {
+                    owner.insert(w.hwnd, pin.clone());
+                    continue;
+                }
+            }
             let own = smooth_core::tasks::own_shortcut(&w.aumid, &st.shortcuts, &apps).map(str::to_string);
             let app = || smooth_core::tasks::match_app(&w.aumid, &w.exe, &apps).map(|i| st.apps[i].id.clone());
             let id = own.or_else(app).unwrap_or_else(|| {

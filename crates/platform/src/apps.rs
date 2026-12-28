@@ -231,6 +231,8 @@ fn behind(id: &str) -> (String, String) {
 
 /// The icon of an app id or of any file. `px` is the wanted size in pixels.
 pub fn icon(id: &str, px: i32) -> Option<Pixels> {
+    let files = folder_launcher(id).then(crate::desktop::file_manager).flatten();
+    let id = files.as_deref().and_then(|p| p.to_str()).unwrap_or(id);
     if let Some(app) = id.strip_prefix(STEAM) {
         return steam_icon(app, px);
     }
@@ -350,6 +352,9 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
 }
 
 pub fn launch(id: &str, admin: bool) -> bool {
+    if !admin && folder_launcher(id) && crate::desktop::folder(crate::desktop::COMPUTER) {
+        return true;
+    }
     if id.starts_with("steam:") {
         return crate::util::open(id);
     }
@@ -363,6 +368,19 @@ pub fn launch(id: &str, admin: bool) -> bool {
         return crate::util::run(&format!("shell:AppsFolder\\{id}"), "", true);
     }
     crate::util::run(&if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") }, "", admin)
+}
+
+/// Resolve the imported pin at use time. Never rewrite Windows shortcuts.
+pub fn folder_launcher(id: &str) -> bool {
+    static WINDOWS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    smooth_core::tasks::folder_pin(id, WINDOWS.get_or_init(|| std::env::var("SystemRoot").unwrap_or_default()))
+}
+
+/// Only group our installed file manager with the imported pin. No disk lookup per window.
+pub fn folder_window(exe: &str) -> bool {
+    static FILES: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let files = FILES.get_or_init(|| std::env::current_exe().ok().map(|p| p.with_file_name("shellite-files.exe")));
+    files.as_ref().and_then(|p| p.to_str()).is_some_and(|p| exe.eq_ignore_ascii_case(p))
 }
 
 /// What is pinned to the Windows taskbar, in its order.

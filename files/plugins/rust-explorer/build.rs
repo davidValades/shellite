@@ -4,7 +4,7 @@ use std::{env, fs, path::Path};
 fn main() {
     let root = Path::new("../../../Cargo.toml");
     println!("cargo:rerun-if-changed=app.rc");
-    println!("cargo:rerun-if-changed=app.ico");
+    println!("cargo:rerun-if-changed=../../../crates/shell/res/shellite.ico");
     println!("cargo:rerun-if-changed=app.manifest");
     println!("cargo:rerun-if-changed={}", root.display());
     let text = fs::read_to_string(root).expect("the Cargo.toml of Shellite");
