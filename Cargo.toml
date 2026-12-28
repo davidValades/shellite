@@ -5,7 +5,7 @@ members = ["crates/*"]
 exclude = ["files"]
 
 [workspace.package]
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 rust-version = "1.90"
 license = "GPL-3.0-only"

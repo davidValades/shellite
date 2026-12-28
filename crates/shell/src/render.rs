@@ -313,6 +313,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
+        "toast" => {
+            let soon = Instant::now() + Duration::from_secs(60);
+            st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender });
+            What::Toast
+        }
         "tip" => What::Tip("Visual Studio Code".into()),
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
@@ -326,7 +331,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
-                    "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
+                    "toast" => {
+                        st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender });
+                        return Some(vec![What::Toast]);
+                    }
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
@@ -507,6 +515,15 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
     p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
     p.stroke(r, radius, 1.0, st.pal.rim);
 }
+fn notch_glass(p: &mut Painter, st: &State, r: Rect, radius: f32, ear: f32) {
+    for i in (1..=14).rev() {
+        let g = i as f32 * 1.6;
+        let a = Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 });
+        p.notch_fill(rect(r.x - g, r.y, r.w + 2.0 * g, r.h + g + 4.0), radius + g, ear, &[(0.0, a), (1.0, a)]);
+    }
+    p.notch_fill(r, radius, ear, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)]);
+    p.notch_rim(r, radius, ear, 1.0, st.pal.rim);
+}
 
 /// One view the way the compositor would show it.
 pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
@@ -559,6 +576,10 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
         None => (1920.0, 130.0),
+        Some(What::Toast) => {
+            let s = views::size(st, sh, ctx, &What::Toast);
+            (s.0 + 140.0, s.1 + 56.0)
+        }
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
             (s.0 + 80.0, s.1 + 80.0)
@@ -579,6 +600,11 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                     glass(p, st, r, views::radius(&what, r.h));
                     view(p, st, ctx, &what, r);
                 }
+            }
+            Some(x @ What::Toast) => {
+                let r = rect(70.0, 0.0, w - 140.0, h - 56.0);
+                notch_glass(p, st, r, views::radius(x, r.h), views::bar::TOAST_EAR);
+                view(p, st, ctx, x, r);
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);

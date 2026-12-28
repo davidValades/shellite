@@ -67,7 +67,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
         let h = match grown {
             Some((i, s)) if i == p.kind => s.1,
-            _ if p.kind == Island::Pill => bar::pill_height(st),
+            _ if p.kind == Island::Pill => bar::PILL_H,
             _ => bar::H,
         };
         // Panels grow away from the edge.
@@ -76,14 +76,31 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     placed.into_iter().map(place).collect()
 }
 
-/// Keep the whole row clear, even when a notification makes the pill taller.
+/// Keep the whole row clear.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
-    let inset = MARGIN + bar::pill_height(st) + gap;
+    let inset = MARGIN + bar::PILL_H + gap;
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
     let y = if st.cfg.bar.edge == Edge::Bottom { ctx.h - inset - h } else { inset };
+    rect(x, y, w, h)
+}
+
+/// Whether a notification attaches flush to the top edge of the screen as a droplet notch.
+pub fn toast_attached(st: &State, bar_at_top: bool) -> bool {
+    !(bar_at_top && st.cfg.bar.edge == Edge::Top)
+}
+
+/// A notification centred at the top of the screen, attached to the top edge like a droplet notch.
+/// Clears the bar when the user placed the bar at the top edge and it is visible.
+pub fn toast(st: &State, ctx: Ctx, size: (f32, f32), bar_at_top: bool) -> Rect {
+    let attached = toast_attached(st, bar_at_top);
+    let pad = if attached { MARGIN + bar::TOAST_EAR } else { MARGIN };
+    let w = size.0.min((ctx.w - 2.0 * pad).max(1.0));
+    let h = size.1.min((ctx.h - MARGIN).max(1.0));
+    let x = ((ctx.w - w) / 2.0).round().clamp(pad, (ctx.w - w - pad).max(pad));
+    let y = if attached { 0.0 } else { MARGIN + bar::PILL_H + 10.0 };
     rect(x, y, w, h)
 }
 
@@ -248,5 +265,24 @@ mod tests {
             let r = at(&st, ctx, x, 767.0, (200.0, 300.0));
             assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.bottom() <= ctx.h);
         }
+    }
+    #[test]
+    fn notifications_sit_at_the_top_centre() {
+        let (ctx, mut st) = screen(1920.0, 1080.0);
+        assert!(toast_attached(&st, true));
+        let r = toast(&st, ctx, (360.0, bar::TOAST_H), true);
+        assert_eq!(r, rect(780.0, 0.0, 360.0, bar::TOAST_H));
+        // When the bar is at the top and visible, clear it; when hidden, attach to the top edge.
+        st.cfg.bar.edge = Edge::Top;
+        assert!(!toast_attached(&st, true));
+        let below = toast(&st, ctx, (360.0, bar::TOAST_H), true);
+        assert_eq!(below, rect(780.0, MARGIN + bar::PILL_H + 10.0, 360.0, bar::TOAST_H));
+        assert!(toast_attached(&st, false));
+        let hidden = toast(&st, ctx, (360.0, bar::TOAST_H), false);
+        assert_eq!(hidden, rect(780.0, 0.0, 360.0, bar::TOAST_H));
+        // Narrow screens leave room for the concave notch shoulders.
+        let pad = MARGIN + bar::TOAST_EAR;
+        let narrow = toast(&st, screen(300.0, 600.0).0, (440.0, bar::TOAST_H), false);
+        assert_eq!(narrow, rect(pad, 0.0, 300.0 - 2.0 * pad, bar::TOAST_H));
     }
 }

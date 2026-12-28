@@ -14,6 +14,8 @@ use smooth_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
+pub const TOAST_H: f32 = 64.0;
+pub const TOAST_EAR: f32 = 18.0;
 pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -56,16 +58,31 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
+    let h = if i == Island::Pill { PILL_H } else { H };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
 }
-pub fn pill_height(st: &State) -> f32 {
-    match st.pill() {
-        Pill::Toast => 62.0,
-        _ => PILL_H,
-    }
+pub fn toast_size(st: &State, sh: &Shared) -> (f32, f32) {
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: TOAST_H };
+    toast_flow(&mut f, st, None);
+    (f.x.ceil().max(1.0), TOAST_H)
+}
+pub fn toast_draw(ui: &mut Ui) {
+    let Some(t) = &ui.st.toast else { return };
+    let a = ui.p.area();
+    let act = match &t.to {
+        To::Sender => Act::NoteOpen(t.note.id),
+        To::Thread(id) => Act::Agent(id.clone()),
+        To::Update => Act::Open(What::Update),
+    };
+    let label = format!("{}: {}. {}", t.note.app, t.note.title, t.note.body);
+    let s = ui.spot(a, &label, a.h / 2.0, act);
+    s.glow = None;
+    s.alt = Act::NoteDismiss(t.note.id);
+    let (st, c, h) = (ui.st, ui.c, a.h);
+    let sh = ui.p.shared();
+    toast_flow(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, Some(a.w));
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
@@ -144,17 +161,6 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
     match i {
         Island::Pill => Some(match st.pill() {
-            Pill::Toast => {
-                let t = st.toast.as_ref()?;
-                (
-                    format!("{}: {}. {}", t.note.app, t.note.title, t.note.body),
-                    match &t.to {
-                        To::Sender => Act::NoteOpen(t.note.id),
-                        To::Thread(id) => Act::Agent(id.clone()),
-                        To::Update => Act::Open(What::Update),
-                    },
-                )
-            }
             Pill::Agents => match st.busy_agents()[..] {
                 [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
@@ -761,28 +767,6 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap(8.0);
         }
-        Pill::Toast => {
-            let Some(Toast { note: n, .. }) = &st.toast else { return };
-            f.gap(16.0);
-            f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
-                _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
-                Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
-                None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
-                None => ui.glyph(g::BELL, r, 20.0, c.dim),
-            });
-            f.gap(13.0);
-            let body = n.body.replace('\n', " · ");
-            let w = f.sh.measure(&n.title, 13.5, 600, None).0.max(f.sh.measure(&body, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
-            f.add(w, |ui, r| {
-                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 11.0, r.w, 20.0), 13.5, 600, c.text);
-                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
-            });
-            f.gap(8.0);
-            f.add(30.0, |ui, r| {
-                ui.icon_button(r.center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
-            });
-            f.gap(12.0);
-        }
         Pill::Shot => {
             let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st)?))) else { return };
             f.gap(SHOT_GAP);
@@ -842,6 +826,34 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(18.0);
         }
     }
+}
+
+fn toast_flow(f: &mut Flow, st: &State, max_w: Option<f32>) {
+    let Some(Toast { note: n, .. }) = &st.toast else { return };
+    let c = f.c;
+    const CHROME: f32 = 18.0 + 32.0 + 13.0 + 8.0 + 30.0 + 14.0;
+    f.gap(18.0);
+    f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
+        _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
+        Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
+        None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
+        None => ui.glyph(g::BELL, r, 20.0, c.dim),
+    });
+    f.gap(13.0);
+    let body = n.body.replace('\n', " · ");
+    let title = if n.title.is_empty() { &n.app } else { &n.title };
+    let sub = if body.is_empty() { &n.app } else { &body };
+    let text_w = f.sh.measure(title, 13.5, 600, None).0.max(f.sh.measure(sub, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
+    let w = max_w.map_or(text_w, |m| text_w.min((m - CHROME).max(40.0)));
+    f.add(w, |ui, r| {
+        ui.text(title, rect(r.x, 12.0, r.w, 20.0), 13.5, 600, c.text);
+        ui.text(sub, rect(r.x, 32.0, r.w, 18.0), 12.5, 400, c.dim);
+    });
+    f.gap(8.0);
+    f.add(30.0, |ui, r| {
+        ui.icon_button(r.center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+    });
+    f.gap(14.0);
 }
 
 /// `482913` → `482 913`.

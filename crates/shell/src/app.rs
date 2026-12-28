@@ -618,17 +618,30 @@ impl App {
             }
             Tick::Pill => {
                 let now = Instant::now();
+                let mut changed = self.st.volume_until.is_some_and(|t| t <= now);
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
-                    self.st.toast = None;
+                    if matches!(self.hover, Some((_, Slot::Toast, _))) {
+                        let later = now + Duration::from_secs(1);
+                        if let Some(t) = &mut self.st.toast {
+                            t.until = later;
+                        }
+                        self.at(Tick::Pill, later);
+                    } else {
+                        self.st.toast = None;
+                        changed = true;
+                    }
                 }
                 if self.st.code.as_ref().is_some_and(|c| c.until <= now) {
                     self.st.code = None;
                     if self.soft && self.panel() == Some(&What::Code) {
                         self.close(false);
                     }
+                    changed = true;
                 }
                 self.shot_expires();
-                self.dirty |= topic::PILL | topic::NOTES;
+                if changed {
+                    self.dirty |= topic::PILL | topic::NOTES;
+                }
             }
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
@@ -1667,7 +1680,9 @@ impl App {
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
             let full = self.covered.contains(&id) || self.game && self.covered.is_empty();
-            self.screens[n].keep_off(&self.st, full);
+            if self.screens[n].keep_off(&self.st, full) && self.st.has_toast() {
+                self.dirty |= topic::NOTES;
+            }
             let s = &self.screens[n];
             let away = full || self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id);
             // It does not leave from under the pointer, except for something that is full screen.
@@ -1683,11 +1698,12 @@ impl App {
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill, while it is pointed at.
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
+            let toast_here = !full && self.st.has_toast();
             let side = Side::of(Scene {
                 away,
                 revealed: self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
-                middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
+                middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id) || toast_here,
                 news: pointed || shot || self.news(full),
             });
             if s.side != side {
@@ -1707,7 +1723,7 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.volume_until.is_some_and(|t| t > now) || !full && (shot || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {

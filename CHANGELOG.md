@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.2.5
+
+### Notifications
+
+- Notifications now drop down from the top centre of the screen like a notch attached to the top edge, leaving the pill free for the greeting, music and timers.
+- Hover over a notification to keep it on screen, click to open it, or right-click or press × to dismiss it. When the bar is placed at the top and visible, notifications clear the bar.
+
 ## 0.2.4
 
 ### Desktop widgets

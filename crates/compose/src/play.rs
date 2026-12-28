@@ -58,6 +58,24 @@ impl Carrier {
         scale(&self.visual, None, to.scale, on, after)?;
         fade(&self.visual, None, 0.0, time, after)
     }
+    /// Emerge out of the top edge like a droplet: anchored at `y = 0`, stretching vertically with a spring.
+    pub fn enter_drop(&self, y: f32, sy_spring: Option<Spring>, sx_spring: Option<Spring>, time: Duration) -> Result<()> {
+        let hidden = self.gone.take().is_some_and(|t| Instant::now() >= t);
+        let start = |v| hidden.then_some(v);
+        go(&self.visual, h!("Offset.X"), start(0.0), 0.0, sx_spring, Duration::ZERO)?;
+        go(&self.visual, h!("Offset.Y"), start(y), 0.0, sy_spring, Duration::ZERO)?;
+        go(&self.visual, h!("Scale.X"), start(0.76), 1.0, sx_spring, Duration::ZERO)?;
+        go(&self.visual, h!("Scale.Y"), start(0.08), 1.0, sy_spring, Duration::ZERO)?;
+        fade(&self.visual, start(0.0), 1.0, time, Duration::ZERO)
+    }
+    /// Retract back into the top edge.
+    pub fn leave_drop(&self, y: f32, on: Option<Spring>, time: Duration) -> Result<()> {
+        self.gone.set(Some(Instant::now() + time));
+        go(&self.visual, h!("Offset.Y"), None, y, on, Duration::ZERO)?;
+        go(&self.visual, h!("Scale.X"), None, 0.78, on, Duration::ZERO)?;
+        go(&self.visual, h!("Scale.Y"), None, 0.08, on, Duration::ZERO)?;
+        fade(&self.visual, None, 0.0, time, Duration::ZERO)
+    }
 }
 
 /// Leave the ground and land again, `up` pixels high, squashed a little on both occasions.

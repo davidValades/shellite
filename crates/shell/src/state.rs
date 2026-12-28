@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Island(Island),
+    Toast,
     Home,
     Start,
     Code,
@@ -279,7 +280,7 @@ impl Timer {
     }
 }
 
-/// Something the pill says for a few seconds.
+/// Something shown at the top centre for a few seconds.
 #[derive(Clone, Debug)]
 pub struct Toast {
     pub note: os::notify::Note,
@@ -348,7 +349,6 @@ pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
     Volume,
-    Toast,
     Shot,
     Code,
     Timer,
@@ -628,17 +628,16 @@ impl State {
             own
         }
     }
+    pub fn has_toast(&self) -> bool {
+        self.toast.as_ref().is_some_and(|t| t.until > Instant::now())
+    }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
-        } else if shot.is_some() && shot > toast {
-            // Of these two whichever came last.
+        } else if shot.is_some() {
             Pill::Shot
-        } else if toast.is_some() {
-            Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
         } else if self.timer.is_some() {
@@ -811,5 +810,15 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+    #[test]
+    fn notifications_leave_the_pill_alone() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let note = os::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: "Body".into(), at: 0, face: None, link: None };
+        st.toast = Some(Toast { note: note.clone(), until: Instant::now() + Duration::from_secs(10), to: To::Sender });
+        assert!(st.has_toast());
+        assert_eq!(st.pill(), Pill::Idle);
+        st.toast = Some(Toast { note, until: Instant::now() - Duration::from_secs(1), to: To::Sender });
+        assert!(!st.has_toast());
     }
 }

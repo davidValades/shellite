@@ -267,6 +267,18 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b, width, None) }
         }
     }
+    /// Fill the top-attached droplet notch silhouette with a vertical gradient.
+    pub fn notch_fill(&self, a: Rect, radius: f32, ear: f32, stops: &[(f32, Color)]) {
+        if let (Ok(g), Some(b)) = (crate::glass::notch_geometry(&self.gfx.factory, a, radius, ear, 0.0, true), self.gradient(stops, (a.x, a.y), (a.x, a.bottom()))) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+    }
+    /// Stroke the open sides, concave shoulders and bottom of the top-attached droplet notch.
+    pub fn notch_rim(&self, a: Rect, radius: f32, ear: f32, width: f32, col: Color) {
+        if let (Ok(g), Some(b)) = (crate::glass::notch_geometry(&self.gfx.factory, a, radius, ear, width / 2.0, false), self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, None) }
+        }
+    }
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }

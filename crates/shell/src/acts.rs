@@ -54,6 +54,10 @@ impl App {
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
+                if w == What::Update && self.st.toast.as_ref().is_some_and(|t| t.to == To::Update) {
+                    self.st.toast = None;
+                    self.dirty |= topic::NOTES;
+                }
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
             }

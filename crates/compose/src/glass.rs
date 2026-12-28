@@ -13,8 +13,74 @@ use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::{IReference, PropertyValue, TimeSpan};
 use windows::Graphics::Effects::IGraphicsEffectSource;
+use windows::Graphics::{IGeometrySource2D, IGeometrySource2D_Impl};
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::System::WinRT::Graphics::Direct2D::{IGeometrySource2DInterop, IGeometrySource2DInterop_Impl};
 use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
+
+#[implement(IGeometrySource2D, IGeometrySource2DInterop)]
+struct PathSource(ID2D1Geometry);
+
+impl IGeometrySource2D_Impl for PathSource_Impl {}
+impl IGeometrySource2DInterop_Impl for PathSource_Impl {
+    fn GetGeometry(&self) -> Result<ID2D1Geometry> {
+        Ok(self.0.clone())
+    }
+    fn TryGetGeometryUsingFactory(&self, _: windows_core::Ref<ID2D1Factory>) -> Result<ID2D1Geometry> {
+        Ok(self.0.clone())
+    }
+}
+
+/// Top-attached droplet notch silhouette: concave `ear` shoulders flaring seamlessly into `r.y`,
+/// straight flanks, and convex bottom corners of `radius`. `inset` offsets the curve inward for a rim stroke.
+pub fn notch_geometry(factory: &ID2D1Factory1, r: Rect, radius: f32, ear: f32, inset: f32, closed: bool) -> Result<ID2D1PathGeometry1> {
+    let ear = ear.min(r.h * 0.42).max(0.0);
+    let br = radius.min(r.h - ear).min(r.w / 2.0).max(0.0);
+    let (x0, x1, y0, y1) = (r.x, r.right(), r.y, r.bottom());
+    let e = ear + inset;
+    let b = (br - inset).max(0.0);
+    let pt = |x, y| Vector2 { X: x, Y: y };
+    let arc = |x, y, rad, cw| D2D1_ARC_SEGMENT {
+        point: pt(x, y),
+        size: D2D_SIZE_F { width: rad, height: rad },
+        rotationAngle: 0.0,
+        sweepDirection: if cw { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    };
+    unsafe {
+        let g = factory.CreatePathGeometry()?;
+        let s = g.Open()?;
+        s.BeginFigure(pt(x0 - ear, y0 - inset), if closed { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW });
+        if e > 0.0 {
+            s.AddArc(&arc(x0 + inset, y0 + ear, e, true));
+        } else {
+            s.AddLine(pt(x0 + inset, y0 + ear));
+        }
+        s.AddLine(pt(x0 + inset, y1 - br));
+        if b > 0.0 {
+            s.AddArc(&arc(x0 + br, y1 - inset, b, false));
+        } else {
+            s.AddLine(pt(x0 + br, y1 - inset));
+        }
+        s.AddLine(pt(x1 - br, y1 - inset));
+        if b > 0.0 {
+            s.AddArc(&arc(x1 - inset, y1 - br, b, false));
+        } else {
+            s.AddLine(pt(x1 - inset, y1 - br));
+        }
+        s.AddLine(pt(x1 - inset, y0 + ear));
+        if e > 0.0 {
+            s.AddArc(&arc(x1 + ear, y0 - inset, e, true));
+        } else {
+            s.AddLine(pt(x1 + ear, y0 - inset));
+        }
+        s.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+        s.Close()?;
+        Ok(g)
+    }
+}
 
 pub fn ui_color(c: Color) -> windows::UI::Color {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -86,10 +152,20 @@ pub struct Shape {
     pub radius: f32,
 }
 
+struct Notch {
+    ear: f32,
+    clip: CompositionPathGeometry,
+    rim: CompositionPathGeometry,
+    last: Option<Shape>,
+}
+
 pub struct Glass {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
     props: CompositionPropertySet,
+    body: ContainerVisual,
+    rect_clip: CompositionGeometricClip,
+    rect_rim: CompositionRoundedRectangleGeometry,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
     shadow: SpriteVisual,
@@ -106,6 +182,9 @@ pub struct Glass {
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
+    /// Top-edge droplet notch geometry, when attached to the top edge of the screen.
+    notch: RefCell<Option<Notch>>,
+    wallpaper: Cell<bool>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -137,7 +216,8 @@ impl Glass {
         let shadow = c.CreateSpriteVisual()?;
         let body = c.CreateContainerVisual()?;
         body.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
-        body.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
+        let rect_clip = c.CreateGeometricClipWithGeometry(&geo)?;
+        body.SetClip(&rect_clip)?;
         let (backdrop, tint) = (c.CreateSpriteVisual()?, c.CreateSpriteVisual()?);
         for v in [&backdrop, &tint] {
             v.StartAnimation(h!("Offset"), &pos3)?;
@@ -150,11 +230,11 @@ impl Glass {
 
         let rim = c.CreateShapeVisual()?;
         rim.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
-        let line = c.CreateRoundedRectangleGeometry()?;
-        line.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + 0.5, g.py - g.h * g.ay + 0.5)"))?)?;
-        line.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - 1, 0), Max(g.h - 1, 0))"))?)?;
-        line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Min(g.r, g.h / 2) - 0.5, Min(g.r, g.h / 2) - 0.5)"))?)?;
-        let shape = c.CreateSpriteShapeWithGeometry(&line)?;
+        let rect_rim = c.CreateRoundedRectangleGeometry()?;
+        rect_rim.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + 0.5, g.py - g.h * g.ay + 0.5)"))?)?;
+        rect_rim.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - 1, 0), Max(g.h - 1, 0))"))?)?;
+        rect_rim.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Min(g.r, g.h / 2) - 0.5, Min(g.r, g.h / 2) - 0.5)"))?)?;
+        let shape = c.CreateSpriteShapeWithGeometry(&rect_rim)?;
         shape.SetStrokeThickness(1.0)?;
         rim.Shapes()?.Append(&shape)?;
 
@@ -168,6 +248,9 @@ impl Glass {
             gfx: gfx.clone(),
             root,
             props,
+            body,
+            rect_clip,
+            rect_rim,
             backdrop,
             tint,
             shadow,
@@ -181,6 +264,8 @@ impl Glass {
             lifted: Cell::new(0.0),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
+            notch: RefCell::new(None),
+            wallpaper: Cell::new(false),
         })
     }
 
@@ -194,6 +279,75 @@ impl Glass {
         self.frost.replace(Some(v));
         Ok(())
     }
+    /// Attach the glass to the top edge as a droplet notch with concave shoulders of `ear` pixels.
+    /// Pass `0.0` to return to a normal rounded rectangle.
+    pub fn set_notch(&self, ear: f32) -> Result<()> {
+        let ear = ear.max(0.0);
+        let same = match &*self.notch.borrow() {
+            Some(n) => (n.ear - ear).abs() < 0.01,
+            None => ear == 0.0,
+        };
+        if same {
+            return Ok(());
+        }
+        let c = &self.gfx.compositor;
+        let shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
+        if ear > 0.0 {
+            let clip = c.CreatePathGeometry()?;
+            let rim = c.CreatePathGeometry()?;
+            self.body.SetClip(&c.CreateGeometricClipWithGeometry(&clip)?)?;
+            shape.SetGeometry(&rim)?;
+            *self.notch.borrow_mut() = Some(Notch { ear, clip, rim, last: None });
+        } else {
+            self.body.SetClip(&self.rect_clip)?;
+            shape.SetGeometry(&self.rect_rim)?;
+            *self.notch.borrow_mut() = None;
+        }
+        self.bind_fill()?;
+        let cur = self.target();
+        if cur.rect.w > 0.0 && cur.rect.h > 0.0 {
+            self.update_notch(cur, None)?;
+        }
+        Ok(())
+    }
+    fn ear(&self) -> f32 {
+        self.notch.borrow().as_ref().map_or(0.0, |n| n.ear)
+    }
+    fn bind_fill(&self) -> Result<()> {
+        let e = self.ear();
+        let off = self.expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {e}, g.py - g.h * g.ay, 0)")))?;
+        let sz = self.expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h)", e * 2.0)))?;
+        self.tint.StartAnimation(h!("Offset"), &off)?;
+        self.tint.StartAnimation(h!("Size"), &sz)?;
+        if !self.wallpaper.get() {
+            self.backdrop.StartAnimation(h!("Offset"), &off)?;
+            self.backdrop.StartAnimation(h!("Size"), &sz)?;
+        }
+        Ok(())
+    }
+    fn update_notch(&self, s: Shape, spring: Option<Spring>) -> Result<()> {
+        let mut slot = self.notch.borrow_mut();
+        let Some(n) = slot.as_mut() else { return Ok(()) };
+        if n.last == Some(s) {
+            return Ok(());
+        }
+        let clip_g: ID2D1Geometry = notch_geometry(&self.gfx.factory, s.rect, s.radius, n.ear, 0.0, true)?.cast()?;
+        let rim_g: ID2D1Geometry = notch_geometry(&self.gfx.factory, s.rect, s.radius, n.ear, 0.5, false)?.cast()?;
+        let clip_src: IGeometrySource2D = PathSource(clip_g).into();
+        let rim_src: IGeometrySource2D = PathSource(rim_g).into();
+        n.clip.SetPath(&CompositionPath::Create(&clip_src)?)?;
+        n.rim.SetPath(&CompositionPath::Create(&rim_src)?)?;
+        let prev = n.last.replace(s);
+        drop(slot);
+        if let (Some(old), Some(sp)) = (prev, spring) {
+            if (old.rect.w - s.rect.w).abs() > 1.0 && s.rect.w > 0.0 {
+                self.root.SetCenterPoint(Vector3 { X: s.rect.cx(), Y: s.rect.y, Z: 0.0 })?;
+                go(&self.root, h!("Scale.X"), Some(old.rect.w / s.rect.w), 1.0, Some(sp), Duration::ZERO)?;
+            }
+        }
+        Ok(())
+    }
+
     /// A formula in which `g` is the shape.
     fn expr(&self, e: &HSTRING) -> Result<ExpressionAnimation> {
         let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(e)?;
@@ -231,15 +385,14 @@ impl Glass {
         }
         // The wallpaper is drawn as if the sprite were the whole screen.
         let expr = |e: &HSTRING| self.expr(e);
-        if let Backdrop::Wallpaper(_) = s.backdrop {
+        self.wallpaper.set(matches!(s.backdrop, Backdrop::Wallpaper(_)));
+        if self.wallpaper.get() {
             self.backdrop.StopAnimation(h!("Offset"))?;
             self.backdrop.StopAnimation(h!("Size"))?;
             self.backdrop.SetOffset(Vector3::default())?;
             self.backdrop.SetSize(self.rim.Size()?)?;
-        } else {
-            self.backdrop.StartAnimation(h!("Offset"), &expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
-            self.backdrop.StartAnimation(h!("Size"), &expr(h!("Vector2(g.w, g.h)"))?)?;
         }
+        self.bind_fill()?;
         let tint = c.CreateLinearGradientBrush()?;
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
@@ -296,13 +449,18 @@ impl Glass {
     /// Head for a shape. `None` jumps there.
     pub fn move_to(&self, s: Shape, spring: Option<Spring>) -> Result<()> {
         let now = Instant::now();
+        let notch = self.notch.borrow().is_some();
         let target = self.numbers(s);
         let mut vals = self.values.borrow_mut();
         for (i, a) in vals.iter_mut().enumerate() {
-            if a.target() == target[i] && (spring.is_some() || a.settled(now)) {
+            if a.target() == target[i] && (spring.is_some() && !notch || a.settled(now)) {
                 continue;
             }
-            drive(&self.gfx.compositor, &self.props, NAMES[i], a, target[i], spring, now)?;
+            drive(&self.gfx.compositor, &self.props, NAMES[i], a, target[i], if notch { None } else { spring }, now)?;
+        }
+        drop(vals);
+        if notch {
+            self.update_notch(s, spring)?;
         }
         Ok(())
     }
@@ -347,8 +505,9 @@ impl Glass {
             return Ok(());
         }
         let r = self.target().rect;
-        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
-        scale(&self.root, None, if down { 0.955 } else { 1.0 }, on, Duration::ZERO)
+        let cy = if self.notch.borrow().is_some() { r.y } else { r.cy() };
+        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: cy, Z: 0.0 })?;
+        scale(&self.root, None, if down { 0.965 } else { 1.0 }, on, Duration::ZERO)
     }
     /// Rise towards the pointer by `dy` pixels; 0 to lie down again.
     pub fn lift(&self, dy: f32, on: Option<Spring>) -> Result<()> {
