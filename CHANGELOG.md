@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.2.3
+
+### Appearance
+
+- Hover over a close button in window previews, panels or Task Manager and the white cross turns a quarter turn as the red background appears.
+- The close button in the file manager's Git sidebar now animates too. Turn off Animate icons in Settings → Appearance to keep the red highlight without the rotation.
+
 ## 0.2.2
 
 ### Git
