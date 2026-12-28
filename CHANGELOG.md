@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.2.6
+
+### File manager
+
+- Repositories now has a Git branch icon in the sidebar and the More menu. Hover over Repositories in the sidebar to see the branch grow once. The icon stays still when animations are off.
+
 ## 0.2.5
 
 ### Notifications
