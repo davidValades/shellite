@@ -135,7 +135,7 @@ impl Manager {
 
     fn accept(&mut self, mut sample: Sample, now: Instant) {
         let s = &sample.stats;
-        let values = [sample.ready.then_some(s.cpu), (s.mem_total != 0).then(|| s.mem_used as f32 / s.mem_total as f32), sample.disk, sample.ready.then_some(((s.down + s.up) * 8. / 1e6) as f32)];
+        let values = [sample.ready.then_some(s.cpu), (s.mem_total != 0).then_some(s.mem_used as f32 / s.mem_total as f32), sample.disk, sample.ready.then_some(((s.down + s.up) * 8. / 1e6) as f32)];
         if self.history.back().is_some_and(|(t, _)| now.duration_since(*t).as_secs() > 2) {
             self.history.clear()
         }
