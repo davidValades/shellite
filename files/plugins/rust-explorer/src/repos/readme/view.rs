@@ -147,7 +147,7 @@ impl<'a> Layout<'a> {
         };
         let line = sc(px + 7);
         let (cols, total) = match b.kind {
-            Kind::Row(n, _) => (n.min((room / sc(70)).max(1) as usize).max(1), n),
+            Kind::Row(n, _) => (n.min((room / sc(64)).max(1) as usize).max(1), n),
             _ => (1, 1),
         };
         let cell_w = room / cols as i32;
@@ -185,8 +185,9 @@ impl<'a> Layout<'a> {
                 let known = (plain && known <= limit - x).then_some(known);
                 let mut n = if known.is_some() { part.len() } else { fit(dc, part, limit - x - 2 * margin) };
                 if n < part.len() {
-                    if let Some(space) = part[..n].rfind(' ') { n = space + 1; }
-                    else if x > 0 { n = 0; }
+                    // Code keeps its indentation: only a space far enough to the right ends a line there.
+                    if let Some(space) = part[..n].rfind(' ').filter(|&s| !matches!(b.kind, Kind::Code) || s * 2 > n) { n = space + 1; }
+                    else if x > 0 && !matches!(b.kind, Kind::Code) { n = 0; }
                 }
                 if n == 0 && x > 0 { x = 0; y += line; rows.push(pieces.len()); continue; }
                 if n == 0 { n = part.ceil_char_boundary(1); }
@@ -247,6 +248,21 @@ fn narrow_panel_at_both_scales() {
             }
         }
         ui::set_dpi(96);
+        DeleteDC(dc);
+    }
+}
+
+#[test]
+fn long_code_keeps_its_indentation() {
+    let doc = parse::parse("```\n    first_word(a_very_long_name_without_any_space_that_does_not_fit_in_one_line_of_this_panel)\nlast\n```", false, &|| false);
+    unsafe {
+        let dc = CreateCompatibleDC(ptr::null_mut());
+        ui::set_dpi(96);
+        let layout = Layout::build(dc, &doc.blocks[0], sc(300 - 36));
+        assert!(layout.pieces[0].text.starts_with("    first_word("), "{:?}", layout.pieces[0].text);
+        assert_eq!(layout.pieces.last().map(|p| p.text), Some("last"));
+        assert_eq!(layout.pieces.iter().map(|p| p.text).collect::<String>().len(), doc.blocks[0].spans[0].text.len() - 1);
+        assert!(layout.height <= layout.pieces.last().unwrap().y + layout.line + sc(10 + 31)); // nothing below the last line
         DeleteDC(dc);
     }
 }
@@ -359,10 +375,11 @@ impl Viewport {
             Kind::Row(total, header) => {
                 fill(dc, b, edge, 0);
                 let cell = (b.right - b.left) / layout.cols as i32;
-                for i in 0..total {
+                // A row in several bands ends with cells that nothing belongs to.
+                for i in 0..total.next_multiple_of(layout.cols) {
                     let x = b.left + (i % layout.cols) as i32 * cell;
                     let y = b.top + (i / layout.cols) as i32 * layout.row_height;
-                    fill(dc, rc(x + 1, y + 1, x + cell, y + layout.row_height - 1), if header { shade } else { bg }, 0);
+                    fill(dc, rc(x + 1, y + 1, (x + cell).min(b.right - 1), y + layout.row_height - 1), if header { shade } else { bg }, 0);
                 }
             }
             _ => {}

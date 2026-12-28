@@ -417,6 +417,13 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
                 "\u{E70D}"
             }
         };
+        // A long word in a narrow pane is written smaller before it is cut.
+        if spot != Spot::Pick {
+            for size in [12, 11] {
+                if project::measure(dc, label) <= b.right - b.left - sc(if spot == Spot::Editor { 4 } else { 8 }) { break; }
+                font(dc, size, true);
+            }
+        }
         let ink = if main { ink_on(pal().accent) } else { pal().text };
         text(dc, label, rc(b.left + sc(4), b.top, b.right - sc(if spot == Spot::Editor { 0 } else { 4 }), b.bottom), ink, DT_CENTER);
     }

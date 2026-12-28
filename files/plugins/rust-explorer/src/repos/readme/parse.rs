@@ -153,8 +153,13 @@ impl Builder {
             TagEnd::List(_) => { self.flush(); self.lists.pop(); }
             TagEnd::BlockQuote(_) => { self.flush(); self.quotes = self.quotes.saturating_sub(1); }
             TagEnd::TableCell => self.cell += 1,
-            TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::CodeBlock | TagEnd::Item |
+            TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item |
             TagEnd::TableRow | TagEnd::TableHead => self.flush(),
+            TagEnd::CodeBlock => {
+                // The end of its last line is no line of its own.
+                if let Some(span) = self.block.spans.last_mut() && span.text.ends_with('\n') { span.text.pop(); }
+                self.flush();
+            }
             TagEnd::HtmlBlock => {
                 let all = std::mem::take(&mut self.markup);
                 self.html(&all);
