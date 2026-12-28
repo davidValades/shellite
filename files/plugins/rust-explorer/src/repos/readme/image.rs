@@ -1,0 +1,54 @@
+//! Decode the first frame from the checked file handle, at display size.
+use super::local;
+use std::{path::Path, ptr, os::windows::io::AsRawHandle};
+use windows::Win32::{Graphics::Imaging::*, System::Com::*};
+
+pub(super) const BUDGET: usize = 2_000_000;
+pub(crate) struct Pixels {
+    pub width: i32,
+    pub height: i32,
+    pub data: Vec<u8>,
+}
+struct Apartment;
+impl Drop for Apartment { fn drop(&mut self) { unsafe { CoUninitialize(); } } }
+
+pub(super) fn load(root: &Path, file: &Path, link: &str, width: i32, budget: usize, bg: u32) -> Option<Pixels> {
+    let path = local::resolve(root, file, link)?;
+    let format = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => GUID_ContainerFormatPng,
+        "jpg" | "jpeg" => GUID_ContainerFormatJpeg,
+        "gif" => GUID_ContainerFormatGif,
+        "webp" => GUID_ContainerFormatWebp,
+        _ => return None,
+    };
+    let input = crate::menu::assets::open_local(&path, 8 * 1024 * 1024)?;
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+        let _apartment = Apartment;
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let decoder = f.CreateDecoderFromFileHandle(input.as_raw_handle() as usize, ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        if decoder.GetContainerFormat().ok()? != format { return None; }
+        let frame = decoder.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 || w.max(h) > 16384 || w as u64 * h as u64 > 32_000_000 { return None; }
+        let factor = (width as f64 / w as f64).min(1.0).min((budget as f64 / (4.0 * w as f64 * h as f64)).sqrt());
+        let (w, h) = (((w as f64 * factor) as u32).max(1), ((h as f64 * factor) as u32).max(1));
+        let size = (w * h * 4) as usize;
+        if size > budget { return None; }
+        let scaler = f.CreateBitmapScaler().ok()?;
+        scaler.Initialize(&frame, w, h, WICBitmapInterpolationModeLinear).ok()?;
+        let converter = f.CreateFormatConverter().ok()?;
+        converter.Initialize(&scaler, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let mut data = vec![0; size];
+        converter.CopyPixels(ptr::null(), w * 4, &mut data).ok()?;
+        let [red, green, blue, _] = bg.to_le_bytes();
+        for p in data.chunks_exact_mut(4) {
+            let a = p[3] as u16;
+            for (c, back) in p.iter_mut().zip([blue, green, red]) {
+                *c = ((*c as u16 * a + back as u16 * (255 - a)) / 255) as u8;
+            }
+        }
+        Some(Pixels { width: w as i32, height: h as i32, data })
+    }
+}

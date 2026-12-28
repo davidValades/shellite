@@ -7,6 +7,8 @@ those who use Shellite: what they will notice, in plain words.
 
 ### New
 
+- Read a project's README beside its files or in Repositories, switch to Branches or open the project's website.
+
 - Repositories: all your Git projects under `C:\repos` in one list. What has something pending comes first.
 - One click on a project shows its branches beside the list, two clicks go in. It opens in the editor you choose, or in a terminal.
 - A folder of a Git project opens like any other, with its branches on the right, however you got there.
