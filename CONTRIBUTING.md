@@ -85,8 +85,11 @@ The command names the texts that were cut.
 
 1. Write a section `## x.y.z` at the top of [CHANGELOG.md](CHANGELOG.md). It is the text of the release and what people read before they update.
    Use headings, lists and plain sentences; the program shows nothing else.
-2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
-3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
+2. A big version (0.2, 0.3 and so on) gets a column of its own under *Measured* in [README.md](README.md) and [README.es.md](README.es.md), next to
+   Windows and the big versions before it. Measure all of them on the same day and the same computer with [`bench/bench.ps1`](bench/bench.ps1), also
+   Windows itself: it changes, too. Rows where Windows wins stay in the table.
+3. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
+4. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
 
 [The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Running copies offer the
 new version by themselves within hours, so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.

@@ -171,6 +171,9 @@ pub struct App {
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
+    /// What the islands with measurements were last painted with.
+    read: Vec<(Island, String)>,
+    disks_at: Option<Instant>,
     /// When T3 Code last wrote something.
     agents_at: Option<(u64, std::time::SystemTime)>,
     // The pointer and the keyboard.
@@ -297,6 +300,8 @@ impl App {
             workspaces: Default::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
+            read: vec![],
+            disks_at: None,
             agents_at: None,
             hover: None,
             pointer: None,
@@ -575,9 +580,16 @@ impl App {
                 };
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
+                let disk_activity = widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity;
+                // Free space changes slowly, and asking for it goes all the way to the file system.
+                let disks = disk_activity || disk_bar && self.disks_at.is_none_or(|t| t.elapsed() > DISKS);
+                if disks {
+                    self.disks_at = Some(Instant::now());
+                }
                 let ask = StatsAsk {
-                    disks: widget == Some(Island::Disk) || disk_bar,
-                    disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
+                    disks,
+                    disk_activity,
+                    cooling: widget == Some(Island::Cooling) || bar && self.st.cfg.bar.order.contains(&Island::Cooling),
                     processes: match widget {
                         Some(Island::Memory) => match &self.st.basics {
                             None => Some(jobs::Processes::Memory),
@@ -873,7 +885,8 @@ impl App {
                 }
             }
         }
-        self.after(Tick::Windows, 40);
+        let known = self.st.wins.iter().any(|w| w.hwnd == h);
+        self.after(Tick::Windows, look_again(code, known, self.shown.panel.is_some()));
     }
     /// Something is about to be started: its window is to have the keyboard.
     pub fn expect(&mut self) {
@@ -1039,7 +1052,7 @@ impl App {
                     }
                 }
             }
-            Msg::Stats(s, top) => {
+            Msg::Stats(mut s, top, cooling) => {
                 st.cpu.push_back(s.cpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
                 while st.cpu.len() > 60 {
@@ -1048,11 +1061,38 @@ impl App {
                 while st.traffic.len() > 60 {
                     st.traffic.pop_front();
                 }
+                if s.disks.is_empty() {
+                    // They were not looked at this time.
+                    s.disks = std::mem::take(&mut st.stats.disks);
+                }
                 st.stats = s;
                 if let Some(t) = top {
                     st.top = t;
                 }
-                self.dirty |= topic::STATS;
+                if let Some(c) = cooling {
+                    if let Some(c) = &c {
+                        st.heat.push_back((c.cpu.unwrap_or(0.0), c.fan.unwrap_or(0.0)));
+                        while st.heat.len() > 60 {
+                            st.heat.pop_front();
+                        }
+                    }
+                    st.cooling = c;
+                    if !st.game_waits() {
+                        st.game_asked = None;
+                    }
+                    if !st.turbo_waits() {
+                        st.turbo_asked = None;
+                    }
+                }
+                if matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Widget(_))) {
+                    self.dirty |= topic::STATS;
+                }
+                // Painting costs far more than looking, so only what reads differently is painted.
+                let now = crate::views::bar::readings(&self.st);
+                self.dirty |= changed(&self.read, &now).map(|i| crate::views::topics(&self.st, &What::Island(i))).fold(0, |a, b| a | b);
+                self.read = now;
+                // Painting would ask for the next look, but perhaps there is nothing to paint.
+                self.demand();
             }
             Msg::Desktop(r) => {
                 self.st.desktop = crate::entry::enabled();
@@ -1060,22 +1100,6 @@ impl App {
                 if let Err(e) = r {
                     self.say(tr("That did not work"), &e);
                 }
-            }
-            Msg::Cooling(c) => {
-                if let Some(c) = &c {
-                    st.heat.push_back((c.cpu.unwrap_or(0.0), c.fan.unwrap_or(0.0)));
-                    while st.heat.len() > 60 {
-                        st.heat.pop_front();
-                    }
-                }
-                st.cooling = c;
-                if !st.game_waits() {
-                    st.game_asked = None;
-                }
-                if !st.turbo_waits() {
-                    st.turbo_asked = None;
-                }
-                self.dirty |= topic::STATS;
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
@@ -2388,9 +2412,59 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
     (listening && playing).then_some(incoming)
 }
 
+/// How often the bar asks how much room there is on the disks.
+const DISKS: Duration = Duration::from_secs(10);
+/// The islands that do not read as they did before.
+fn changed<'a>(was: &'a [(Island, String)], now: &'a [(Island, String)]) -> impl Iterator<Item = Island> + 'a {
+    now.iter().filter(|n| !was.contains(n)).map(|n| n.0)
+}
+/// In how many milliseconds to go through the windows after a message of the shell. Some programs turn a little wheel in
+/// their title, many times a second. A new title of a window we know can wait, unless somebody may be looking at it.
+fn look_again(code: u32, known: bool, open: bool) -> u64 {
+    const REDRAW: u32 = 6;
+    if code == REDRAW && known && !open {
+        1000
+    } else {
+        40
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_that_moves_does_not_keep_us_busy() {
+        assert_eq!(look_again(6, true, false), 1000);
+        assert_eq!(look_again(6, false, false), 40, "it may only now belong on the bar");
+        assert_eq!(look_again(6, true, true), 40, "the switcher shows it");
+        assert_eq!(look_again(1, true, false), 40, "a new window");
+    }
+    #[test]
+    fn only_islands_that_read_differently_are_painted() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.order = vec![Island::Memory, Island::Pill, Island::Cpu];
+        (st.stats.mem_total, st.stats.mem_used, st.stats.cpu) = (32 << 30, 11 << 30, 0.011);
+        st.cpu.push_back(0.011);
+        let first = crate::views::bar::readings(&st);
+        assert_eq!(first.iter().map(|r| r.0).collect::<Vec<_>>(), [Island::Memory, Island::Cpu]);
+        assert_eq!(changed(&[], &first).count(), 2);
+        // The processor does next to nothing, and a few bytes more are in use.
+        st.stats.mem_used += 1 << 10;
+        st.stats.cpu = 0.012;
+        st.cpu.push_back(0.012);
+        let second = crate::views::bar::readings(&st);
+        assert_eq!(changed(&first, &second).count(), 0);
+        st.stats.cpu = 0.5;
+        st.cpu.push_back(0.5);
+        let third = crate::views::bar::readings(&st);
+        assert_eq!(changed(&second, &third).collect::<Vec<_>>(), [Island::Cpu]);
+        // The line goes on moving to the left, although the number stays.
+        st.stats.cpu = 0.012;
+        st.cpu.push_back(0.012);
+        assert_eq!(changed(&third, &crate::views::bar::readings(&st)).collect::<Vec<_>>(), [Island::Cpu]);
+    }
 
     #[test]
     fn step_aside_survives_native_start_menu_until_focus_leaves() {

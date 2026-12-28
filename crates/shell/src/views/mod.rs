@@ -43,6 +43,12 @@ pub mod topic {
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
     pub const PROGRAMS: u32 = 1 << 25;
+    /// What the islands say. `STATS` is for the panels, which also show what came before.
+    pub const MEMORY: u32 = 1 << 26;
+    pub const CPU: u32 = 1 << 27;
+    pub const DISK: u32 = 1 << 28;
+    pub const NETWORK: u32 = 1 << 29;
+    pub const COOLING: u32 = 1 << 30;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -79,7 +85,11 @@ pub fn topics(st: &State, w: &What) -> u32 {
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
-        What::Island(I::Memory | I::Cpu | I::Disk | I::Network | I::Cooling) => STATS,
+        What::Island(I::Memory) => MEMORY,
+        What::Island(I::Cpu) => CPU,
+        What::Island(I::Disk) => DISK,
+        What::Island(I::Network) => NETWORK,
+        What::Island(I::Cooling) => COOLING,
         What::Widget(I::Memory) if st.basics.is_some() => PROGRAMS | ICONS,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network | I::Cooling) => STATS | ICONS,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,

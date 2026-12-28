@@ -46,9 +46,10 @@ Git itself does the reading, in the background. Looking changes nothing, and it 
 
 ## Measured
 
-The same steps on the same computer, first with Windows as it comes, then with Shellite. Medians. Lower is better.
+The same steps on the same computer, first with Windows as it comes, then with each big version of Shellite. Medians. Lower is better.
+The last column compares the newest one with Windows.
 
-| | Windows | Shellite | |
+| | Windows | Shellite 0.1 | |
 |---|---|---|---|
 | Copy 2,000 small files (20 KB each) | 11.3 s | **0.52 s** | 22× |
 | Copy one 1 GB file | 0.28 s | **0.25 s** | 1.1× |

@@ -36,9 +36,10 @@ propio Git, en segundo plano. Mirar no cambia nada, y no ejecuta ningún hook ni
 
 ## Medido
 
-Los mismos pasos en el mismo ordenador, primero con Windows tal cual y después con Shellite. Medianas. Menos es mejor.
+Los mismos pasos en el mismo ordenador, primero con Windows tal cual y después con cada versión grande de Shellite. Medianas. Menos es
+mejor. La última columna compara la más nueva con Windows.
 
-| | Windows | Shellite | |
+| | Windows | Shellite 0.1 | |
 |---|---|---|---|
 | Copiar 2.000 archivos pequeños (20 KB) | 11,3 s | **0,52 s** | 22× |
 | Copiar un archivo de 1 GB | 0,28 s | **0,25 s** | 1,1× |
