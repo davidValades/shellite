@@ -19,15 +19,19 @@
 
 ![La lista de proyectos, con las ramas del elegido al lado](docs/images/repositories.png)
 
-*Repositorios*, a la izquierda, enseña todos los proyectos de `C:\repos`. Primero, lo que tiene algo pendiente: cambios, commits por
-subir o por bajar. Un clic muestra las ramas de un proyecto. Con dos entras. Desde ahí se abre en tu editor o en un terminal.
-Shellite encuentra los editores que tienes, y puedes elegir cualquier otro programa.
+*Repositorios* muestra los proyectos de `C:\repos`. Los que tienen cambios o commits por subir o bajar aparecen primero.
+Con un clic ves el README o las ramas del proyecto. Con dos entras en la carpeta. También puedes abrirlo en tu editor o en un terminal.
+
+![Un README con imágenes locales, código y enlaces en el panel lateral](docs/images/repository-readme.png)
+
+El mismo panel aparece dentro de la carpeta del proyecto. Shellite recuerda tu elección y muestra las ramas si no hay README.
+Puedes seguir enlaces a otros archivos Markdown y volver. Las imágenes se leen del proyecto y nunca se descargan de Internet.
 
 ![El historial de un proyecto, con las líneas de sus ramas](docs/images/history.png)
 
-Da igual cómo llegues: una carpeta de un proyecto de Git se abre como cualquier otra, con sus ramas a la derecha. *Cambios*, debajo,
-enseña lo que es distinto, y un clic en un commit, lo que hizo. La cruz quita las ramas y *… → Panel de Git* las devuelve. Lee el
-propio Git, en segundo plano. Mirar no cambia nada, y no ejecuta ningún hook ni filtro que venga con un repositorio.
+En *Ramas*, elige *Cambios* para ver lo que tienes pendiente o un commit para ver qué cambió.
+La cruz oculta el panel y *… → Panel de Git* lo recupera. Git lee los datos en segundo plano.
+Mirar no cambia nada, y no ejecuta ningún hook ni filtro que venga con un repositorio.
 
 ![Lo que ha cambiado en un archivo, línea a línea](docs/images/changes.png)
 
@@ -36,33 +40,34 @@ propio Git, en segundo plano. Mirar no cambia nada, y no ejecuta ningún hook ni
 
 ## Medido
 
-Los mismos pasos en el mismo ordenador, primero con Windows tal cual y después con cada versión grande de Shellite. Medianas. Menos es
-mejor. La última columna compara la más nueva con Windows.
+El 28 de diciembre de 2026 probamos en el mismo ordenador el Explorador de Windows, Shellite 0.1.1 y una compilación de
+la 0.2.0, en ese orden. La tabla muestra medianas. Menos es mejor. **La 0.2.0 medida es anterior al lector de README
+y al icono definitivo de las carpetas.** Las cifras de memoria excluyen el consumo del nuevo lector.
 
-| | Windows | Shellite 0.1 | |
-|---|---|---|---|
-| Copiar 2.000 archivos pequeños (20 KB) | 11,3 s | **0,52 s** | 22× |
-| Copiar un archivo de 1 GB | 0,28 s | **0,25 s** | 1,1× |
-| «Mostrar en carpeta» desde otro programa | 0,57 s | **0,17 s** | 3,4× |
-| Abrir una carpeta, hasta verla completa | 466 ms | **158 ms** | 3,0× |
-| Abrir una carpeta con miles de archivos | 489 ms | **190 ms** | 2,6× |
-| Memoria del escritorio, en reposo | 142 MB | **58 MB** | 2,5× |
-| Memoria tras abrir 20 carpetas | 437 MB | **63 MB** | 6,9× |
-| Inicio responde a la tecla de Windows | 102 ms | 101 ms | igual |
-| Inicio se queda quieto | **238 ms** | 600 ms | nuestra animación es más larga |
-| Arranca un programa | 607 ms | 551 ms | depende del programa |
-| Procesador en reposo, de un núcleo | **0,4 %** | 0,7 % | |
+| Prueba | Windows | Shellite 0.1.1 | Shellite 0.2.0 (antes del lector) |
+|---|---:|---:|---:|
+| Abrir `Windows\Web` | 590 ms | 176 ms | **131 ms** |
+| Abrir `Windows\System32` | 657 ms | **210 ms** | 217,5 ms |
+| Mostrar en carpeta | 708 ms | **207,5 ms** | 229 ms |
+| Abrir Inicio | **229 ms** | 261 ms | 260,5 ms |
+| Abrir el Mapa de caracteres | 894 ms | **804,5 ms** | 827,5 ms |
+| Copiar 1 GiB | 290,5 ms | 245,5 ms | **245 ms** |
+| Copiar 2.000 archivos de 20 KiB | 13.919,5 ms | 584 ms | **545,5 ms** |
+| Memoria privada residente en reposo | 66,8 MiB | 57,0 MiB | **56,2 MiB** |
+| CPU en reposo, porcentaje de un núcleo | **0,0050 %** | 0,0316 % | 0,0283 % |
 
-La memoria compara `explorer.exe` con `shellite.exe`, `shellite-files.exe` y la parte de Windows que mueve las aplicaciones de la
-Tienda (`ShellAppRuntime.exe`). Inicio, Búsqueda y otras piezas de Windows siguen cargadas en los dos casos y no se cuentan. Las
-copias se pegaron con <kbd>Ctrl</kbd>+<kbd>V</kbd>, en el mismo disco y con el original ya en memoria.
+Ambas versiones de Shellite abrieron las carpetas antes. Windows abrió Inicio antes y consumió menos CPU en reposo.
+Medimos ocho aperturas por caso y cuatro intentos para «Mostrar en carpeta» y para cada copia. Cronometramos las aperturas
+hasta el último cambio visual significativo. Las copias usaron la caché del mismo disco y terminaron al coincidir el número,
+el tamaño y las fechas de los archivos. Repetimos las copias de la 0.2.0 con el perfil instalado porque la primera serie
+falló al enfocar la ventana de destino.
 
-Ryzen 7 PRO 6850U, 32 GB, NVMe, Windows 11 compilación 26300, una pantalla 1440p, 27 de diciembre de 2026.
-Lo mide [`bench/bench.ps1`](bench/bench.ps1). Pruébalo en el tuyo y cuéntalo, también si gana Windows.
+En reposo medimos tres intervalos de 60 segundos sin interacción. Sumamos `explorer.exe`, `shellite.exe`, `shellite-files.exe`
+y `ShellAppRuntime.exe` cuando estaban activos. Excluimos Inicio, Búsqueda y los widgets. Repetimos el reposo de la 0.1.1 tras
+cerrar las ventanas que quedaron abiertas en las pruebas. No medimos la navegación dentro de una ventana abierta ni comparamos
+la memoria tras abrir 20 carpetas.
 
-La tabla es de la 0.1.0. Los repositorios no han hecho más lentas las carpetas: abriéndolas por turnos con la 0.1.1 el mismo día, una
-carpeta tarda 0,16 s con las dos y una con miles de archivos, 0,26 s frente a 0,27 s. El ordenador estaba más ocupado que en la tabla,
-así que esos números solo se comparan entre ellos.
+El [guion de pruebas](bench/bench.ps1) describe las mediciones. Los tiempos de repositorios que siguen son de otra sesión.
 
 | Repositorios | |
 |---|---|
