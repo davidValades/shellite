@@ -1,5 +1,7 @@
 # Shellite sin Explorer: estado del prototipo
 
+Consulta la [documentación del escritorio y widgets](ESCRITORIO.md) y la [maqueta de referencia](escritorio.html). La vista de iconos de Windows sigue activa por defecto; la capa nativa de widgets y persistencia por eventos se activa de forma opcional con `SHELLITE_NATIVE_DESKTOP=1` o se prueba de forma aislada con `shellite --desktop-demo`.
+
 `shellite --shell` pone a Shellite en el lugar de `explorer.exe` cuando este no está en ejecución. Para Windows, el shell pasa a ser `ShellAppRuntime.exe`: sin él no abren Ajustes ni las aplicaciones de la Tienda. El escritorio, la barra y los iconos son de Shellite. Es un experimento. Si ya hay un shell activo, el programa no cambia nada y termina con el código 3.
 
 ## Cómo está hecho
