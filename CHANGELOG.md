@@ -3,6 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.2.1
+
+### Task Manager
+
+- Right-click the bar and choose Task Manager, or search for it in Start. Ctrl+Shift+Esc still opens Windows Task Manager.
+- Overview groups the applications on your desktop. Close an application here to give it a chance to ask you to save your work.
+- In Processes, search by name or process ID, sort by resource use and inspect a process before ending it. Forcing it to quit can lose unsaved work.
+- Performance shows the last minute of CPU, memory, disk and network activity. Press F5 to pause or resume the graphs.
+- Task Manager runs in its own window and stops collecting samples while minimised.
+
 ## 0.2.0
 
 ### New
