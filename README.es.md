@@ -40,8 +40,8 @@ Mirar no cambia nada, y no ejecuta ningún hook ni filtro que venga con un repos
 
 ## Medido
 
-El 28 de diciembre de 2026 probamos en el mismo ordenador el Explorador de Windows, Shellite 0.1.1 y una compilación de
-la 0.2.0, en ese orden. La tabla muestra medianas. Menos es mejor. **La 0.2.0 medida es anterior al lector de README
+El 28 de diciembre de 2026 probamos el Explorador de Windows y una compilación de la 0.2.0. Después probamos la 0.1.1
+en el mismo ordenador. La tabla muestra medianas. Menos es mejor. **La 0.2.0 medida es anterior al lector de README
 y al icono definitivo de las carpetas.** Las cifras de memoria excluyen el consumo del nuevo lector.
 
 | Prueba | Windows | Shellite 0.1.1 | Shellite 0.2.0 (antes del lector) |
@@ -60,7 +60,8 @@ Ambas versiones de Shellite abrieron las carpetas antes. Windows abrió Inicio a
 Medimos ocho aperturas por caso y cuatro intentos para «Mostrar en carpeta» y para cada copia. Cronometramos las aperturas
 hasta el último cambio visual significativo. Las copias usaron la caché del mismo disco y terminaron al coincidir el número,
 el tamaño y las fechas de los archivos. Repetimos las copias de la 0.2.0 con el perfil instalado porque la primera serie
-falló al enfocar la ventana de destino.
+falló al enfocar la ventana de destino. Las demás pruebas de Shellite usaron perfiles temporales. No verificamos la escritura
+física en disco ni comparamos los archivos byte a byte.
 
 En reposo medimos tres intervalos de 60 segundos sin interacción. Sumamos `explorer.exe`, `shellite.exe`, `shellite-files.exe`
 y `ShellAppRuntime.exe` cuando estaban activos. Excluimos Inicio, Búsqueda y los widgets. Repetimos el reposo de la 0.1.1 tras

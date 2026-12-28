@@ -50,7 +50,7 @@ Git itself does the reading, in the background. Looking changes nothing, and it 
 
 ## Measured
 
-On the same PC on 28 December 2026, we tested Windows Explorer, Shellite 0.1.1 and a 0.2.0 build in that order.
+On 28 December 2026 we tested Windows Explorer and a 0.2.0 build, then Shellite 0.1.1 on the same PC.
 The table shows medians. Lower is better. **The 0.2.0 build predates the README reader and the final folder icon.**
 Its memory figures exclude the cost of the new reader.
 
@@ -70,6 +70,7 @@ Folders opened faster with both versions of Shellite. Windows opened Start soone
 We timed eight openings per case and four runs each for *Show in folder* and each copy. Opening times run to the last
 significant visual change. Copies used a warm cache on the same drive and finished when counts, sizes and timestamps matched.
 We repeated the 0.2.0 copies after the first series failed to focus the destination window. That repeat used the installed profile.
+The other Shellite tests used temporary profiles. We did not check physical writes or compare file contents byte by byte.
 
 Idle figures cover three 60-second intervals with no input. They include `explorer.exe`, `shellite.exe`, `shellite-files.exe`
 and `ShellAppRuntime.exe` when running. They exclude Start, Search and widgets. We repeated the 0.1.1 idle run after closing
