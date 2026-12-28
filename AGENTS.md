@@ -45,3 +45,11 @@ navigation, accessibility and desktop recovery when optimizing.
   preloaded process and helpers. Report the idle baseline and the cost per additional
   window. Check disk reads, writes and Git process starts with a Windows trace.
   The example's `other_io` counter alone cannot establish disk inactivity.
+
+### In the README
+
+The README shows how every big version (0.1, 0.2, 0.3 and so on) does against Windows, one column each.
+[CONTRIBUTING.md](CONTRIBUTING.md#making-a-release) says how. Two things are easy to get wrong:
+
+- Never put numbers of different sittings in one table. Measure Windows and all versions again, on an idle computer.
+- Keep the rows where Windows wins, and say so when a version has not been measured.
