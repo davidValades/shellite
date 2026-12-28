@@ -13,3 +13,6 @@ shellite-look.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-collections.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+form_urlencoded = "1.2"

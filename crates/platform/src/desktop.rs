@@ -246,7 +246,7 @@ fn arrange(h: HWND) {
         let _ = InvalidateRect(Some(h), None, true);
     }
 }
-fn draw(dc: HDC) {
+pub(crate) fn draw(dc: HDC) {
     DESK.with_borrow(|d| unsafe {
         let from = CreateCompatibleDC(Some(dc));
         for (b, r) in d.paper.iter().flat_map(|p| &p.parts) {
@@ -306,7 +306,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_TIMER if w.0 == ICONS_KEPT => {
                 tidy();
-                keep_icons();
+                if !crate::desk_widgets::active() {
+                    keep_icons();
+                }
                 LRESULT(0)
             }
             WM_TIMER => {
@@ -379,7 +381,15 @@ pub fn begin() -> bool {
         let Ok(hi) = GetModuleHandleW(None) else { return };
         // Programs look for the desktop by this name.
         let class = w!("Progman");
-        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
+        let native = std::env::var("SHELLITE_NATIVE_DESKTOP").as_deref() == Ok("1");
+        let wc = WNDCLASSW {
+            style: if native { CS_DBLCLKS } else { Default::default() },
+            lpfnWndProc: Some(proc),
+            hInstance: hi.into(),
+            lpszClassName: class,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
         RegisterClassW(&wc);
         let r = everything();
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, class, w!("Program Manager"), WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, Some(hi.into()), None) else { return };
@@ -397,6 +407,9 @@ pub fn begin() -> bool {
         ICONS.store(icons.as_ref().map_or(0, |i| id(i.window)), SeqCst);
         DESK.with_borrow_mut(|d| d.icons = icons.clone());
         icons.iter().for_each(crate::desk_menu::begin);
+        if native && icons.is_some() {
+            crate::desk_widgets::begin(h, icons.clone(), crate::desk_menu::dressed().1.light);
+        }
         arrange(h);
         if file_manager().is_some() {
             crate::folders::watch(h);
@@ -404,7 +417,7 @@ pub fn begin() -> bool {
         SetTimer(Some(h), ICONS_KEPT, EVERY_MS, None);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
-            if icons.as_ref().is_some_and(|i| i.takes(&m)) {
+            if !crate::desk_widgets::owns(m.hwnd) && icons.as_ref().is_some_and(|i| i.takes(&m)) {
                 continue;
             }
             let _ = TranslateMessage(&m);

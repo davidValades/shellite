@@ -93,10 +93,14 @@ unsafe extern "system" fn view(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                 return r;
             }
             WM_NOTIFY => {
+                if let Some(result) = crate::desk_widgets::notification(h, m, w, l) {
+                    return result;
+                }
                 // It comes back when the icons have been dropped.
                 if desk_drop::dragging(l) {
                     let r = DefSubclassProc(h, m, w, l);
                     desk_drop::dragged();
+                    crate::desk_widgets::changed(true);
                     return r;
                 }
                 let ours = icons().and_then(|i| desk_files::renamed(&i, l));
@@ -187,14 +191,17 @@ unsafe fn show(h: HWND, i: &Icons, of: _SVGIO, at: POINT) -> Result<()> {
         };
         let signs = (0..GetMenuItemCount(Some(m)).max(0)).filter_map(|n| Some(GetMenuItemID(m, n)).filter(|id| (1..=0x7FFF).contains(id)).and_then(|id| Some((id, menu::glyph(&verb(id)?)?))));
         let signs = signs.collect();
+        if of == SVGIO_BACKGROUND {
+            crate::desk_widgets::extend(m);
+        }
         OPEN.set(Some(Open { menu: Some(what.clone()), signs }));
         let _ = SetForegroundWindow(h);
         let id = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, at.x, at.y, h, None).0 as u32;
         OPEN.set(None);
         menu::closed();
-        let verb = (id > 0).then(|| verb(id)).flatten().unwrap_or_default().to_lowercase();
+        let verb = (1..=0x7fff).contains(&id).then(|| verb(id)).flatten().unwrap_or_default().to_lowercase();
         let _ = DestroyMenu(m);
-        if id == 0 {
+        if id == 0 || crate::desk_widgets::command(id) {
             return Ok(());
         }
         match verb.as_str() {

@@ -154,6 +154,35 @@ pub struct Icons {
     instead: Option<std::path::PathBuf>,
     pub window: HWND,
 }
+/// Explicit, read-only snapshot while Explorer still owns its desktop. Never request a new shell.
+pub fn snapshot() -> Result<()> {
+    use smooth_core::{session::Arrangements, store};
+    use windows::Win32::System::{Com::*, Variant::VARIANT};
+    if !crate::desktop::explorer_is_shell() {
+        return Err(E_FAIL.into());
+    }
+    unsafe {
+        OleInitialize(None)?;
+        let all: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+        let empty = VARIANT::default();
+        let service: IServiceProvider = all.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut 0, SWFO_NEEDDISPATCH)?.cast()?;
+        let browser: IShellBrowser = service.QueryService(&SID_STopLevelBrowser)?;
+        let icons = Icons { view: browser.QueryActiveShellView()?, window: HWND::default(), instead: None };
+        let places = icons.places();
+        if places.is_empty() {
+            return Err(E_FAIL.into());
+        }
+        let key = crate::util::monitors().iter().map(|m| format!("{}x{}@{},{}", m.w, m.h, m.x, m.y)).collect::<Vec<_>>().join(" ");
+        let path = crate::util::data_dir().join("desktop-explorer-v1.json");
+        let mut data = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<Arrangements>(&bytes).map_err(|_| Error::from(E_FAIL))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Arrangements::new(),
+            _ => return Err(E_FAIL.into()),
+        };
+        data.insert(key, places.into_iter().collect());
+        store::save(&path, &data).map_err(|_| Error::from(E_FAIL))
+    }
+}
 impl Icons {
     /// Put them into this window. `None` when they are switched off, or when Windows has no view to give.
     /// The thread must be a single-threaded apartment and go on handling messages.

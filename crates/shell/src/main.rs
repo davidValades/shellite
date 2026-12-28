@@ -35,6 +35,9 @@ const HELP: &str = "shellite [option]
   (nothing)     start, or open the settings of the running copy
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --tasks       open the standalone Shellite Task Manager
+  --desktop-demo [light] [es]   isolated desktop window with offline sample accounts
+  --desktop-snapshot    copy current Explorer icon positions to Shellite
+  --desktop-demo render <view> <out.png> [light] [es]   icons, mail, message, github, reviews, calendar, event
   --quit        end the running copy
   --restore     bring the Windows taskbar back
   --install [--desktop]   copy to your programs, with a shortcut; also take the place of Explorer, now and when signing in
@@ -74,6 +77,8 @@ fn main() {
     match first {
         "" | "--try" => run(first == "--try"),
         "--tasks" => end(monitor::run()),
+        "--desktop-demo" => end(smooth_platform::desk_widgets::demo(&args[1..])),
+        "--desktop-snapshot" => end(smooth_platform::desk_icons::snapshot()),
         "--shell" => std::process::exit(alone::watch(false)),
         entry::SIGN_IN => std::process::exit(alone::watch(true)),
         "--desktop" => {
