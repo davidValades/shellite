@@ -713,7 +713,7 @@ impl App {
                 self.later(Tick::Stats, 0);
             }
             self.st.basics = Some(b);
-            self.focus = None;
+            self.show_focus(None);
             return;
         }
         let Some(b) = &mut self.st.basics else { return };
@@ -737,7 +737,7 @@ impl App {
                         pending = true;
                     }
                 }
-                self.focus = None;
+                self.show_focus(None);
                 if changed {
                     self.unsaved.config = true;
                     self.after(Tick::Save, 400);
