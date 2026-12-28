@@ -45,6 +45,7 @@ The file manager, Recycle Bin and desktop. `main.rs` wires modules, re-exports s
 | `preview.rs` | A bigger picture next to the pointer while it rests on a picture or a video (#139). |
 | `progress/` | Windows 11 style file-operation progress dialog and `panel.rs`. |
 | `recycle/` | rust-explorer --bin: the Recycle Bin window (reads `$Recycle.Bin\<SID>\$I*`; `follow.rs`: the open window follows the bin). |
+| `repos/splitter.rs` | Drag the left edge of the Git pane in either view. Double-click to restore automatic sizing. |
 | `repos/readme/` | Repository side panel reader. `mod.rs` handles navigation and replies, `local.rs` guards local paths, `remote.rs` selects the project site, `parse.rs` reads Markdown, `image.rs` decodes visible frames and `view.rs` draws them with DirectWrite. |
 | `rowicons.rs` | the icons of the file list: the general icon at once, a file's own read by background threads, the row drawn last first. |
 | `sh/` | Shell COM integration: file ops, portable/MTP, clipboard/thumbs, context menu, drag-and-drop (`mod.rs`, `portable.rs`, `fileop.rs`, `rename_sink.rs`, `clip.rs`, `later.rs` = pictures Windows is still making (OneDrive), `menu_util.rs`, `menu.rs`, `bg_menu.rs`, `drop_util.rs`, `drop.rs`, `tab_drop.rs`). |

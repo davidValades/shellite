@@ -1,4 +1,4 @@
-1 ICON "../../../crates/shell/res/shellite.ico"
+1 ICON "app.ico"
 1 24 "app.manifest"
 
 // the blue folder Rust Explorer had before #1336, for "Rust Explorer icon" (winrust_common::icons::BLUE_FOLDER)

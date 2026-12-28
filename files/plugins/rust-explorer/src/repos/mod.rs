@@ -10,6 +10,7 @@ mod editors;
 pub(crate) mod project;
 mod readme;
 pub(crate) mod side;
+mod splitter;
 mod status;
 mod view;
 pub(crate) use catalog::{root, title};
@@ -307,6 +308,10 @@ pub(crate) unsafe fn place(x: i32, y: i32, width: i32, height: i32) {
     let beside = side::width(width);
     MoveWindow(panel, x, y, (width - beside).max(0), height, 1);
     side::place(x + width - beside, y, beside, height);
+    if side::dragging() {
+        RedrawWindow(panel, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
+        side::redraw();
+    }
 }
 
 pub(crate) fn focus_search(value: Option<&str>) -> bool {

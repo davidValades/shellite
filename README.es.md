@@ -24,7 +24,7 @@ Con un clic ves el README o las ramas del proyecto. Con dos entras en la carpeta
 
 ![Un README con imágenes locales, código y enlaces en el panel lateral](docs/images/repository-readme.png)
 
-El mismo panel aparece dentro de la carpeta del proyecto. Shellite recuerda tu elección y muestra las ramas si no hay README.
+El mismo panel aparece dentro de la carpeta del proyecto. Shellite recuerda tu elección y muestra las ramas si no hay README. Puedes arrastrar su borde izquierdo para cambiar el ancho y hacer doble clic para volver al tamaño automático.
 Puedes seguir enlaces a otros archivos Markdown y volver. Las imágenes se leen del proyecto y nunca se descargan de Internet.
 
 ![El historial de un proyecto, con las líneas de sus ramas](docs/images/history.png)

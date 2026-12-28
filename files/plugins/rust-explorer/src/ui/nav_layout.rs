@@ -45,13 +45,13 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     let git = crate::repos::side::beside_files(cw - nw);
     let new_list_w = (cw - lx - dw - git).max(0);
     let new_client_w = (new_list_w - nc_w).max(0);
-    let live = NAV_DRAG.get().is_some() || NAV_ANIM_ON.get() || crate::details::dragging();
-    let (prev_nw, prev_dw) = (NAV_LAST_NW.get(), NAV_LAST_DW.get());
-    if live && prev_nw == nw && prev_dw == dw {
+    let live = NAV_DRAG.get().is_some() || NAV_ANIM_ON.get() || crate::details::dragging() || crate::repos::side::dragging();
+    let (prev_nw, prev_dw, rw) = (NAV_LAST_NW.get(), NAV_LAST_DW.get(), dw + git);
+    if live && prev_nw == nw && prev_dw == rw {
         return;
     }
     NAV_LAST_NW.set(nw);
-    NAV_LAST_DW.set(dw);
+    NAV_LAST_DW.set(rw);
     // Live resize (drag / animation): the list moves sideways by the same amount its Name column changes, so Date, Type and
     // Size stay put on screen. Two blits used to break that: SetWindowPos copied the old picture to the new origin (the
     // columns jumped by the move) and LVM_SETCOLUMNWIDTH scrolled them back. Freeze the list, move it without copying its
@@ -91,7 +91,10 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
         // repaint only what moved, in the same frame as the list: the navigation pane stays put during a details pane drag,
         // and the pane repaints right away instead of waiting behind the pointer messages
         if prev_nw != nw { RedrawWindow(nav, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW); }
-        if prev_dw != dw && !side.is_null() { RedrawWindow(side, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW); }
+        if prev_dw != rw {
+            if !side.is_null() && dw > 0 { RedrawWindow(side, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW); }
+            if git > 0 { crate::repos::side::redraw(); }
+        }
     }
 }
 

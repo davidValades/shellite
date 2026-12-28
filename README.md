@@ -34,7 +34,7 @@ Click a project to see its README or its branches. Double-click to enter the fol
 
 ![A README with local images, code and links in the side pane](docs/images/repository-readme.png)
 
-The same pane appears inside a project folder. Shellite remembers your choice and shows branches if there is no README.
+The same pane appears inside a project folder. Shellite remembers your choice and shows branches if there is no README. Drag its left edge to resize it, or double-click the edge to restore automatic sizing.
 You can follow links to other Markdown files and go back. Images load from the project, never from the web.
 
 ![The history of a project, with the lines of its branches](docs/images/history.png)

@@ -10,6 +10,7 @@ those who use Shellite: what they will notice, in plain words.
 - Repositories: all your Git projects under `C:\repos` in one list. What has something pending comes first.
 - Click a project to see its README or branches. Double-click to enter the folder, or open it in an editor or terminal.
 - The same pane appears inside a project folder. Shellite remembers your choice and shows branches when there is no README.
+  Drag its left edge to make it wider or narrower; a double-click goes back to the automatic width.
 - Follow links between Markdown files, go back or open the project website. The reader loads pictures from the project only.
 - Under Branches, see pending changes or select a commit to see what it changed. The graph shows where branches split and meet.
 - Looking at a repository never changes it, and never runs a program that came with it.
@@ -51,7 +52,7 @@ those who use Shellite: what they will notice, in plain words.
 - Projects showed nothing with a Git older than 2.45.
 - After installing over a running Shellite, every folder opened slowly until the next sign-in.
 - Windows shows the name and the version of the file manager, under Properties and in the task manager.
-- The file manager and the imported Explorer pin now use the Shellite icon. Your original Windows shortcut stays as it was.
+- The file manager and the imported Explorer pin now use the folder icon with the Rust gear. Your original Windows shortcut stays as it was.
 
 ### Measured
 

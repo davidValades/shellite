@@ -7,7 +7,7 @@ use ui::{fill, text, mix, kept_font, ui_face};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Spot { Commit(usize), Open, Editor, Pick, Terminal, Close, Document(readme::Action) }
+enum Spot { Grip, Commit(usize), Open, Editor, Pick, Terminal, Close, Document(readme::Action) }
 
 /// Whose graph it is.
 struct Subject { path: PathBuf, name: String, branch: String, check: Check, folder: bool }
@@ -83,7 +83,7 @@ pub(crate) fn beside_files(width: i32) -> i32 {
     let dir = ST.with(|s| s.try_borrow().map(|s| s.dir.clone())).unwrap_or_default();
     if project::root().is_some() || holds(&dir) { room(width) } else { 0 }
 }
-fn room(width: i32) -> i32 { if width < sc(760) { 0 } else { (width / 3).clamp(sc(300), sc(400)) } }
+fn room(width: i32) -> i32 { splitter::width(width, true) }
 
 fn subject(p: &Page) -> Option<Subject> {
     if !PANEL.get().is_null() {
@@ -98,11 +98,17 @@ fn subject(p: &Page) -> Option<Subject> {
 }
 
 /// How much of `width` it takes; nothing when the list would get too narrow.
-pub(super) fn width(width: i32) -> i32 { if width < sc(700) { 0 } else { (width * 2 / 5).clamp(sc(310), sc(430)) } }
+pub(super) fn width(width: i32) -> i32 { splitter::width(width, false) }
 pub(crate) fn shown() -> bool { !WINDOW.get().is_null() && unsafe { IsWindowVisible(WINDOW.get()) != 0 } }
+pub(crate) fn dragging() -> bool { splitter::dragging() }
+pub(crate) unsafe fn redraw() {
+    let win = WINDOW.get();
+    if !win.is_null() { RedrawWindow(win, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW); }
+}
 
 pub(super) unsafe fn create(h: HWND) {
     if !WINDOW.get().is_null() { return; }
+    splitter::restore();
     let inst = GetModuleHandleW(ptr::null());
     let class = w("ShelliteRepositorySide");
     RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: class.as_ptr(),
@@ -112,6 +118,7 @@ pub(super) unsafe fn create(h: HWND) {
 pub(super) fn exists() -> bool { !WINDOW.get().is_null() }
 pub(super) fn close() {
     let win = WINDOW.replace(ptr::null_mut());
+    splitter::reset();
     SIDE.with_borrow(|s| s.stop.store(true, Ordering::Relaxed));
     let serial = SIDE.with_borrow(|s| s.serial + 1);
     SIDE.set(Side { serial, ..Default::default() });
@@ -242,6 +249,7 @@ fn buttons(r: RECT) -> [(Spot, RECT); 4] {
      (Spot::Pick, rc(middle.1 - sc(30), top, middle.1, bottom)), (Spot::Terminal, rc(right - last, top, right, bottom))]
 }
 fn hit(r: RECT, x: i32, y: i32) -> Option<Spot> {
+    if splitter::edge(x) { return Some(Spot::Grip); }
     if let Some(b) = buttons(r).iter().find(|b| ui::inside(&b.1, x, y)) { return Some(b.0); }
     if PANEL.get().is_null() && ui::inside(&cross(r), x, y) { return Some(Spot::Close); }
     if y >= r.bottom - foot() { return None; }
@@ -272,9 +280,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     let mut r = RECT::default();
     GetClientRect(h, &mut r);
     let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+    if splitter::mouse(h, m, x, r.right) { return 0; }
     match m {
+        WM_SIZE => { InvalidateRect(h, ptr::null(), 0); }
         WM_PAINT => paint_frame(h, |dc, r| PAGE.with_borrow(|p| SIDE.with_borrow(|s| draw(dc, r, p, s)))),
         WM_ERASEBKGND => return 1,
+        WM_SETCURSOR if (lp & 0xFFFF) as u32 == HTCLIENT && splitter::cursor(h) => return 1,
         WM_SETCURSOR if SIDE.with_borrow(|s| matches!(s.hot, Some(Spot::Document(_)))) => { SetCursor(LoadCursorW(ptr::null_mut(), IDC_HAND)); return 1; }
         WM_TIMER if wp == SOON => { KillTimer(h, SOON); load(false); }
         WM_MOUSEMOVE | ui::WM_MOUSELEAVE => {
@@ -310,7 +321,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         dirty();
                     }
                 }
-                Some(Spot::Document(_)) => {}
+                Some(Spot::Grip | Spot::Document(_)) => {}
                 Some(Spot::Close) => toggle(main),
                 Some(Spot::Open) if folder => project::changes(),
                 Some(Spot::Open) => go(main, path),
@@ -427,6 +438,10 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
         let ink = if main { ink_on(pal().accent) } else { pal().text };
         text(dc, label, rc(b.left + sc(4), b.top, b.right - sc(if spot == Spot::Editor { 0 } else { 4 }), b.bottom), ink, DT_CENTER);
     }
+    let hot = s.hot == Some(Spot::Grip) || splitter::dragging();
+    let mid = r.bottom / 2;
+    let color = if hot { pal().accent } else { mix(bg, pal().text, 0.30) };
+    fill(dc, rc(sc(2), mid - sc(21), sc(5), mid + sc(21)), color, sc(3));
     SelectObject(dc, old);
 }
 
