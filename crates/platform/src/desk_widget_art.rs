@@ -127,7 +127,7 @@ mod tests {
                 assert_eq!(pixels[..4], [0; 4]);
                 let mut partial = false;
                 let mut opaque = 0;
-                for bgra in pixels.chunks_exact(4) {
+                for bgra in pixels.as_chunks::<4>().0 {
                     assert!(bgra[..3].iter().all(|v| *v <= bgra[3]));
                     partial |= (1..255).contains(&bgra[3]);
                     opaque += u32::from(bgra[3] == 255);

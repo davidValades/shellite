@@ -757,7 +757,7 @@ pub(super) fn render(app: &mut App, path: &std::path::Path) -> Result<()> {
         let pixels = image::from_hbitmap(bitmap);
         let _ = DeleteObject(bitmap.into());
         let mut pixels = pixels.ok_or(E_FAIL)?;
-        for p in pixels.bgra.chunks_exact_mut(4) {
+        for p in pixels.bgra.as_chunks_mut::<4>().0 {
             p[3] = 255;
         }
         image::save_png(path, &pixels)
