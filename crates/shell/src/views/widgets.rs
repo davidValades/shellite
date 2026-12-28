@@ -86,10 +86,15 @@ pub fn draw(ui: &mut Ui, w: &What) {
             title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
             big(ui, &mut a, v, tr("in use"));
             // The name is the same in every language, like the command it takes after.
-            ui.button(foot, None, "Clean…", Kind::Primary, Act::Basics).detail = tr("Choose which programs to close").into();
+            let mut buttons = foot;
+            let tasks = buttons.cut_right(42.);
+            buttons.cut_right(8.);
+            ui.button(buttons, None, "Clean…", Kind::Primary, Act::Basics).detail = tr("Choose which programs to close").into();
+            ui.icon_button(tasks, g::SPEED, tr("Task Manager"), Act::TaskManager);
             ui.out.body = Some((a, 34.0 + TOP as f32 * 38.0));
         }
         Island::Cpu => {
+            ui.icon_button(rect(a.right() - 28., a.y - 2., 28., 28.), g::SPEED, tr("Task Manager"), Act::TaskManager);
             title(ui, &mut a, tr("Processor"), "");
             let mut r = a.cut_top(80.0);
             a.cut_top(12.0);

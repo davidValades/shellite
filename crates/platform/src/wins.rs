@@ -439,7 +439,7 @@ pub fn end(pid: u32) -> bool {
 pub fn elevated(pid: u32) -> bool {
     crate::util::query_process(pid).is_none_or(|p| token_elevated(*p))
 }
-fn token_elevated(p: HANDLE) -> bool {
+pub(crate) fn token_elevated(p: HANDLE) -> bool {
     use windows::Win32::Security::*;
     unsafe {
         let mut t = HANDLE::default();

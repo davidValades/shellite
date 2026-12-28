@@ -279,6 +279,30 @@ In `%LOCALAPPDATA%\Shellite` (or the folder in `SMOOTH_HOME`):
 
 Every file is written next to the old one and then swapped in, so a power cut leaves either the old or the new version.
 
+## Task Manager
+
+The bar menu, Start search, the processor and memory panels and Shellite's Win+X menu launch
+`shellite --tasks`. This opens a separate, resizable window without taking over the desktop.
+Ctrl+Shift+Esc still reaches Windows Task Manager even if Shellite fails.
+
+Overview groups processes by executable path when the program has a window on the current desktop.
+Closing an application requests a normal close from the windows in the confirmed snapshot. In Processes,
+ending a task means force-quitting one process, with a separate confirmation and a warning about unsaved work.
+The process handle used to end it must still match its creation time and image path. Elevated, critical and
+protected programs cannot be forced to quit here.
+
+The list shows private committed memory. Read and write are process I/O rates, including non-disk I/O.
+Performance shows system CPU, physical memory, the busiest fixed disk and traffic on the default network interface.
+The graphs keep a minute of samples. A dash means a reading is unavailable or still needs a second sample.
+Ctrl+F focuses the filter, F5 pauses or resumes sampling and Escape leaves a detail view.
+Only one sample can be in flight. Minimising, hiding, pausing and opening a detail view stop the timer.
+
+Run `cargo run --locked -p smooth-platform --example verify_tasks -- <shellite.exe>` on Windows to exercise
+UI Automation and measure the minimised process on a private desktop. The test only ends its own disposable child.
+The [dark overview](images/tasks.png) and [light performance view](images/tasks-performance.png) use sample data.
+Render these views with `--render tasks` and `--render tasks-performance`. The other views are
+`tasks-processes` and `tasks-detail`.
+
 ## Trying things
 
 - `shellite --try` starts beside the taskbar and takes no keys.

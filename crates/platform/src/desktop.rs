@@ -508,6 +508,13 @@ pub fn run_box() {
 pub fn project() {
     util::run("DisplaySwitch.exe", "", false);
 }
+/// A separate process so closing the monitor can never close the desktop.
+pub fn task_manager() {
+    if std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--tasks").spawn()).is_err() {
+        util::open("taskmgr.exe");
+    }
+}
+
 /// Win+X: the way to the tools of Windows. `names` are what to call them, in the order of `TOOLS`.
 pub const TOOLS: usize = 8;
 pub fn tools(names: [String; TOOLS]) {
@@ -544,7 +551,9 @@ pub fn tools(names: [String; TOOLS]) {
         shellite_look::menu::closed();
         let _ = DestroyMenu(m);
         let _ = DestroyWindow(h);
-        if let Some((program, args, admin)) = c.checked_sub(1).and_then(|i| to.get(i)) {
+        if c == 3 {
+            task_manager();
+        } else if let Some((program, args, admin)) = c.checked_sub(1).and_then(|i| to.get(i)) {
             if !util::run(program, args, *admin) && *program == "wt.exe" {
                 // Not everybody has the new one.
                 util::run("powershell.exe", args, *admin);

@@ -88,6 +88,23 @@ pub fn read(owner: isize) -> Option<Clip> {
     read_changed(owner, &mut 0)
 }
 
+/// A short paste into the task manager's search field must not decode pictures
+/// or enumerate files. Read at most the requested number of UTF-16 code units.
+pub fn paste_text(owner: isize, limit: usize) -> Option<String> {
+    unsafe {
+        let _open = Open::new(owner)?;
+        let data = HGLOBAL(GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?.0);
+        let ptr = GlobalLock(data) as *const u16;
+        if ptr.is_null() {
+            return None;
+        }
+        let len = (GlobalSize(data) / 2).min(limit);
+        let text = crate::util::text(std::slice::from_raw_parts(ptr, len));
+        let _ = GlobalUnlock(data);
+        Some(text)
+    }
+}
+
 /// Several notifications may refer to the same clipboard contents. Check while
 /// open, before copying or decoding a potentially large bitmap. Zero is unknown.
 pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {

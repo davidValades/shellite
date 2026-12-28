@@ -41,6 +41,9 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
+        if matches!(name, "tasks" | "tasks-processes" | "tasks-performance" | "tasks-detail") {
+            return crate::monitor::render(&gfx, name, args.get(1).map_or("tasks.png", String::as_str), scale, st.pal);
+        }
         if name == "icon-motion" {
             return icon_motion(&gfx, args.get(1).map_or(".", String::as_str), scale, has("calm"));
         }

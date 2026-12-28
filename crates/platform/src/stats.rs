@@ -14,6 +14,8 @@ use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::IO::DeviceIoControl;
 
+pub mod monitor;
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Disk {
     pub letter: char,

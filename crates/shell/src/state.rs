@@ -224,6 +224,7 @@ pub enum Act {
     TrayMenu(usize),
     Wallpaper(String),
     ScreenDay(i64),
+    TaskManager,
     Url(String),
     Reveal(String),
     Copy(String),

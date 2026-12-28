@@ -183,6 +183,18 @@ pub fn focused(a: &App) {
     }
 }
 /// The window is about to go.
+pub fn task_window(win: isize, origin: (i32, i32), items: impl Iterator<Item = (usize, Rect, String, Option<String>, bool)>) {
+    let mut out = Snap { origin, ..Snap::default() };
+    for (id, r, name, text, focus) in items {
+        if focus {
+            out.focus = id;
+        }
+        let role = Some(if text.is_some() { Role::Field } else { Role::Button });
+        out.nodes.push(Node { id, parent: 0, name, role, r, value: 0., text, secret: false, hidden: false });
+    }
+    SNAPS.with_borrow_mut(|s| s.insert(win, Rc::new(out)));
+}
+
 pub fn forget(win: isize) {
     if SNAPS.with_borrow_mut(|s| s.remove(&win)).is_some() {
         unsafe {

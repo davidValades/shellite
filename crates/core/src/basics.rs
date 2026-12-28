@@ -33,7 +33,7 @@ fn filename(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or("")
 }
 
-fn protected(exe: &str, windows: &str) -> bool {
+pub(crate) fn protected(exe: &str, windows: &str) -> bool {
     exe.is_empty()
         || windows.is_empty()
         || exe.starts_with(windows)

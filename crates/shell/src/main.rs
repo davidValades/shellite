@@ -12,6 +12,7 @@ mod input;
 mod install;
 mod jobs;
 mod layout;
+mod monitor;
 mod overlay;
 mod pick;
 mod render;
@@ -33,6 +34,7 @@ use windows::Win32::UI::HiDpi::*;
 const HELP: &str = "shellite [option]
   (nothing)     start, or open the settings of the running copy
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
+  --tasks       open the standalone Shellite Task Manager
   --quit        end the running copy
   --restore     bring the Windows taskbar back
   --install [--desktop]   copy to your programs, with a shortcut; also take the place of Explorer, now and when signing in
@@ -71,6 +73,7 @@ fn main() {
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
         "" | "--try" => run(first == "--try"),
+        "--tasks" => end(monitor::run()),
         "--shell" => std::process::exit(alone::watch(false)),
         entry::SIGN_IN => std::process::exit(alone::watch(true)),
         "--desktop" => {

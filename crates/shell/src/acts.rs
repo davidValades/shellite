@@ -354,6 +354,11 @@ impl App {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
+            Act::TaskManager => {
+                self.expect();
+                self.close(false);
+                util::thread("task manager", smooth_platform::desktop::task_manager);
+            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
