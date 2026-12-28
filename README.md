@@ -29,14 +29,18 @@ island for temperatures and fans; turn it on under *Settings → Bar → Islands
 
 ![The list of projects, with the branches of the selected one beside it](docs/images/repositories.png)
 
-*Repositories* in the left pane shows every project under `C:\repos`. What has something pending comes first: changes, commits to push
-or to pull. One click shows the branches of a project. Two clicks go in, and it opens in your editor or a terminal from there.
-Shellite finds the editors you have, and you can pick any other program.
+*Repositories* lists the projects under `C:\repos`. Projects with local changes or commits to push or pull come first.
+Click a project to see its README or its branches. Double-click to enter the folder, or open it in your editor or a terminal.
+
+![A README with local images, code and links in the side pane](docs/images/repository-readme.png)
+
+The same pane appears inside a project folder. Shellite remembers your choice and shows branches if there is no README.
+You can follow links to other Markdown files and go back. Images load from the project, never from the web.
 
 ![The history of a project, with the lines of its branches](docs/images/history.png)
 
-It does not matter how you got there: a folder of a Git project opens like any other, with its branches on the right. *Changes* below
-them shows what is different, and a click on a commit what it did. The cross puts the branches away, *… → Git pane* brings them back.
+Under *Branches*, select *Changes* to see pending edits or a commit to see what it changed.
+The cross hides the pane. *… → Git pane* brings it back.
 Git itself does the reading, in the background. Looking changes nothing, and it runs no hooks or filters that came with a repository.
 
 ![What changed in a file, line by line](docs/images/changes.png)
@@ -46,33 +50,33 @@ Git itself does the reading, in the background. Looking changes nothing, and it 
 
 ## Measured
 
-The same steps on the same computer, first with Windows as it comes, then with each big version of Shellite. Medians. Lower is better.
-The last column compares the newest one with Windows.
+On 28 December 2026 we tested Windows Explorer and a 0.2.0 build, then Shellite 0.1.1 on the same PC.
+The table shows medians. Lower is better. **The 0.2.0 build predates the README reader and the final folder icon.**
+Its memory figures exclude the cost of the new reader.
 
-| | Windows | Shellite 0.1 | |
-|---|---|---|---|
-| Copy 2,000 small files (20 KB each) | 11.3 s | **0.52 s** | 22× |
-| Copy one 1 GB file | 0.28 s | **0.25 s** | 1.1× |
-| "Show in folder" from another program | 0.57 s | **0.17 s** | 3.4× |
-| Open a folder, until it is complete | 466 ms | **158 ms** | 3.0× |
-| Open a folder with thousands of files | 489 ms | **190 ms** | 2.6× |
-| Memory of the shell, at rest | 142 MB | **58 MB** | 2.5× |
-| Memory of the shell, after opening 20 folders | 437 MB | **63 MB** | 6.9× |
-| Start answers the Windows key | 102 ms | 101 ms | same |
-| Start stands still | **238 ms** | 600 ms | our animation is longer |
-| A program starts | 607 ms | 551 ms | up to the program |
-| Processor at rest, of one core | **0.4 %** | 0.7 % | |
+| Test | Windows | Shellite 0.1.1 | Shellite 0.2.0 (before reader) |
+|---|---:|---:|---:|
+| Open `Windows\Web` | 590 ms | 176 ms | **131 ms** |
+| Open `Windows\System32` | 657 ms | **210 ms** | 217.5 ms |
+| Show in folder | 708 ms | **207.5 ms** | 229 ms |
+| Open Start | **229 ms** | 261 ms | 260.5 ms |
+| Launch Character Map | 894 ms | **804.5 ms** | 827.5 ms |
+| Copy 1 GiB | 290.5 ms | 245.5 ms | **245 ms** |
+| Copy 2,000 files of 20 KiB each | 13,919.5 ms | 584 ms | **545.5 ms** |
+| Idle private working set | 66.8 MiB | 57.0 MiB | **56.2 MiB** |
+| Idle CPU, share of one core | **0.0050%** | 0.0316% | 0.0283% |
 
-Memory is `explorer.exe` against `shellite.exe`, `shellite-files.exe` and the part of Windows that runs Store apps
-(`ShellAppRuntime.exe`). Start, Search and other parts of Windows stay loaded in both cases and are not counted. The copies were
-pasted with <kbd>Ctrl</kbd>+<kbd>V</kbd>, from and to the same disk, with the source already in memory.
+Folders opened faster with both versions of Shellite. Windows opened Start sooner and used less CPU at rest.
+We timed eight openings per case and four runs each for *Show in folder* and each copy. Opening times run to the last
+significant visual change. Copies used a warm cache on the same drive and finished when counts, sizes and timestamps matched.
+We repeated the 0.2.0 copies after the first series failed to focus the destination window. That repeat used the installed profile.
+The other Shellite tests used temporary profiles. We did not check physical writes or compare file contents byte by byte.
 
-Ryzen 7 PRO 6850U, 32 GB, NVMe, Windows 11 build 26300, one 1440p screen, 27 December 2026.
-[`bench/bench.ps1`](bench/bench.ps1) is what measured it. Run it on yours and tell us, also when Windows wins.
+Idle figures cover three 60-second intervals with no input. They include `explorer.exe`, `shellite.exe`, `shellite-files.exe`
+and `ShellAppRuntime.exe` when running. They exclude Start, Search and widgets. We repeated the 0.1.1 idle run after closing
+leftover test windows. We did not measure navigation inside an open window or compare memory after opening 20 folders.
 
-The table is from 0.1.0. Repositories did not make folders slower: opened in turns with 0.1.1 on the same day, a folder took
-0.16 s with both and one with thousands of files 0.26 s against 0.27 s. The computer was busier than for the table, so those
-numbers only compare with each other.
+The [benchmark script](bench/bench.ps1) describes the tests. The repository timings below are from a separate run.
 
 | Repositories | |
 |---|---|

@@ -8,11 +8,10 @@ those who use Shellite: what they will notice, in plain words.
 ### New
 
 - Repositories: all your Git projects under `C:\repos` in one list. What has something pending comes first.
-- One click on a project shows its branches beside the list, two clicks go in. It opens in the editor you choose, or in a terminal.
-- A folder of a Git project opens like any other, with its branches on the right, however you got there.
-- From there one click shows what has changed, or a commit. The history shows where branches part and where they meet.
-- The README of a project is there too, in the same place as its branches: pick either, and that is what the next one shows. A button
-  opens its page on GitHub, GitLab or wherever it lives. Pictures of the internet are not fetched.
+- Click a project to see its README or branches. Double-click to enter the folder, or open it in an editor or terminal.
+- The same pane appears inside a project folder. Shellite remembers your choice and shows branches when there is no README.
+- Follow links between Markdown files, go back or open the project website. The reader loads pictures from the project only.
+- Under Branches, see pending changes or select a commit to see what it changed. The graph shows where branches split and meet.
 - Looking at a repository never changes it, and never runs a program that came with it.
 - Several desktops when Shellite is your desktop: `Win`+`Ctrl`+`D` makes one, `Win`+`Ctrl`+`←` and `→` switch, `Win`+`Ctrl`+`F4` closes
   the one you are on and hands its windows to its neighbour. `Win`+`Tab` shows the windows of the one you are on.
@@ -52,6 +51,14 @@ those who use Shellite: what they will notice, in plain words.
 - Projects showed nothing with a Git older than 2.45.
 - After installing over a running Shellite, every folder opened slowly until the next sign-in.
 - Windows shows the name and the version of the file manager, under Properties and in the task manager.
+- The file manager and the imported Explorer pin now use the Shellite icon. Your original Windows shortcut stays as it was.
+
+### Measured
+
+On one PC, the 0.2.0 build opened `Windows\Web` in 131 ms against 590 ms for Windows Explorer. At rest it used 56.2 MiB
+of private working memory against 66.8 MiB. Windows opened Start sooner (229 vs 260.5 ms) and used less CPU at rest
+(0.0050% vs 0.0283% of one core). These medians predate the README reader and the final icon. Both READMEs give the
+full comparison with Windows and 0.1.1. The reader's 5% memory target remains unverified.
 
 ## 0.1.1
 
