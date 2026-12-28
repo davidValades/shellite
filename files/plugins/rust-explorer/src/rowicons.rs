@@ -66,6 +66,17 @@ fn base_icon(is_dir: bool) -> i32 {
     icon
 }
 
+/// Let Windows decode the two placeholders while the spare window is still hidden.
+/// The shared image list owns the originals. Discard only the copies returned here.
+pub(super) fn prepare_placeholders() {
+    let images = ui::small_icons();
+    if images == 0 { return; }
+    for folder in [false, true] {
+        let icon = unsafe { ImageList_GetIcon(images as _, base_icon(folder), ILD_TRANSPARENT) };
+        if !icon.is_null() { unsafe { DestroyIcon(icon); } }
+    }
+}
+
 /// Cache-only lookup of the plain folder or generic file system icon (never calls `SHGetFileInfoW`).
 pub(crate) fn cached_base_icon(is_dir: bool) -> Option<i32> {
     let key = if is_dir { "\\" } else { "" };

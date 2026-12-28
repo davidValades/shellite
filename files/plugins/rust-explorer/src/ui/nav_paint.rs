@@ -134,6 +134,7 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
     let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
     match m {
         WM_PAINT => paint_nav(h),
+        crate::wm::WM_PORTABLE_READY => portable_ready(h, wp != 0),
         WM_ERASEBKGND => return 1,
         WM_DESTROY => stop_nav_anim(h),
         WM_TIMER if wp == 4 => { InvalidateRect(h, ptr::null(), 0); }

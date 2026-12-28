@@ -108,8 +108,18 @@ fn shell_enumeration_keeps_partial_batches_and_restarts_on_failure() {
     }
 }
 
+/// Probe on a dedicated STA. Never send shell objects to another apartment.
+pub fn has_portable_devices() -> bool {
+    unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() { return false; }
+        let found = !portable_devices(false).is_empty();
+        CoUninitialize();
+        found
+    }
+}
+
 /// The devices under This PC that are not drives (no file-system path): phones, cameras, media players.
-pub fn portable_devices() -> Vec<String> {
+fn portable_devices(cache: bool) -> Vec<String> {
     unsafe {
         let Ok(pc) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, None) else { return vec![] };
         children(&pc).unwrap_or_default().iter().filter_map(|it| {
@@ -120,7 +130,7 @@ pub fn portable_devices() -> Vec<String> {
             let parse = name_of(it, SIGDN_DESKTOPABSOLUTEPARSING)?;
             if !parse.contains(r"\\?\") { return None; } // device paths (\\?\usb#..., \\?\swd#wpdbusenum#...), not shell folders like Network
             let shown = name_of(it, SIGDN_NORMALDISPLAY)?;
-            ITEMS.with_borrow_mut(|m| m.insert(PathBuf::from(PORTABLE).join(&shown), it.clone()));
+            if cache { ITEMS.with_borrow_mut(|m| m.insert(PathBuf::from(PORTABLE).join(&shown), it.clone())); }
             Some(shown)
         }).collect()
     }
@@ -129,9 +139,9 @@ pub fn portable_devices() -> Vec<String> {
 /// The rows of a portable-device folder: (name, is folder). None when the device is gone.
 pub fn portable_rows(dir: &PathBuf) -> Option<Vec<(String, bool)>> {
     if dir.as_os_str() == PORTABLE {
-        return Some(portable_devices().into_iter().map(|n| (n, true)).collect());
+        return Some(portable_devices(true).into_iter().map(|n| (n, true)).collect());
     }
-    let it = ITEMS.with_borrow(|m| m.get(dir).cloned()).or_else(|| { portable_devices(); ITEMS.with_borrow(|m| m.get(dir).cloned()) })?;
+    let it = ITEMS.with_borrow(|m| m.get(dir).cloned()).or_else(|| { portable_devices(true); ITEMS.with_borrow(|m| m.get(dir).cloned()) })?;
     unsafe {
         Some(children(&it)?.iter().filter_map(|c| {
             let shown = name_of(c, SIGDN_NORMALDISPLAY)?;

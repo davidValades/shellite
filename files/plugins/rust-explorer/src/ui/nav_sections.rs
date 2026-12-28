@@ -88,9 +88,8 @@ pub fn nav_init(h: HWND) {
         for d in wsl_distros() {
             v.push(NavItem { path: PathBuf::from(format!(r"\\wsl.localhost\{d}\")), title: d, glyph: "\u{E756}", cap: None, sec: None });
         }
-        if !crate::sh::portable_devices().is_empty() {
-            v.push(NavItem { title: crate::sh::PORTABLE.into(), path: PathBuf::from(crate::sh::PORTABLE), glyph: "\u{E8EA}", cap: None, sec: None }); // cell phone glyph
-        }
+        if HAS_PORTABLE.get() { v.push(portable_row()); }
+        scan_portable(h);
         v.push(NavItem { title: t!("Подключить сетевой диск…", "Map network drive…", ar: "تعيين محرك أقراص الشبكة…", ja: "ネットワーク ドライブの割り当て…", pt: "Mapear unidade de rede…", zh: "映射网络驱动器…", es: "Conectar a unidad de red…", fr: "Connecter un lecteur réseau…", ko: "네트워크 드라이브 연결…", tw: "連線網路磁碟機…", uk: "Підключити мережевий диск…", de: "Netzlaufwerk verbinden…", pl: "Mapuj dysk sieciowy…").into(), path: PathBuf::from(MAPDRIVE), glyph: "\u{E710}", cap: None, sec: None });
     }
     set_drives(drives);
@@ -99,9 +98,85 @@ pub fn nav_init(h: HWND) {
     NAV.with_borrow_mut(|n| *n = v);
 }
 
+fn portable_row() -> NavItem {
+    NavItem { title: crate::sh::PORTABLE.into(), path: PathBuf::from(crate::sh::PORTABLE), glyph: "\u{E8EA}", cap: None, sec: None }
+}
+
+// Keep the previous answer during refresh. Several device notifications during one
+// scan need only one more pass, and an obsolete answer must not move any rows.
+thread_local! {
+    static HAS_PORTABLE: Cell<bool> = const { Cell::new(false) };
+    static SCANNING: Cell<bool> = const { Cell::new(false) };
+    static RESCAN: Cell<bool> = const { Cell::new(false) };
+}
+
+fn scan_portable(h: HWND) {
+    if SCANNING.replace(true) { RESCAN.set(true); return; }
+    let pane = h as isize;
+    if std::thread::Builder::new().spawn(move || {
+        let found = crate::sh::has_portable_devices();
+        unsafe { PostMessageW(pane as HWND, crate::wm::WM_PORTABLE_READY, found as usize, 0); }
+    }).is_err() { SCANNING.set(false); }
+}
+
+pub(super) fn portable_ready(h: HWND, found: bool) {
+    if !SCANNING.replace(false) { return; }
+    let again = RESCAN.replace(false);
+    if section_folded(Section::Network) { return; }
+    if again { return scan_portable(h); }
+    if HAS_PORTABLE.replace(found) == found { return; }
+    cancel_nav_drag();
+    NAVHOT.set(-1);
+    NAV.with_borrow_mut(|rows| {
+        if found {
+            if let Some(i) = rows.iter().position(|r| r.path.as_os_str() == MAPDRIVE) { rows.insert(i, portable_row()); }
+        } else {
+            rows.retain(|r| r.path.as_os_str() != crate::sh::PORTABLE);
+        }
+    });
+    nav_dirty();
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Section, section_folded, set_section_folded};
+    use super::*;
+
+    #[test]
+    fn portable_result_only_updates_an_expanded_network_section() {
+        let mut map = portable_row();
+        map.path = MAPDRIVE.into();
+        NAV.set(vec![map]);
+        let h = ptr::null_mut();
+        SCANNING.set(true);
+        set_section_folded(Section::Network, true);
+        portable_ready(h, true);
+        assert!(!SCANNING.get() && !HAS_PORTABLE.get());
+        set_section_folded(Section::Network, false);
+        for _ in 0..2 {
+            SCANNING.set(true);
+            portable_ready(h, true);
+            NAV.with_borrow(|rows| {
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0].path.as_os_str(), crate::sh::PORTABLE);
+                assert_eq!(rows[1].path.as_os_str(), MAPDRIVE);
+            });
+        }
+        SCANNING.set(true);
+        portable_ready(h, false);
+        NAV.with_borrow(|rows| assert_eq!(rows.len(), 1));
+        NAV.take();
+    }
+
+    #[test]
+    fn device_notifications_coalesce_while_a_probe_is_running() {
+        SCANNING.set(true);
+        for _ in 0..10 { scan_portable(ptr::null_mut()); }
+        assert!(SCANNING.get() && RESCAN.get());
+        set_section_folded(Section::Network, true);
+        portable_ready(ptr::null_mut(), true);
+        assert!(!SCANNING.get() && !RESCAN.get());
+        set_section_folded(Section::Network, false);
+    }
 
     #[test]
     fn sections_fold_independently() {

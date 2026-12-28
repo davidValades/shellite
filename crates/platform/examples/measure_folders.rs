@@ -1,6 +1,8 @@
 //! Compare release binaries against the same local files on a private Windows desktop.
 //! cargo run -p smooth-platform --example measure_folders -- <before.exe> <after.exe>
 //! Add --open-only before the paths for a longer series without idle or edit checks.
+//! Timings are cumulative from the request. Process I/O counters include non-disk activity.
+//! The full run samples the hidden spare separately, then checks Back after the idle and file-change tests.
 use std::{
     fs,
     path::Path,
@@ -27,7 +29,7 @@ fn until<T>(check: impl Fn() -> Option<T>) -> T {
     }
 }
 
-fn metrics(process: HANDLE) -> (u64, u64, usize) {
+fn metrics(process: HANDLE) -> (u64, IO_COUNTERS, usize) {
     unsafe {
         let mut io = IO_COUNTERS::default();
         GetProcessIoCounters(process, &mut io).unwrap();
@@ -37,7 +39,7 @@ fn metrics(process: HANDLE) -> (u64, u64, usize) {
         let mut user = FILETIME::default();
         GetProcessTimes(process, &mut FILETIME::default(), &mut FILETIME::default(), &mut kernel, &mut user).unwrap();
         let ticks = |v: FILETIME| ((v.dwHighDateTime as u64) << 32) + v.dwLowDateTime as u64;
-        (ticks(kernel) + ticks(user), io.OtherOperationCount, memory.PrivateUsage)
+        (ticks(kernel) + ticks(user), io, memory.PrivateUsage)
     }
 }
 
@@ -75,12 +77,25 @@ fn run(exe: &str, desk: &str, folder: &Path, count: usize, idle: bool, warm: boo
             pi
         };
         let spare = warm.then(|| {
+            let started = Instant::now();
             let pi = launch("--ahead");
-            until(|| FindWindowW(w!("ShelliteFilesAhead"), None).ok());
+            until(|| {
+                let h = FindWindowW(w!("ShelliteFilesAhead"), None).ok()?;
+                let mut owner = 0;
+                GetWindowThreadProcessId(h, Some(&mut owner));
+                (owner == pi.dwProcessId).then_some(())
+            });
+            let ready = started.elapsed().as_secs_f64() * 1000.0;
+            if idle {
+                sleep(Duration::from_secs(5));
+                let (_, _, bytes) = metrics(pi.hProcess);
+                println!("{exe} spare_ready_ms={ready:.2} spare_private_bytes={bytes}");
+            }
             pi
         });
         let start = Instant::now();
         let request = launch(&format!("\"{}\" --new-window", folder.display()));
+        let resumed = start.elapsed().as_secs_f64() * 1000.0;
         let pi = spare.unwrap_or(request);
         let win = until(|| {
             let mut last = None;
@@ -94,6 +109,7 @@ fn run(exe: &str, desk: &str, folder: &Path, count: usize, idle: bool, warm: boo
             }
             None
         });
+        let window = start.elapsed().as_secs_f64() * 1000.0;
         let list = until(|| {
             let mut last = None;
             while let Ok(h) = FindWindowExW(Some(win), last, w!("SysListView32"), None) {
@@ -107,17 +123,24 @@ fn run(exe: &str, desk: &str, folder: &Path, count: usize, idle: bool, warm: boo
         let rows = || SendMessageW(list, 0x1004, None, None).0 as usize;
         until(|| (rows() == count).then_some(()));
         let opened = start.elapsed().as_secs_f64() * 1000.0;
-        println!("{exe} files={count} warm={warm} visible_ms={opened:.2}");
+        println!("{exe} files={count} warm={warm} visible_ms={opened:.2} resumed_ms={resumed:.2} window_ms={window:.2}");
         if warm {
             CloseHandle(request.hThread).unwrap();
             CloseHandle(request.hProcess).unwrap();
         }
         if idle {
             sleep(Duration::from_secs(5));
-            let (time, ops, _) = metrics(pi.hProcess);
+            let (time, before, _) = metrics(pi.hProcess);
             sleep(Duration::from_secs(12));
             let (end, after, bytes) = metrics(pi.hProcess);
-            println!("idle_12s cpu_ms={:.2} other_io={} private_mib={:.2}", (end - time) as f64 / 10000.0, after - ops, bytes as f64 / 1048576.0);
+            println!(
+                "idle_12s cpu_ms={:.2} other_io={} private_mib={:.2} private_bytes={bytes} read_ops={} write_ops={}",
+                (end - time) as f64 / 10000.0,
+                after.OtherOperationCount - before.OtherOperationCount,
+                bytes as f64 / 1048576.0,
+                after.ReadOperationCount - before.ReadOperationCount,
+                after.WriteOperationCount - before.WriteOperationCount,
+            );
             let extra = folder.join("added.txt");
             let change = Instant::now();
             fs::write(&extra, "new").unwrap();
@@ -125,6 +148,21 @@ fn run(exe: &str, desk: &str, folder: &Path, count: usize, idle: bool, warm: boo
             println!("added_ms={}", change.elapsed().as_millis());
             fs::remove_file(extra).unwrap();
             until(|| (rows() == count).then_some(()));
+
+            // Go up and back inside the same window. Require both the expected folder and the list.
+            let showing = |dir: &Path| {
+                let mut title = [0u16; 512];
+                let n = GetWindowTextW(win, &mut title);
+                String::from_utf16_lossy(&title[..n as usize]).eq_ignore_ascii_case(&dir.to_string_lossy())
+            };
+            for _ in 0..8 {
+                PostMessageW(Some(win), WM_APP + 4, WPARAM(6), LPARAM(0)).unwrap();
+                until(|| (showing(folder.parent().unwrap()) && rows() != count).then_some(()));
+                let back = Instant::now();
+                PostMessageW(Some(win), WM_APP + 4, WPARAM(4), LPARAM(0)).unwrap();
+                until(|| (showing(folder) && rows() == count).then_some(()));
+                println!("back_ms={:.2}", back.elapsed().as_secs_f64() * 1000.0);
+            }
         }
         PostMessageW(Some(win), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
         assert_eq!(WaitForSingleObject(pi.hProcess, 5000), WAIT_OBJECT_0);

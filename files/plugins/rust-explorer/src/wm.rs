@@ -54,6 +54,8 @@ pub(crate) const WM_DROP_TRANSFER: u32 = WM_APP + 55; // OLE IDropTarget::Drop -
 
 pub(crate) const WM_SIZE_OPTIONS: u32 = WM_APP + 57; // another Explorer window changed the size cache settings
 pub(crate) const WM_SIZE_RESULTS: u32 = WM_APP + 58; // a batch of folder sizes is ready for this generation
+pub(crate) const WM_PORTABLE_READY: u32 = WM_APP + 59; // device discovery -> navigation pane
+pub(crate) const WM_SHELL_LOCATIONS: u32 = WM_APP + 60; // initial folder identifiers -> UI
 
 /// Typed handle for a `WM_APP` message whose `WPARAM` carries an owned `Box<T>`.
 pub(crate) struct Msg<T> {
@@ -101,6 +103,7 @@ impl<T> Msg<T> {
 
 pub(crate) const JOB: Msg<crate::jobs::JobDone> = Msg::new(WM_JOB);
 pub(crate) const SHELL_SELECT: Msg<PathBuf> = Msg::new(WM_SHELL_SELECT);
+pub(crate) const SHELL_LOCATIONS: Msg<crate::shellwin::Locations> = Msg::new(WM_SHELL_LOCATIONS);
 pub(crate) const DIRSIZE: Msg<(u32, String, u64, u64)> = Msg::new(WM_DIRSIZE);
 pub(crate) const SELECT: Msg<String> = Msg::new(WM_SELECT);
 pub(crate) const TAB: Msg<String> = Msg::new(WM_TAB);
@@ -191,6 +194,8 @@ mod tests {
             ("WM_THUMB_ICON", WM_THUMB_ICON),
             ("WM_SIZE_OPTIONS", WM_SIZE_OPTIONS),
             ("WM_SIZE_RESULTS", WM_SIZE_RESULTS),
+            ("WM_PORTABLE_READY", WM_PORTABLE_READY),
+            ("WM_SHELL_LOCATIONS", WM_SHELL_LOCATIONS),
         ];
         let mut seen = HashSet::new();
         for &(name, id) in ids {

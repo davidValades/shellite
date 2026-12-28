@@ -41,7 +41,7 @@ pub(super) struct Viewer {
 }
 
 fn tokenize(s: &str) -> Vec<(&str, usize, usize)> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(s.len().min(24));
     let mut chars = s.char_indices().skip(1).peekable();
     let mut index = 1usize;
     while let Some(&(byte, ch)) = chars.peek() {
@@ -80,18 +80,19 @@ fn merge_spans(tokens: &[(&str, usize, usize)], kept: &[bool]) -> Vec<(usize, us
 }
 
 fn diff_pair(old_text: &str, new_text: &str) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+    const LIMIT: usize = 512;
     if old_text.len() > 1024 || new_text.len() > 1024 { return (Vec::new(), Vec::new()); }
-    if old_text.chars().count() > 512 || new_text.chars().count() > 512 { return (Vec::new(), Vec::new()); }
+    if old_text.chars().count() > LIMIT || new_text.chars().count() > LIMIT { return (Vec::new(), Vec::new()); }
     let (ot, nt) = (tokenize(old_text), tokenize(new_text));
     let prefix = ot.iter().zip(&nt).take_while(|(a, b)| a.0 == b.0).count();
     let suffix = ot[prefix..].iter().rev().zip(nt[prefix..].iter().rev()).take_while(|(a, b)| a.0 == b.0).count();
     let (om, nm) = (&ot[prefix..ot.len() - suffix], &nt[prefix..nt.len() - suffix]);
     if om.is_empty() && nm.is_empty() { return (Vec::new(), Vec::new()); }
-    let (mut ko, mut kn) = (vec![true; ot.len()], vec![true; nt.len()]);
-    for flag in &mut ko[prefix..ot.len() - suffix] { *flag = false; }
-    for flag in &mut kn[prefix..nt.len() - suffix] { *flag = false; }
-    if om.len() * nm.len() <= 4096 {
-        let (m, n) = (om.len(), nm.len());
+    // Only the middle can change. One flag per token fits in the line limit above.
+    let (mut ko, mut kn) = ([false; LIMIT], [false; LIMIT]);
+    let (m, n) = (om.len(), nm.len());
+    // A lone replacement cannot match after the common ends have been stripped.
+    if (2..=4096).contains(&(m * n)) {
         let mut dp = vec![0u16; (m + 1) * (n + 1)];
         for i in (0..m).rev() {
             for j in (0..n).rev() {
@@ -101,16 +102,22 @@ fn diff_pair(old_text: &str, new_text: &str) -> (Vec<(usize, usize)>, Vec<(usize
         }
         let (mut i, mut j) = (0, 0);
         while i < m && j < n {
-            if om[i].0 == nm[j].0 { ko[prefix + i] = true; kn[prefix + j] = true; i += 1; j += 1; }
+            if om[i].0 == nm[j].0 { ko[i] = true; kn[j] = true; i += 1; j += 1; }
             else if dp[(i + 1) * (n + 1) + j] >= dp[i * (n + 1) + j + 1] { i += 1; }
             else { j += 1; }
         }
     }
-    let weight = |t: &str| t.chars().filter(|c| !c.is_whitespace()).count();
-    let total: usize = ot.iter().chain(&nt).map(|t| weight(t.0)).sum();
-    let shared: usize = ot.iter().zip(&ko).chain(nt.iter().zip(&kn)).filter(|&(_, &k)| k).map(|(t, _)| weight(t.0)).sum();
-    if total > 0 && shared * 100 < total * 35 { return (Vec::new(), Vec::new()); }
-    (merge_spans(&ot, &ko), merge_spans(&nt, &kn))
+    // A token is either entirely whitespace or contains none. Its offsets count characters.
+    let weight = |&(word, start, end): &(&str, usize, usize)| if word.starts_with(char::is_whitespace) { 0 } else { end - start };
+    let mut shared = 2 * ot[..prefix].iter().chain(&ot[ot.len() - suffix..]).map(weight).sum::<usize>();
+    let mut total = shared;
+    for (token, &kept) in om.iter().zip(&ko).chain(nm.iter().zip(&kn)) {
+        let count = weight(token);
+        total += count;
+        if kept { shared += count; }
+    }
+    if shared * 100 < total * 35 { return (Vec::new(), Vec::new()); }
+    (merge_spans(om, &ko), merge_spans(nm, &kn))
 }
 
 pub(super) fn mark_intraline(lines: &mut [Line]) {
@@ -757,6 +764,16 @@ mod tests {
 
     fn line(text: &str, old: Option<u32>, new: Option<u32>, file: bool) -> Line {
         Line { text: text.into(), old, new, file, spans: Vec::new() }
+    }
+
+    #[test]
+    fn intraline_keeps_unicode_offsets_and_handles_empty_sides() {
+        assert_eq!(diff_pair("-café gris.", "+café azul."), (vec![(6, 10)], vec![(6, 10)]));
+        assert_eq!(diff_pair("-café.", "+café!."), (vec![], vec![(5, 6)]));
+        assert_eq!(diff_pair("-café!.", "+café."), (vec![(5, 6)], vec![]));
+        assert_eq!(diff_pair("-\u{2003}a", "+\u{2003}b"), (vec![], vec![]));
+        let prefix = ".".repeat(510);
+        assert_eq!(diff_pair(&format!("-{prefix}x"), &format!("+{prefix}y")), (vec![(511, 512)], vec![(511, 512)]));
     }
 
     #[test]

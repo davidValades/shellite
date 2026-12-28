@@ -26,7 +26,7 @@ pub(crate) fn norm_dir_key(s: &str) -> String {
     else { trimmed.to_string() }
 }
 
-fn pidl_variant(dir: &Path, desktop_pidl: bool) -> Option<VARIANT> {
+fn with_pidl<T>(dir: &Path, desktop_pidl: bool, use_bytes: impl FnOnce(&[u8]) -> T) -> Option<T> {
     unsafe {
         let mut pidl = std::ptr::null_mut();
         if desktop_pidl {
@@ -42,15 +42,28 @@ fn pidl_variant(dir: &Path, desktop_pidl: bool) -> Option<VARIANT> {
             let name = wide(dir.as_os_str());
             SHParseDisplayName(PCWSTR(name.as_ptr()), None, &mut pidl, 0, None).ok()?;
         }
-        let variant = InitVariantFromBuffer(pidl as *const c_void, ILGetSize(Some(pidl))).ok();
+        if pidl.is_null() { return None; }
+        let result = use_bytes(std::slice::from_raw_parts(pidl.cast::<u8>(), ILGetSize(Some(pidl)) as usize));
         CoTaskMemFree(Some(pidl as *const c_void));
-        variant
+        Some(result)
     }
 }
 
+fn variant(bytes: &[u8]) -> Option<VARIANT> {
+    unsafe { InitVariantFromBuffer(bytes.as_ptr().cast(), bytes.len() as u32).ok() }
+}
+
+fn pidl_variant(dir: &Path, desktop_pidl: bool) -> Option<VARIANT> {
+    with_pidl(dir, desktop_pidl, variant).flatten()
+}
+
 pub(super) fn add(hwnd: isize, dir: &Path, resident: bool, desktop_pidl: bool) -> Result<()> {
+    let location = pidl_variant(dir, desktop_pidl).ok_or(E_INVALIDARG)?;
+    add_location(hwnd, dir, resident, desktop_pidl, location)
+}
+
+fn add_location(hwnd: isize, dir: &Path, resident: bool, desktop_pidl: bool, location: VARIANT) -> Result<()> {
     unsafe {
-        let location = pidl_variant(dir, desktop_pidl).ok_or(E_INVALIDARG)?;
         let sw: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
         let me: IWebBrowser2 = Browser { hwnd, dir: if resident { dir.to_string_lossy().into_owned() } else { String::new() }, resident }.into();
         let cookie = sw.Register(&me.cast::<IDispatch>()?, hwnd as i32, SWC_BROWSER)?;
@@ -85,9 +98,49 @@ pub fn register_resident(dirs: &[PathBuf]) {
     }
 }
 
+// The first parse loads shell extensions. Only the two serialized PIDLs cross
+// apartments. Registration and revocation still belong to the window's STA.
+pub(crate) struct Locations { dir: PathBuf, ids: Option<[Option<Vec<u8>>; 2]> }
+
+fn resolve(dir: &Path) -> Option<[Option<Vec<u8>>; 2]> {
+    unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() { return None; }
+        let ids = [false, true].map(|desktop| with_pidl(dir, desktop, <[u8]>::to_vec));
+        CoUninitialize();
+        Some(ids)
+    }
+}
+
+fn prepare(hwnd: isize, dir: PathBuf) -> bool {
+    std::thread::Builder::new().spawn(move || {
+        let ids = resolve(&dir);
+        let _ = crate::wm::SHELL_LOCATIONS.post(hwnd, Locations { dir, ids });
+    }).is_ok()
+}
+
+fn still_needed(requested: &Path, current: &Path, registered: bool) -> bool {
+    !registered && requested == current
+}
+
+pub(crate) fn prepared(hwnd: isize, locations: Locations) {
+    if !still_needed(&locations.dir, &crate::cur_dir(), REG.with_borrow(|rs| !rs.is_empty())) { return; }
+    let Some(ids) = locations.ids else { return register(hwnd) };
+    for (desktop, bytes) in [false, true].into_iter().zip(ids) {
+        if let Some(location) = bytes.as_deref().and_then(variant) {
+            let _ = add_location(hwnd, &locations.dir, false, desktop, location);
+        }
+    }
+}
+
 /// The window now shows `dir`: the shell matches later requests against it.
 pub fn navigated(hwnd: isize, dir: &Path) {
-    *DIR.lock().unwrap() = dir.to_string_lossy().into_owned();
+    let first = {
+        let mut current = DIR.lock().unwrap();
+        let first = current.is_empty();
+        *current = dir.to_string_lossy().into_owned();
+        first
+    };
+    if first && !crate::desk() && hwnd != 0 && dir.is_absolute() && prepare(hwnd, dir.to_owned()) { return; }
     if !crate::desk() && hwnd != 0 && REG.with_borrow(|rs| rs.is_empty()) { return register(hwnd); } // its first folder
     REG.with_borrow(|rs| {
         for r in rs.iter().filter(|r| r.live) {
@@ -292,6 +345,24 @@ impl IWebBrowser2_Impl for Browser_Impl {
 #[cfg(test)]
 mod tests {
     use super::norm_dir_key;
+
+    #[test]
+    fn both_folder_ids_survive_the_worker_apartment() {
+        let ids = std::thread::spawn(|| super::resolve(&std::env::temp_dir())).join().unwrap().unwrap();
+        for id in ids {
+            let bytes = id.expect("a temporary folder has a shell identifier");
+            assert!(bytes.ends_with(&[0, 0]));
+            assert!(super::variant(&bytes).is_some());
+        }
+    }
+
+    #[test]
+    fn a_late_folder_does_not_replace_the_current_one() {
+        let opened = std::env::temp_dir();
+        assert!(super::still_needed(&opened, &opened, false));
+        assert!(!super::still_needed(&opened, &opened.join("other"), false));
+        assert!(!super::still_needed(&opened, &opened, true));
+    }
 
     #[test]
     fn dir_keys_ignore_trailing_slashes_except_drive_root() {

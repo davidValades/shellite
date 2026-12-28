@@ -66,9 +66,7 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
         let mut ghiml: isize = 0;
         let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | view | if desk() { 0 } else { LVS_OWNERDATA } | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
         put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
-        let mut fi: SHFILEINFOW = std::mem::zeroed();
-        let il = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
-        put(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, il as isize);
+        put(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, ui::small_icons());
         if desk() {
             SetWindowTheme(list, w("Explorer").as_ptr(), ptr::null()); // modern translucent selection instead of classic solid blue
             apply_icon_size(list);
@@ -142,7 +140,10 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             shellwin::register_resident(&dirs);
             classic::start(h);
         } else {
-            if ahead::running() { ahead::wait(); }
+            if ahead::running() {
+                rowicons::prepare_placeholders();
+                ahead::wait();
+            }
             listing::start(h);
         }
         0
