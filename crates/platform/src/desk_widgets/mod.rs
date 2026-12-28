@@ -964,6 +964,8 @@ pub(crate) fn set_companion(on: bool, light: bool) {
             let _ = DestroyWindow(root);
             return;
         }
+        let excluded = BOOL(1);
+        let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(root, windows::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK, (&raw const excluded).cast(), 4);
         SetWindowRgn(root, Some(CreateRectRgn(0, 0, 0, 0)), false);
         if !begin_mode(root, None, light, true) {
             let _ = DestroyWindow(root);

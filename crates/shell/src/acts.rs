@@ -27,6 +27,7 @@ pub struct At {
 
 impl App {
     pub fn show_desktop(&mut self) {
+        self.end_peek();
         self.close(false);
         let mut open: Vec<_> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
         open.sort_by_key(|h| *h != self.st.active);

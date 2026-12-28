@@ -111,6 +111,11 @@ pub fn show_desktop_plan(open: Vec<isize>, away: &mut Vec<isize>) -> ShowDesktop
     }
 }
 
+/// Whether resting the pointer on "Show desktop" should trigger a live desktop peek.
+pub fn should_peek(over_show_desktop: bool, panel_open: bool, menu_open: bool, dragging: bool, has_open_windows: bool) -> bool {
+    over_show_desktop && !panel_open && !menu_open && !dragging && has_open_windows
+}
+
 /// What is left of a screen for maximised windows.
 pub fn work_area(screen: Rect, top: bool, bar: f32) -> Rect {
     let bar = bar.clamp(0.0, screen.h / 2.0);
@@ -323,5 +328,14 @@ mod tests {
         assert_eq!(show_desktop_plan(vec![10], &mut away), ShowDesktop::Minimize(vec![10]));
         // A newly opened window is minimized instead of restoring the earlier set.
         assert_eq!(show_desktop_plan(vec![99], &mut away), ShowDesktop::Minimize(vec![99]));
+    }
+    #[test]
+    fn desktop_peek_requires_idle_hover_over_show_desktop_with_open_windows() {
+        assert!(should_peek(true, false, false, false, true));
+        assert!(!should_peek(false, false, false, false, true));
+        assert!(!should_peek(true, true, false, false, true));
+        assert!(!should_peek(true, false, true, false, true));
+        assert!(!should_peek(true, false, false, true, true));
+        assert!(!should_peek(true, false, false, false, false));
     }
 }

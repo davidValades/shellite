@@ -24,6 +24,7 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static ICONS: AtomicIsize = AtomicIsize::new(0);
 static WIDGETS: AtomicBool = AtomicBool::new(false);
 static WIDGETS_LIGHT: AtomicBool = AtomicBool::new(false);
+static PEEKING: AtomicBool = AtomicBool::new(false);
 const ARRANGE: usize = 1;
 /// Look where the icons are. Nobody says when one has been moved.
 const ICONS_KEPT: usize = 2;
@@ -601,6 +602,38 @@ pub fn tools(names: [String; TOOLS]) {
         }
     });
 }
+/// Live preview of the desktop (Windows Aero Peek) while hovering over Show desktop.
+/// Uses DWM's internal `DwmpActivateLivePreview` (`dwmapi.dll` ordinal 113); Shellite's
+/// bar and desktop widgets set `DWMWA_EXCLUDED_FROM_PEEK` so they stay visible on top.
+pub fn peek(on: bool, topmost: isize) {
+    if testing() {
+        return;
+    }
+    if !on && !PEEKING.swap(false, SeqCst) {
+        return;
+    }
+    if on && PEEKING.swap(true, SeqCst) {
+        return;
+    }
+    unsafe {
+        type LivePreview = unsafe extern "system" fn(u32, HWND, HWND, u32, usize, usize) -> HRESULT;
+        let Ok(dwm) = LoadLibraryW(w!("dwmapi.dll")) else {
+            PEEKING.store(false, SeqCst);
+            return;
+        };
+        if let Some(f) = GetProcAddress(dwm, PCSTR(113 as _)) {
+            let f: LivePreview = std::mem::transmute(f);
+            let hr = f(u32::from(on), HWND::default(), if on { hwnd(topmost) } else { HWND::default() }, 1, 0, 0);
+            if on && hr.is_err() {
+                PEEKING.store(false, SeqCst);
+            }
+        } else if on {
+            PEEKING.store(false, SeqCst);
+        }
+        let _ = FreeLibrary(dwm);
+    }
+}
+
 /// Win+D and the Show desktop button: minimize open windows without asking Explorer
 /// to raise its desktop over Shellite's bar, or restore the ones that were put away.
 pub fn show_desktop(open: Vec<isize>) {

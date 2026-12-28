@@ -306,6 +306,7 @@ impl App {
     }
     fn hide_tip(&mut self) {
         self.cancel(Tick::Tip);
+        self.end_peek();
         if self.shown.tip.take().is_some() {
             self.dirty |= topic::VIEW;
         }
@@ -319,6 +320,16 @@ impl App {
         }
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
         let mon = self.screens[n].m.id;
+        if smooth_core::session::should_peek(
+            matches!(s.act, Act::ShowDesktop),
+            self.shown.panel.is_some(),
+            self.shown.menu.is_some(),
+            !matches!(self.grab, Grab::None),
+            self.st.wins.iter().any(|w| !w.minimized),
+        ) {
+            self.start_peek(self.screens[n].show);
+            return;
+        }
         if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
             if self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
                 if self.soft || self.shown.panel.is_none() {
@@ -789,6 +800,7 @@ impl App {
     // The keyboard.
 
     fn key_down(&mut self, k: u16) {
+        self.end_peek();
         let k = VIRTUAL_KEY(k);
         self.key_used = false;
         if self.composing() {

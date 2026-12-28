@@ -380,6 +380,14 @@ impl App {
             smooth_platform::desktop::set_widgets(on, !self.st.pal.dark);
         }
     }
+    pub fn start_peek(&self, topmost: isize) {
+        if !self.run.hands_off {
+            smooth_platform::desktop::peek(true, topmost);
+        }
+    }
+    pub fn end_peek(&self) {
+        smooth_platform::desktop::peek(false, 0);
+    }
 
     // Time.
 
@@ -808,7 +816,10 @@ impl App {
                 }
                 self.after(Tick::Display, 400);
             }
-            Ev::Display => self.after(Tick::Display, 400),
+            Ev::Display => {
+                self.end_peek();
+                self.after(Tick::Display, 400);
+            }
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
@@ -820,6 +831,9 @@ impl App {
                 self.refresh_power();
             }
             Ev::Visible(on) => {
+                if !on {
+                    self.end_peek();
+                }
                 self.screen_time();
                 self.visible = on;
                 self.dirty |= topic::CLOCK;
@@ -1768,6 +1782,7 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        self.end_peek();
         self.clear_tray_menu();
         self.close_menu();
         self.cancel(Tick::Unhover);
@@ -2424,6 +2439,7 @@ pub fn start(run: Run) -> Result<()> {
     // For dragging things onto the bar.
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     App::new(run)?.main_loop();
+    smooth_platform::desktop::peek(false, 0);
     if !run.trial && !run.hands_off && !desktop::alone() {
         smooth_platform::desktop::set_widgets(false, false);
     }
