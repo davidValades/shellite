@@ -31,11 +31,13 @@ struct View<'a, 'b> {
     p: &'a Painter<'b>,
     m: &'a Manager,
     c: Palette,
+    animations: Option<&'a crate::ui::glyph::Animations>,
     spots: Vec<Spot>,
+    glyphs: Vec<crate::ui::glyph::Glyph>,
 }
 
 impl Manager {
-    pub(super) fn draw(&mut self, p: &Painter) {
+    pub(super) fn draw(&mut self, p: &Painter, animations: Option<&crate::ui::glyph::Animations>) {
         let mut a = p.area().inset(20., 0.);
         let title = a.cut_top(58.);
         let footer = a.cut_bottom(52.);
@@ -50,7 +52,7 @@ impl Manager {
         let labels = a.cut_top(28.);
         self.page = ((a.h / LINE).floor() as usize).max(1);
         self.offset = self.offset.min(self.rows.len().saturating_sub(self.page));
-        let mut v = View { p, m: self, c: self.palette, spots: Vec::new() };
+        let mut v = View { p, m: self, c: self.palette, animations, spots: Vec::new(), glyphs: Vec::new() };
         v.header(title, tabs);
         if let Some(cards) = cards {
             v.cards(cards)
@@ -63,11 +65,13 @@ impl Manager {
         v.footer(footer);
         if let Some(selection) = &self.selection {
             v.spots.clear();
+            v.glyphs.clear();
             v.details(selection);
         }
         // A provider held by a screen reader must never start invoking the
         // next row after sorting, or the confirmation replacing a button.
-        let mut spots = v.spots;
+        let (mut spots, glyphs) = (v.spots, v.glyphs);
+        self.glyphs = glyphs;
         for spot in &mut spots {
             spot.id = self.spots.iter().find(|old| old.action == spot.action).map(|s| s.id).unwrap_or_else(|| {
                 let id = self.next_id;
@@ -87,8 +91,9 @@ impl View<'_, '_> {
         self.text(s, r, size, weight, color, Align::Left);
     }
     fn spot(&mut self, r: Rect, action: Action, label: &str) {
-        if self.m.hover == Some(action) {
-            self.p.fill(r, 10., self.c.glow);
+        if self.m.hover == Some(action) && !action.is_close() {
+            let radius = if matches!(action, Action::Clear | Action::Pause | Action::Prev | Action::Next | Action::Theme | Action::Minimise | Action::Maximise) { r.h / 2. } else { 10. };
+            self.p.fill(r, radius, self.c.glow);
         }
         if self.m.focus == Some(action) {
             self.p.stroke(r.inset(1., 1.), 9., 1.5, self.c.accent);
@@ -96,12 +101,17 @@ impl View<'_, '_> {
         self.spots.push(Spot { id: 0, rect: r, action, label: label.into() });
     }
     fn icon(&mut self, r: Rect, ch: char, label: &str, action: Action) {
-        let hot = self.m.hover == Some(action) && action == Action::Close;
         self.spot(r, action, label);
-        if hot {
-            self.p.fill(r, r.w / 2., rgb(0xc42b1c))
+        let color = if matches!(action, Action::Dismiss | Action::Clear) { self.c.dim } else { self.c.text };
+        if action.is_close() || matches!(action, Action::Minimise | Action::Maximise) {
+            self.p.icon(ch, r, 15., color);
+        } else if let Some(animations) = self.animations {
+            let g = crate::ui::glyph::Glyph { ch, r, size: 15., color };
+            self.glyphs.push(g);
+            animations.draw(self.p, g);
+        } else {
+            self.p.icon(ch, r, 15., color);
         }
-        self.p.icon(ch, r, 15., if hot { Color::WHITE } else { self.c.text });
     }
     fn header(&mut self, mut a: Rect, tabs: Rect) {
         let c = self.c;
@@ -216,7 +226,7 @@ impl View<'_, '_> {
         self.p.icon('\u{e721}', r.cut_left(36.), 15., c.dim);
         let edit = &self.m.search;
         if !edit.is_empty() {
-            self.icon(r.cut_right(32.), g::CLOSE, tr("Remove"), Action::Clear);
+            self.icon(r.cut_right(32.).center(26., 26.), g::CLOSE, tr("Remove"), Action::Clear);
         }
         let focused = self.m.focus == Some(Action::Search);
         if !focused && edit.is_empty() {

@@ -150,6 +150,7 @@ mod tests {
         assert!(me.values[1].is_some_and(|bytes| bytes > 0.));
         assert_eq!(me.values[0], None);
         assert!(!end(me));
+        std::thread::sleep(Duration::from_millis(25));
         let next = m.sample(true);
         assert!(next.rows.iter().find(|r| r.id == me.id).unwrap().values[0].is_some());
         assert!(m.sample(false).rows.is_empty());

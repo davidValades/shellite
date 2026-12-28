@@ -1,7 +1,7 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Field, State, What};
-use crate::ui::glyph::Animations;
+use crate::ui::glyph::{Animations, CloseHighlight};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
@@ -63,7 +63,7 @@ struct Body {
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
     hover: Frame,
-    close: CloseHighlight,
+    close: CloseHighlight<Place>,
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
@@ -72,68 +72,6 @@ struct Body {
     total: f32,
     scroll: f32,
     out: Out,
-}
-
-// One small reusable surface per coordinate space, allocated only on first hover.
-#[derive(Default)]
-struct CloseHighlight {
-    layer: Option<Layer>,
-    active: Option<(Place, Rect)>,
-}
-
-impl CloseHighlight {
-    fn show(&mut self, cx: &Cx, host: &ContainerVisual, next: Option<(Place, Rect)>) -> Result<()> {
-        let time = cx.motion.content_in().mul_f32(0.6);
-        let Some((place, r)) = next else {
-            if self.active.take().is_some() {
-                if let Some(l) = &self.layer {
-                    fade(&l.visual, None, 0., time, Duration::ZERO)?;
-                }
-            }
-            return Ok(());
-        };
-        if self.layer.is_none() {
-            let l = cx.gfx.layer()?;
-            host.Children()?.InsertAtTop(&l.visual)?;
-            self.layer = Some(l);
-        }
-        self.active = next;
-        self.press(cx, place, false)?;
-        let v = &self.layer.as_ref().unwrap().visual;
-        v.SetOffset(Vector3 { X: r.x * cx.scale, Y: r.y * cx.scale, Z: 0. })?;
-        fade(v, Some(0.), 1., time, Duration::ZERO)
-    }
-
-    fn press(&self, cx: &Cx, place: Place, down: bool) -> Result<()> {
-        let Some((_, r)) = self.active.filter(|(p, _)| *p == place) else { return Ok(()) };
-        self.layer.as_ref().unwrap().paint(r.w, r.h, cx.scale, |p| paint_close(p, down))
-    }
-}
-
-fn paint_close(p: &smooth_compose::Painter, down: bool) {
-    let area = p.area();
-    p.fill(area, area.h / 2., smooth_core::color::rgb(if down { 0xa52619 } else { 0xc42b1c }));
-    p.icon(crate::ui::g::CLOSE, area, 15., Color::WHITE);
-}
-
-#[test]
-fn close_circle_has_white_ink_and_transparent_corners() -> Result<()> {
-    use windows::Win32::System::WinRT::*;
-    unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
-    let _queue =
-        unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
-    let gfx = Gfx::new()?;
-    for k in [1., 1.25, 1.5, 2.] {
-        let side = (24. * k) as u32;
-        for (down, bg) in [(false, [28, 43, 196, 255]), (true, [25, 38, 165, 255])] {
-            let pixels = gfx.offscreen(side, side, k, |p| paint_close(p, down))?;
-            let px = pixels.as_chunks::<4>().0;
-            assert_eq!(px[0][3], 0);
-            assert!(px.contains(&bg));
-            assert!(px.iter().any(|c| c[..3].iter().all(|v| *v > 190)));
-        }
-    }
-    Ok(())
 }
 
 impl Body {
@@ -327,7 +265,7 @@ pub struct Page {
     size: Rect,
     body: Option<Body>,
     hover: Option<Frame>,
-    close: CloseHighlight,
+    close: CloseHighlight<Place>,
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
@@ -681,8 +619,8 @@ impl Page {
     pub fn press(&mut self, cx: &Cx, p: Place, at: Option<(f32, f32)>) -> Result<()> {
         if self.spot(p).is_some_and(|s| s.close_icon) {
             return match p {
-                Place::Chrome(_) => self.close.press(cx, p, at.is_some()),
-                Place::Body(_) => self.body.as_mut().unwrap().close.press(cx, p, at.is_some()),
+                Place::Chrome(_) => self.close.press(cx.scale, p, at.is_some()),
+                Place::Body(_) => self.body.as_mut().map_or(Ok(()), |b| b.close.press(cx.scale, p, at.is_some())),
             };
         }
         let k = cx.scale;
@@ -770,9 +708,10 @@ impl Page {
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
         let close = p.and_then(|p| self.spot(p).filter(|s| s.close_icon).map(|s| (p, s.r)));
-        self.close.show(cx, &self.root, close.filter(|(p, _)| matches!(p, Place::Chrome(_))))?;
+        let animated = cx.st.cfg.look.animated_icons;
+        self.close.show(cx.gfx, &self.root, k, cx.motion, animated, close.filter(|(p, _)| matches!(p, Place::Chrome(_))))?;
         if let Some(b) = &mut self.body {
-            b.close.show(cx, &b.scroller, close.filter(|(p, _)| matches!(p, Place::Body(_))))?;
+            b.close.show(cx.gfx, &b.scroller, k, cx.motion, animated, close.filter(|(p, _)| matches!(p, Place::Body(_))))?;
         }
         let glow = p.filter(|_| close.is_none()).and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());

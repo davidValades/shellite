@@ -9,7 +9,7 @@ use std::rc::Rc;
 pub mod glyph;
 
 fn close_icon(ch: char, act: &Act) -> bool {
-    ch == g::CLOSE && matches!(act, Act::Close | Act::CloseWindow(_) | Act::NoteDismiss(_) | Act::StashDelete(_) | Act::TodoDelete(_) | Act::EventDelete(_) | Act::TimerStop)
+    ch == g::CLOSE && matches!(act, Act::Close | Act::CloseWindow(_) | Act::CloseApp(_) | Act::NoteDismiss(_) | Act::StashDelete(_) | Act::TodoDelete(_) | Act::EventDelete(_) | Act::TimerStop)
 }
 
 #[test]
@@ -290,7 +290,7 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn icon_button(&mut self, r: Rect, glyph: char, label: &str, act: Act) -> &mut Spot {
         let close = close_icon(glyph, &act);
         if close {
-            // The hover layer paints its own white symbol above the resting one.
+            // The hover layer fades in the red disc and turns its own white cross above this one.
             self.p.icon(glyph, r, 15.0, self.c.dim);
         } else {
             self.glyph(glyph, r, 15.0, self.c.dim);

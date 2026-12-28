@@ -405,11 +405,14 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
     let Some(repo) = subject(p) else { SelectObject(dc, old); return };
     let right = r.right - sc(14);
     text(dc, &repo.name, rc(sc(18), sc(11), right - if repo.folder { sc(30) } else { 0 }, sc(39)), pal().text, DT_LEFT);
+    let hot_spot = match s.hot { Some(Spot::References) => 0, Some(Spot::Close) => 1, _ => -1 };
+    let mut panel_icons = ui::icon_motion::Frame::for_panel(&s.reference_motion, hot_spot);
     if repo.folder {
         let b = cross(r);
-        if s.hot == Some(Spot::Close) { fill(dc, b, pal().hover, sc(10)); }
+        let close_hot = s.hot == Some(Spot::Close);
+        if close_hot { fill(dc, b, winrust_common::style::rgb(196, 43, 28), b.bottom - b.top); }
         SelectObject(dc, kept_font(11, 400, winrust_common::style::icon_face()) as _);
-        text(dc, "\u{E711}", b, pal().dim, DT_CENTER);
+        panel_icons.draw(dc, Some(1), "\u{E711}", b, if close_hot { 0xffffff } else { pal().dim }, 11);
     }
     font(dc, 13, false);
     let right = if s.path == repo.path { s.reader.header(dc, right) } else { right };
@@ -432,10 +435,8 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
         font(dc, 13, true);
         let caption = t!("Ветки, метки и stash", "Branches, tags and stashes", es: "Ramas, etiquetas y stashes", cs: "Větve, značky a stash", ja: "ブランチ、タグ、スタッシュ", pt: "Ramos, etiquetas e stashes", zh: "分支、标签和暂存", de: "Branches, Tags und Stashes", fr: "Branches, étiquettes et stashes", tr: "Dallar, etiketler ve stash’ler", tw: "分支、標籤和暫存", ko: "브랜치, 태그 및 스태시", uk: "Гілки, теги й stash", ar: "الفروع والوسوم والتغييرات المخزنة", pl: "Gałęzie, tagi i schowki");
         text(dc, caption, rc(b.left + sc(7), b.top, b.right - sc(24), b.bottom), project::link(), DT_LEFT);
-        let mut frame = ui::icon_motion::Frame::for_panel(&s.reference_motion, if s.hot == Some(Spot::References) { 0 } else { -1 });
         SelectObject(dc, kept_font(12, 400, winrust_common::style::icon_face()) as _);
-        frame.draw(dc, Some(0), "\u{E76C}", rc(b.right - sc(24), b.top, b.right, b.bottom), project::link(), 12);
-        if frame.finish_panel(&s.reference_motion) { SetTimer(WINDOW.get(), toolbar::TIMER, 16, None); }
+        panel_icons.draw(dc, Some(0), "\u{E76C}", rc(b.right - sc(24), b.top, b.right, b.bottom), project::link(), 12);
     }
     if s.reader.reading() && s.path == repo.path {
         s.reader.draw(dc, rc(sc(18), head, r.right - sc(18), end), s.task());
@@ -503,6 +504,7 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
     let mid = r.bottom / 2;
     let color = if hot { pal().accent } else { mix(bg, pal().text, 0.30) };
     fill(dc, rc(sc(2), mid - sc(21), sc(5), mid + sc(21)), color, sc(3));
+    if panel_icons.finish_panel(&s.reference_motion) { SetTimer(WINDOW.get(), toolbar::TIMER, 16, None); }
     SelectObject(dc, old);
 }
 

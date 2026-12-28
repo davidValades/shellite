@@ -46,6 +46,12 @@ enum Action {
     Return,
 }
 
+impl Action {
+    fn is_close(self) -> bool {
+        matches!(self, Self::Close | Self::Dismiss)
+    }
+}
+
 struct Spot {
     id: usize,
     rect: Rect,
@@ -73,6 +79,7 @@ struct Manager {
     offset: usize,
     page: usize,
     spots: Vec<Spot>,
+    glyphs: Vec<crate::ui::glyph::Glyph>,
     next_id: usize,
     hover: Option<Action>,
     focus: Option<Action>,
@@ -100,6 +107,7 @@ impl Manager {
             offset: 0,
             page: 1,
             spots: vec![],
+            glyphs: vec![],
             next_id: 1,
             hover: None,
             focus: None,
@@ -314,7 +322,7 @@ pub fn render(gfx: &smooth_compose::Gfx, name: &str, out: &str, k: f32, pal: Pal
         let base = if c.dark { [0x262050, 0x151525, 0x3f2235] } else { [0xf5dfda, 0xe9e6f4, 0xdbe0ff] };
         p.fill_gradient(a, 22., &[(0., rgb(base[0])), (0.5, rgb(base[1])), (1., rgb(base[2]))], true);
         p.fill_gradient(a, 22., &[(0., c.tint.0.alpha(0.35)), (1., c.tint.1.alpha(0.45))], false);
-        m.draw(p);
+        m.draw(p, None);
     })?;
     for text in gfx.shared.cut() {
         eprintln!("does not fit: {text}");

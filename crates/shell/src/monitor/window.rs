@@ -1,9 +1,11 @@
 use super::*;
+use crate::ui::glyph::{Animations, CloseHighlight};
 use crate::{uia, win};
 use smooth_compose::{Backdrop, Gfx, Glass, GlassStyle, Shape};
-use smooth_core::config::{self, Config, Theme};
+use smooth_core::config::{self, Config, MotionSpeed, MotionStyle, Theme};
 use smooth_core::edit::Move;
 use smooth_core::rect;
+use smooth_motion::{Motion, Speed, Style};
 use smooth_platform::clipboard;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use windows::core::*;
@@ -21,6 +23,7 @@ const RESIZE: u32 = WM_APP + 137;
 const READY: u32 = WM_APP + 138;
 const LEAVE: u32 = 0x2a3;
 const TIMER: usize = 1;
+const GLYPH_TIMER: usize = 2;
 fn scale(h: HWND) -> f32 {
     unsafe { GetDpiForWindow(h).max(96) as f32 / 96. }
 }
@@ -277,6 +280,16 @@ pub fn run() -> Result<()> {
             v => Color::parse(v),
         }
         .unwrap_or(rgb(0x9586ff));
+        let motion = Motion {
+            style: if cfg.look.style == MotionStyle::Calm { Style::Calm } else { Style::Springy },
+            speed: match cfg.look.speed {
+                MotionSpeed::Relaxed => Speed::Relaxed,
+                MotionSpeed::Normal => Speed::Normal,
+                MotionSpeed::Snappy => Speed::Snappy,
+            },
+            reduced: !sys.animations,
+        };
+        let animated_icons = cfg.look.animated_icons && !motion.reduced;
         let mut manager = Manager::new(dark, accent, cfg.look.tint);
         let hi = GetModuleHandleW(None)?;
         let class = WNDCLASSW {
@@ -331,10 +344,13 @@ pub fn run() -> Result<()> {
         target.SetRoot(&glass.root)?;
         let layer = gfx.layer()?;
         glass.content.Children()?.InsertAtTop(&layer.visual)?;
+        let mut icons = Animations::default();
+        let mut close = CloseHighlight::<Action>::default();
         glass.show()?;
         let _ = ShowWindow(h, SW_SHOWNORMAL);
         let mut worker = Worker::new(util::id(h));
         let mut ticking = false;
+        let mut glyph_ticking = false;
         let mut msg = MSG::default();
         loop {
             let got = GetMessageW(&mut msg, None, 0, 0).0;
@@ -356,21 +372,35 @@ pub fn run() -> Result<()> {
                         worker.request(m)
                     }
                 }
+                WM_TIMER if msg.hwnd == h && msg.wParam.0 == GLYPH_TIMER => {
+                    let _ = KillTimer(Some(h), GLYPH_TIMER);
+                    glyph_ticking = false;
+                    dirty = icons.finish(&glass.content, Instant::now());
+                }
                 WM_MOUSEMOVE if msg.hwnd == h => {
                     let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, ..Default::default() };
                     let _ = TrackMouseEvent(&mut track);
                     let hover = hit();
                     dirty = m.hover != hover;
                     m.hover = hover;
+                    if let Some(a) = m.pressed.filter(|a| a.is_close()) {
+                        close.press(k, a, hover == Some(a))?;
+                    }
                 }
                 LEAVE if msg.hwnd == h => dirty = m.hover.take().is_some(),
                 WM_LBUTTONDOWN if msg.hwnd == h => {
                     let _ = SetCapture(h);
                     m.pressed = hit();
+                    if let Some(a) = m.pressed.filter(|a| a.is_close()) {
+                        close.press(k, a, true)?;
+                    }
                 }
                 WM_LBUTTONUP if msg.hwnd == h => {
                     let _ = ReleaseCapture();
                     let up = hit();
+                    if let Some(a) = m.pressed.filter(|a| a.is_close()) {
+                        close.press(k, a, false)?;
+                    }
                     if m.pressed.take() == up {
                         action = up;
                     }
@@ -430,6 +460,14 @@ pub fn run() -> Result<()> {
                 dirty = true;
             }
             let visible = IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool();
+            if !visible {
+                if glyph_ticking {
+                    let _ = KillTimer(Some(h), GLYPH_TIMER);
+                    glyph_ticking = false;
+                }
+                m.hover = None;
+                close.show(&gfx, &glass.content, k, motion, cfg.look.animated_icons, None)?;
+            }
             let active = visible && !m.paused && m.selection.is_none();
             if active != ticking {
                 if active {
@@ -467,11 +505,37 @@ pub fn run() -> Result<()> {
                 glass.resize_overlay(w, b)?;
                 glass.move_to(shape, None)?;
             }
-            if let Err(e) = layer.paint(w / k, b / k, k, |p| m.draw(p)) {
+            if let Err(e) = layer.paint(w / k, b / k, k, |p| m.draw(p, animated_icons.then_some(&icons))) {
                 if !gfx.recover() {
                     return Err(e);
                 }
-                layer.paint(w / k, b / k, k, |p| m.draw(p))?;
+                layer.paint(w / k, b / k, k, |p| m.draw(p, animated_icons.then_some(&icons)))?;
+            }
+            if m.hover.is_some_and(|a| !m.spots.iter().any(|s| s.action == a)) {
+                m.hover = None;
+            }
+            icons.reconcile(&glass.content, &m.glyphs)?;
+            let hot_glyph = if animated_icons {
+                m.hover.filter(|a| !a.is_close()).and_then(|a| m.spots.iter().find(|s| s.action == a)).and_then(|s| m.glyphs.iter().copied().find(|g| s.rect.contains(g.r.cx(), g.r.cy())))
+            } else {
+                None
+            };
+            if icons.enter(&gfx, &glass.content, k, motion, hot_glyph)? {
+                layer.paint(w / k, b / k, k, |p| m.draw(p, animated_icons.then_some(&icons)))?;
+                icons.reconcile(&glass.content, &m.glyphs)?;
+            }
+            let close_spot = m.hover.filter(|a| a.is_close()).and_then(|a| m.spots.iter().find(|s| s.action == a)).map(|s| (s.action, s.rect));
+            close.show(&gfx, &glass.content, k, motion, cfg.look.animated_icons, close_spot)?;
+            if let Some((a, _)) = close_spot {
+                close.press(k, a, m.pressed == Some(a))?;
+            }
+            if let Some(deadline) = icons.deadline() {
+                let ms = deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1, 5000) as u32;
+                SetTimer(Some(h), GLYPH_TIMER, ms, None);
+                glyph_ticking = true;
+            } else if glyph_ticking {
+                let _ = KillTimer(Some(h), GLYPH_TIMER);
+                glyph_ticking = false;
             }
             m.publish(h, r, k);
         }

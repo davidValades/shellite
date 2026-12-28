@@ -185,6 +185,113 @@ impl Animations {
     }
 }
 
+struct CloseVisual {
+    group: ContainerVisual,
+    disc: Layer,
+    cross: Layer,
+    down: bool,
+}
+
+/// Red circle and turning white cross for a close button, driven by the compositor.
+pub struct CloseHighlight<K> {
+    live: Option<CloseVisual>,
+    active: Option<(K, Rect)>,
+    turn: Option<(Instant, Duration, bool)>,
+}
+
+impl<K> Default for CloseHighlight<K> {
+    fn default() -> Self {
+        Self { live: None, active: None, turn: None }
+    }
+}
+
+pub fn paint_close_disc(p: &Painter, r: Rect, down: bool) {
+    let side = r.w.min(r.h);
+    let box_r = r.center(side, side);
+    p.fill(box_r, side / 2., smooth_core::color::rgb(if down { 0xa52619 } else { 0xc42b1c }));
+}
+
+impl<K: Copy + PartialEq> CloseHighlight<K> {
+    pub fn show(&mut self, gfx: &Rc<Gfx>, host: &ContainerVisual, k: f32, motion: Motion, animated_icons: bool, next: Option<(K, Rect)>) -> Result<()> {
+        if self.active == next {
+            return Ok(());
+        }
+        let fade_time = motion.content_in().mul_f32(0.6);
+        let Some((key, r)) = next else {
+            if self.active.take().is_some() {
+                if let Some(v) = &self.live {
+                    smooth_compose::glass::fade(&v.group, None, 0., fade_time, Duration::ZERO)?;
+                    if let Some((started, dur, calm)) = self.turn.take().filter(|(_, d, _)| !d.is_zero()) {
+                        let phase = Instant::now().duration_since(started).as_secs_f32() / dur.as_secs_f32();
+                        if phase < 1. {
+                            let g = Gesture::Quarter;
+                            let cur = g.sample(calm, phase, 0.);
+                            v.cross.visual.SetRotationAngleInDegrees(cur)?;
+                            play::gesture(&v.cross.visual, h!("RotationAngleInDegrees"), &[(1., g.home(cur))], motion.glyph(true))?;
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        };
+        if self.live.is_none() {
+            let group = gfx.compositor.CreateContainerVisual()?;
+            let disc = gfx.layer()?;
+            let cross = gfx.layer()?;
+            let kids = group.Children()?;
+            kids.InsertAtTop(&disc.visual)?;
+            kids.InsertAtTop(&cross.visual)?;
+            group.SetOpacity(0.)?;
+            host.Children()?.InsertAtTop(&group)?;
+            self.live = Some(CloseVisual { group, disc, cross, down: false });
+        }
+        let v = self.live.as_mut().unwrap();
+        let kids = host.Children()?;
+        let _ = kids.Remove(&v.group);
+        kids.InsertAtTop(&v.group)?;
+
+        let side = r.w.min(r.h);
+        let box_r = r.center(side, side);
+        let (ox, oy) = ((box_r.x * k).floor(), (box_r.y * k).floor());
+        let local_box = box_r.offset(-ox / k, -oy / k);
+        let local_r = r.offset(-ox / k, -oy / k);
+        let pad = 2. / k;
+        v.disc.paint(local_box.x + side + pad, local_box.y + side + pad, k, |p| paint_close_disc(p, local_box, false))?;
+        let origin = Glyph { ch: crate::ui::g::CLOSE, r: local_r, size: 15., color: Color::WHITE }.paint(&v.cross, k)?;
+        v.cross.visual.SetOffset(origin)?;
+        v.down = false;
+        v.group.SetOffset(Vector3 { X: ox, Y: oy, Z: 0. })?;
+        smooth_compose::glass::fade(&v.group, Some(0.), 1., fade_time, Duration::ZERO)?;
+        v.cross.visual.StopAnimation(h!("RotationAngleInDegrees"))?;
+        v.cross.visual.SetRotationAngleInDegrees(0.)?;
+        if !motion.reduced && animated_icons {
+            let calm = motion.style == Style::Calm;
+            let dur = motion.glyph(false);
+            play::gesture(&v.cross.visual, h!("RotationAngleInDegrees"), Gesture::Quarter.keys(calm), dur)?;
+            self.turn = Some((Instant::now(), dur, calm));
+        } else {
+            self.turn = None;
+        }
+        self.active = Some((key, r));
+        Ok(())
+    }
+
+    pub fn press(&mut self, k: f32, key: K, down: bool) -> Result<()> {
+        let Some((_, r)) = self.active.filter(|(active, _)| *active == key) else { return Ok(()) };
+        let Some(v) = &mut self.live else { return Ok(()) };
+        if v.down == down {
+            return Ok(());
+        }
+        v.down = down;
+        let side = r.w.min(r.h);
+        let box_r = r.center(side, side);
+        let (ox, oy) = ((box_r.x * k).floor(), (box_r.y * k).floor());
+        let local_box = box_r.offset(-ox / k, -oy / k);
+        let pad = 2. / k;
+        v.disc.paint(local_box.x + side + pad, local_box.y + side + pad, k, |p| paint_close_disc(p, local_box, down))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,6 +415,37 @@ mod tests {
             }
         }
         assert!(worst.iter().all(|far| *far <= 0.5), "{worst:.2?}");
+        Ok(())
+    }
+
+    #[test]
+    fn close_highlight_paints_red_disc_and_turns_white_cross() -> Result<()> {
+        unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+        let _queue =
+            unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+        let gfx = Gfx::new()?;
+        for k in [1., 1.25, 1.5, 2.] {
+            let (w, h) = ((34. * k) as u32, (24. * k) as u32);
+            for (down, bg) in [(false, [28, 43, 196, 255]), (true, [25, 38, 165, 255])] {
+                let pixels = gfx.offscreen(w, h, k, |p| paint_close_disc(p, p.area(), down))?;
+                let px = pixels.as_chunks::<4>().0;
+                assert_eq!(px[0][3], 0);
+                assert!(px.contains(&bg));
+            }
+        }
+        let host = gfx.compositor.CreateContainerVisual()?;
+        let mut close = CloseHighlight::<u8>::default();
+        let m = Motion::default();
+        let r = smooth_core::rect(10., 8., 28., 28.);
+        close.show(&gfx, &host, 1.25, m, true, Some((1, r)))?;
+        assert_eq!(host.Children()?.Count()?, 1);
+        assert!(close.turn.is_some());
+        close.press(1.25, 1, true)?;
+        assert!(close.live.as_ref().unwrap().down);
+        close.press(1.25, 1, false)?;
+        assert!(!close.live.as_ref().unwrap().down);
+        close.show(&gfx, &host, 1.25, m, true, None)?;
+        assert!(close.active.is_none() && close.turn.is_none());
         Ok(())
     }
 }
