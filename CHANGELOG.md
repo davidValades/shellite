@@ -3,6 +3,24 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.2.4
+
+### Desktop widgets
+
+- Optional desktop widgets for Mail, GitHub and Calendar, rendered with Direct2D and true per-pixel transparency over any wallpaper.
+- Toggle or close each widget individually from its own Shellite right-click menu, the bar context menu, or Settings → General.
+- Customise widget size (Small, Medium, Large), style (Minimal, Glass, Card) and label visibility globally or per widget.
+- Drag widgets with a live floating preview and rounded snap-target guide, with Escape or right-click to cancel.
+
+### Desktop and Bar
+
+- Hover the Show Desktop button on the bar to peek at the desktop without hiding the bar; clicking keeps the bar visible and restores your windows cleanly.
+
+### File Manager and Git
+
+- Compare Git commits and navigate split diffs directly in the file manager.
+- Faster folder window opening and inline diff highlighting.
+
 ## 0.2.3
 
 ### Appearance
