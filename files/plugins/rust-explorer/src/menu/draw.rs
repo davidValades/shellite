@@ -173,7 +173,10 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
     let icon = RECT { left: r.left + sc(EDGE), right: r.left + sc(EDGE + ICON_SLOT), ..r };
     let bitmap = e.icon.as_ref().map_or(e.bitmap, super::assets::Icon::bitmap);
     if !bitmap.is_null() { bitmap_icon(dc, bitmap, icon); }
-    else { text(dc, e.glyph, icon, if e.off { ink } else { pal().dim }, DT_CENTER); }
+    else if e.glyph == crate::ui::REPO_GLYPH {
+        use crate::ui::repo_icon;
+        repo_icon::draw(dc, icon, sc(17), if e.off { ink } else { pal().dim }, repo_icon::FULL);
+    } else { text(dc, e.glyph, icon, if e.off { ink } else { pal().dim }, DT_CENTER); }
     let right = RECT { left: r.right - sc(EDGE + ICON_SLOT), right: r.right - sc(EDGE), ..r };
     let checked = e.checked || di.itemState & ODS_CHECKED != 0;
     let checkmark = e.checkmarks[checked as usize];

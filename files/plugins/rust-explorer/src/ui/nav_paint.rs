@@ -64,7 +64,10 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
             } else {
                 SelectObject(dc, f_glyph);
                 let ink = label.filter(|_| inset > 0).unwrap_or_else(|| mix(pal().dim, pal().accent, ta));
-                text(dc, it.glyph, rc(line.left + sc(10), line.top, line.left + sc(40), line.bottom), ink, DT_CENTER);
+                let slot = rc(line.left + sc(10), line.top, line.left + sc(40), line.bottom);
+                if it.glyph == REPO_GLYPH {
+                    repo_icon::draw(dc, slot, sc(18), mix(ink, pal().accent, th), repo_icon::frame(hot == i as i32));
+                } else { text(dc, it.glyph, slot, ink, DT_CENTER); }
             }
             SelectObject(dc, f_txt);
             let mut end = r.right - sc(8);
@@ -173,7 +176,11 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
             let k = if grip || bar { -1 } else { nav_row_at(y).map_or(-1, |i| i as i32) };
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
-            if NAVHOT.replace(k) != k || NAV_GRIP_HOT.replace(grip) != grip { InvalidateRect(h, ptr::null(), 0); }
+            let changed = NAVHOT.replace(k) != k;
+            if changed && k >= 0 && NAV.with_borrow(|n| n.get(k as usize).is_some_and(|it| it.glyph == REPO_GLYPH)) {
+                repo_icon::enter();
+            }
+            if NAV_GRIP_HOT.replace(grip) != grip || changed { InvalidateRect(h, ptr::null(), 0); }
             // a pressed pin or favorite that moves past the drag distance is being dragged to another place in its list
             if let Some((i, y0, moving)) = NAVDRAG.get() {
                 if moving || (y - y0).abs() >= GetSystemMetrics(SM_CYDRAG) {
