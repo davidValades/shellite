@@ -340,6 +340,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             });
             InvalidateRect(h, ptr::null(), 0);
         }
+        WM_RBUTTONUP => {
+            if let Some(Spot::Commit(i)) = hit(r, x, y) {
+                if let Some(Subject { path, folder, .. }) = PAGE.with_borrow(subject) {
+                    let target = SIDE.with_borrow(|s| match s.items.get(i) {
+                        Some(Item::Commit { hash, .. }) if s.path == path => Some(hash.clone()),
+                        _ => None,
+                    });
+                    if let Some(hash) = target { project::operations::side_menu(GetParent(h), path, hash, folder); }
+                }
+            }
+        }
         WM_LBUTTONUP => {
             let pressed = SIDE.with_borrow_mut(|s| s.bar.pressed.take());
             if let Some(a) = pressed {
@@ -449,10 +460,14 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page, s: &Side) {
         font(dc, 14, false);
         if s.path == repo.path { text(dc, message, rc(0, head, r.right, head + sc(90)), pal().dim, DT_CENTER); }
     } else {
+        let base = project::operations::marked(&s.path);
         for (k, item) in s.items.iter().enumerate().skip(s.top).take(fits(r, s) + 1) {
             let top = head + (k - s.top) as i32 * row();
             let b = rc(sc(8), top, r.right - sc(8), top + row());
             if s.hot == Some(Spot::Commit(k)) { fill(dc, rc(b.left, top + sc(2), b.right, b.bottom - sc(2)), pal().hover, sc(8)); }
+            if matches!(item, Item::Commit { hash, .. } if base.as_ref() == Some(hash)) {
+                fill(dc, rc(b.left, top + sc(6), b.left + sc(3), b.bottom - sc(6)), pal().accent, sc(2));
+            }
             commit_row(dc, b, item, s.lanes);
         }
         // The rows run on under the buttons.

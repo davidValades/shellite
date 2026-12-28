@@ -6,9 +6,11 @@ use data::Request;
 pub(crate) use data::{Content, Item};
 pub(super) use view::{commit_row, link, measure};
 mod data;
+mod diff;
 mod compose;
 pub(super) mod local;
 mod graph;
+pub(super) mod operations;
 mod refs;
 mod view;
 
@@ -30,6 +32,8 @@ struct Project {
     offset: usize,
     rows: Vec<Item>,
     patch: data::Patch,
+    diff: diff::Viewer,
+    compare: Option<String>,
     detail: bool,
     loading: bool,
     failed: bool,
@@ -42,9 +46,9 @@ struct Project {
     hot: Option<usize>,
 }
 impl Project {
-    fn len(&self) -> usize { if self.detail { self.patch.lines.len() } else { self.rows.len() } }
+    fn len(&self) -> usize { if self.detail { self.diff.len() } else { self.rows.len() } }
     fn request(&self) -> Option<Request> {
-        if self.detail { return self.rows.get(self.selected).cloned().map(Request::Preview); }
+        if self.detail { return self.rows.get(self.selected).cloned().map(|i| Request::Preview(i, self.diff.ignore_space, self.compare.clone())); }
         match TAB.get() {
             Tab::Changes => Some(Request::Changes),
             Tab::History => Some(Request::History(self.offset, self.refs.selected.as_ref().map(refs::Entry::tip))),
@@ -58,7 +62,7 @@ thread_local! {
     static WINDOW: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static TAB: Cell<Tab> = const { Cell::new(Tab::Files) };
     static SERIAL: Cell<u64> = const { Cell::new(0) };
-    static WANTED: RefCell<Option<(PathBuf, Option<String>)>> = const { RefCell::new(None) };
+    static WANTED: RefCell<Option<Destination>> = const { RefCell::new(None) };
 }
 
 /// The first page of the history, for the list of projects.
@@ -90,7 +94,8 @@ pub(super) fn beside_files(h: HWND, again: bool) {
 }
 
 /// The project that is opened next shows this commit in its history.
-pub(super) fn open_at(root: &Path, commit: Option<String>) { WANTED.set(Some((root.to_owned(), commit))); }
+struct Destination { root: PathBuf, commit: Option<String>, base: Option<String> }
+pub(super) fn open_at(root: &Path, commit: Option<String>) { WANTED.set(Some(Destination { root: root.into(), commit, base: None })); }
 
 pub(super) fn window() -> HWND { WINDOW.get() }
 /// Whether the folder that is shown belongs to a project.
@@ -103,9 +108,9 @@ pub(crate) fn footer() -> Option<String> {
     if !browsing() { return None; }
     Some(PROJECT.with_borrow(|p| {
         if p.loading || p.failed { return String::new(); }
-        if p.detail {
-            return if p.patch.clipped { t!("Часть изменений", "Partial preview", es: "Vista previa parcial", cs: "Částečný náhled", ja: "一部のみ表示", pt: "Pré-visualização parcial", zh: "部分预览", de: "Teilweise Vorschau", fr: "Aperçu partiel", tr: "Kısmi önizleme", tw: "部分預覽", ko: "일부만 표시", uk: "Частковий перегляд", ar: "معاينة جزئية", pl: "Podgląd częściowy").into() }
-                else { format!("{} {}", p.len(), t!("стр.", "lines", es: "líneas", cs: "řádků", ja: "行", pt: "linhas", zh: "行", de: "Zeilen", fr: "lignes", tr: "satır", tw: "行", ko: "줄", uk: "рядків", ar: "أسطر", pl: "wierszy")) };
+        if p.detail { return diff::footer(p); }
+        if view::has_bar(p) {
+            if let Some(base) = operations::marked(&p.root) { return format!("Diff  ·  {base:.8} → …"); }
         }
         let count = p.rows.iter().filter(|i| !matches!(i, Item::Previous | Item::Next)).count();
         if TAB.get() == Tab::History && count > 0 { format!("Commits  {} – {}", p.offset + 1, p.offset + count) }
@@ -211,7 +216,7 @@ pub(crate) fn detected(h: HWND, dir: PathBuf, repo: Option<(PathBuf, String)>) {
 
 /// Shows the commit that was picked in the list of projects.
 fn wanted() {
-    let here = PROJECT.with_borrow(|p| WANTED.with_borrow(|w| w.as_ref().is_some_and(|w| w.0 == p.root && w.0 == p.dir)));
+    let here = PROJECT.with_borrow(|p| WANTED.with_borrow(|w| w.as_ref().is_some_and(|w| w.root == p.root && w.root == p.dir)));
     if here { switch(Tab::History); } else { WANTED.set(None); }
 }
 
@@ -225,7 +230,7 @@ fn switch(tab: Tab) {
         return;
     }
     show(tab);
-    if tab == Tab::History && WANTED.with_borrow(|w| w.as_ref().is_some_and(|(_, c)| c.is_none())) {
+    if tab == Tab::History && WANTED.with_borrow(|w| w.as_ref().is_some_and(|d| d.commit.is_none())) {
         PROJECT.with_borrow_mut(|p| p.refs.focused = true);
     }
     unsafe {
@@ -253,6 +258,7 @@ fn reload() {
         p.loading = true;
         p.failed = false;
         p.hot = None;
+        p.diff.reset();
         p.patch = data::Patch::default();
         p.composer.reset_hover();
         if !p.detail { p.rows = Vec::new(); p.selected = 0; }
@@ -303,13 +309,13 @@ pub(crate) fn received(h: HWND, id: u64, content: Content) {
                 p.lanes = lanes(&items);
                 p.rows = items;
             }
-            Content::Patch(patch) => p.patch = patch,
+            Content::Patch(patch) => { p.diff.attach(&patch); p.patch = patch; }
             Content::Failed => p.failed = true,
         }
     });
-    if let Some((_, Some(wanted))) = WANTED.take() {
+    if let Some(Destination { root, commit: Some(wanted), base }) = WANTED.take().filter(|d| PROJECT.with_borrow(|p| p.root == d.root)) {
         let place = PROJECT.with_borrow(|p| p.rows.iter().position(|i| matches!(i, Item::Commit { hash, .. } if *hash == wanted)));
-        if let Some(i) = place { return open(i); }
+        if let Some(i) = place { return operations::show(&root, i, &wanted, base); }
     }
     unsafe { view::sync(WINDOW.get()); ui::status_dirty(h); }
 }
@@ -339,8 +345,10 @@ fn back() {
     if !PROJECT.with_borrow(|p| p.detail) { files(); return; }
     cancel();
     PROJECT.with_borrow_mut(|p| {
+        p.diff.reset();
         p.patch = data::Patch::default();
         p.detail = false;
+        p.compare = None;
         p.failed = false;
         p.loading = false;
         p.hot = None;
@@ -358,6 +366,7 @@ pub(crate) unsafe fn key(msg: &MSG) -> bool {
     let vk = msg.wParam as u32;
     let mods = winrust_common::shortcuts::current_mods();
     use winrust_common::shortcuts::{MOD_CONTROL, Action, get};
+    if operations::typing(msg.hwnd) { return operations::edit_key(win, msg); }
     if PROJECT.with_borrow(compose::shown) && compose::key(win, msg, mods) { return true; }
     if msg.hwnd != win && msg.hwnd != list { return false; }
     if toolbar::shortcut(GetParent(win), msg, || {
@@ -371,7 +380,13 @@ pub(crate) unsafe fn key(msg: &MSG) -> bool {
         return true;
     }
     if !browsing() { return false; }
+    if PROJECT.with_borrow(|p| p.detail) && diff::key(win, msg, mods) { return true; }
     if PROJECT.with_borrow(view::has_bar) {
+        if !PROJECT.with_borrow(|p| p.refs.focused) && ((mods == 0 && matches!(vk, 0x5d | 0x4d | 0x43 | 0x42 | 0x54))
+            || (mods == winrust_common::shortcuts::MOD_SHIFT && vk == 0x79)) {
+            if msg.lParam & (1 << 30) == 0 { operations::history_menu(win, PROJECT.with_borrow(|p| p.selected), Some(vk)); }
+            return true;
+        }
         if mods == MOD_CONTROL && vk == 0x42 {
             SetFocus(win);
             if msg.lParam & (1 << 30) == 0 {

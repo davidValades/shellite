@@ -30,7 +30,7 @@ impl Entry {
     pub(super) fn tip(&self) -> (String, bool) { (self.oid.clone(), self.kind == Kind::Stash) }
 }
 
-fn valid(id: &str) -> bool { matches!(id.len(), 40 | 64) && id.bytes().all(|c| c.is_ascii_hexdigit()) }
+pub(super) fn valid(id: &str) -> bool { matches!(id.len(), 40 | 64) && id.bytes().all(|c| c.is_ascii_hexdigit()) }
 
 pub(super) fn read(root: &Path, stop: &dyn Fn() -> bool) -> Option<Vec<Entry>> {
     let git = status::executable()?;
@@ -372,7 +372,7 @@ mod tests {
             assert!(matches!(&rows[0], Item::Commit { hash, .. } if hash == &e.oid));
             if e.kind == Kind::Stash {
                 assert_eq!(rows.len(), 1);
-                let Some(Content::Patch(patch)) = data::read(&dir, Request::Preview(rows[0].clone()), &|| false) else { panic!("missing stash") };
+                let Some(Content::Patch(patch)) = data::read(&dir, Request::Preview(rows[0].clone(), false, None), &|| false) else { panic!("missing stash") };
                 assert_eq!(patch.added, 1);
             } else if !e.current { assert_eq!(rows[0].title(), "base"); }
         }

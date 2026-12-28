@@ -47,6 +47,23 @@ pub fn run(args: &[String]) -> Result<()> {
         if name == "icon-motion" {
             return icon_motion(&gfx, args.get(1).map_or(".", String::as_str), scale, has("calm"));
         }
+        if name == "close-motion" {
+            // Transparent hover layers for a private desktop, where Windows has no pointer.
+            let dir = std::path::Path::new(args.get(1).map_or(".", String::as_str));
+            std::fs::create_dir_all(dir)?;
+            let turn = smooth_motion::glyphs::Gesture::Quarter;
+            let size = (32. * scale).ceil() as u32;
+            for i in 0..5 {
+                let bgra = gfx.offscreen(size, size, scale, |p| {
+                    let r = rect(0., 0., 32., 32.);
+                    glyph::paint_close_disc(p, r, false);
+                    let cross = glyph::Glyph { ch: g::CLOSE, r, size: 15., color: Color::WHITE };
+                    cross.draw(p, turn.pose(turn.sample(has("calm"), i as f32 / 4., 0.), cross.size));
+                })?;
+                os::image::save_png(&dir.join(format!("close{i}.png")), &Pixels { w: size, h: size, bgra })?;
+            }
+            return Ok(());
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && smooth_core::i18n::find(a).is_none() && !a.contains('=')).collect();

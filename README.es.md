@@ -3,7 +3,12 @@
 <p align="center">Windows 11 sin Explorer. Escritorio, barra, Inicio y carpetas, en Rust.<br>Y Explorer siempre está a un paso.</p>
 <p align="center"><a href="README.md">English</a></p>
 
-![La barra, Inicio, el panel y los ajustes rápidos, en oscuro](docs/images/dark.jpg)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/dark.jpg">
+  <img src="docs/images/shellite-demo.gif" width="100%" alt="Shellite abre un repositorio, compara commits en dos columnas, prepara un mensaje, muestra el README y abre el Administrador de tareas desde Inicio.">
+</picture>
+
+<p align="center">Versión en desarrollo · 25 segundos · <a href="docs/images/dark.jpg">Imagen fija</a> · <a href="docs/demo/README.md">Cómo se hizo</a></p>
 
 > **Estado: 0.2, un experimento.** De momento lo usa una sola persona a diario.
 > Arranca junto a Explorer. Prescindir de Explorer es un ajuste, y viene apagado.
@@ -51,6 +56,18 @@ También puedes seleccionar una fila y pulsar **Espacio**. Con **Tab** alternas 
 **Commit** (**Ctrl+Intro**) guarda solo lo preparado. Si sigues editando un archivo preparado, verás las dos versiones en filas distintas.
 **Commit & Push** (**Ctrl+Mayús+Intro**) crea el commit local y te pide confirmar el destino antes de publicar.
 Si cancelas el envío o falla, el commit queda en tu rama.
+
+### Revisar y comparar
+
+Abre un archivo en *Cambios* o un commit en *Historial*. Pulsa **D** para alternar entre la vista unificada y dos columnas.
+**W** ignora los espacios al comparar. **F3** y **Mayús+F3** saltan al bloque siguiente o anterior. Usa **←** y **→** para leer líneas largas.
+En un commit, **Tab** activa la lista de archivos. Elige uno con las flechas e **Intro** o vuelve a *Todos los archivos*.
+En *Cambios*, **Espacio** prepara o retira el archivo completo, incluso si has ocultado diferencias de espacios.
+
+Haz clic derecho en un commit del grafo y elige *Marcar para comparar*. En otro commit, abre el menú y elige *Diff* con los dos identificadores.
+El primero es la base y el segundo, el destino. En *Historial* también puedes usar **M** para marcar o desmarcar y **C** para comparar.
+**Mayús+F10** abre el menú del commit seleccionado. Desde ahí puedes copiar el SHA, crear una rama local (**B**) o una etiqueta ligera (**T**).
+Escribe el nombre, pulsa **Intro** y confirma, o cancela con **Esc**. La rama activa y tus archivos se mantienen como estaban.
 
 > ¿Tienes los proyectos en otro sitio? Pon su carpeta en la variable de entorno `SHELLITE_REPOS`.
 

@@ -405,7 +405,7 @@ mod tests {
     #[test]
     fn every_text_is_in_every_language() {
         let sources = [include_str!("mod.rs"), include_str!("side.rs"), include_str!("view.rs"), include_str!("catalog.rs"), include_str!("editors.rs"),
-            include_str!("project/mod.rs"), include_str!("project/view.rs"), include_str!("project/data.rs"), include_str!("project/refs.rs"),
+            include_str!("project/mod.rs"), include_str!("project/view.rs"), include_str!("project/data.rs"), include_str!("project/diff.rs"), include_str!("project/operations.rs"), include_str!("project/refs.rs"),
             include_str!("remote.rs"), include_str!("toolbar.rs"), include_str!("project/local.rs"), include_str!("project/compose.rs"),
             include_str!("readme/mod.rs"), include_str!("readme/view.rs"), include_str!("readme/parse.rs"),
             include_str!("readme/image.rs"), include_str!("readme/local.rs"), include_str!("readme/remote.rs")];

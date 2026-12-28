@@ -3,7 +3,12 @@
 <p align="center">Windows 11 without Explorer. A desktop, a bar, Start and folders, written in Rust.<br>And Explorer is always one step away.</p>
 <p align="center"><a href="README.es.md">Español</a> · <a href="#install">Install</a> · <a href="#measured">Measured</a> · <a href="#explorer-always-comes-back">Going back</a> · <a href="#thanks">Thanks</a></p>
 
-![The bar, Start, the home panel and the quick settings, dark](docs/images/dark.jpg)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/dark.jpg">
+  <img src="docs/images/shellite-demo.gif" width="100%" alt="Shellite opens a repository, compares commits side by side, drafts a commit, displays the README and opens Task Manager from Start.">
+</picture>
+
+<p align="center">Development preview · 25 seconds · <a href="docs/images/dark.jpg">Still image</a> · <a href="docs/demo/README.md">How it was made</a></p>
 
 > **State: 0.2, an experiment.** It is one person's daily computer so far. Expect rough edges.
 > It starts next to Explorer. Doing without Explorer is a switch, and it is off.
@@ -61,6 +66,18 @@ You can also select a row and press **Space**. **Tab** moves between the list an
 **Commit** (**Ctrl+Enter**) records only staged changes. If you edit a staged file again, the two versions appear in separate rows.
 **Commit & Push** (**Ctrl+Shift+Enter**) creates the local commit and asks you to confirm the destination before publishing.
 If you cancel the push or it fails, the commit stays on your branch.
+
+### Review and compare
+
+Open a file in *Changes* or a commit in *History*. Press **D** to switch between unified and side-by-side views.
+**W** ignores whitespace. **F3** and **Shift+F3** jump to the next or previous hunk. Use **←** and **→** to read long lines.
+In a commit, **Tab** focuses the file list. Choose a file with the arrow keys and **Enter**, or return to *All files*.
+In *Changes*, **Space** stages or unstages the whole file, including any hidden whitespace changes.
+
+Right-click a commit in the graph and choose *Select for comparison*. On another commit, choose *Diff* with both IDs.
+The first commit is the base and the second is the target. In *History*, **M** marks or unmarks the base and **C** compares.
+**Shift+F10** opens the selected commit’s menu. You can copy the SHA, create a local branch (**B**) or add a lightweight tag (**T**).
+Type a name, press **Enter** and confirm, or cancel with **Esc**. The current branch and working files stay unchanged.
 
 > Projects somewhere else? Set the environment variable `SHELLITE_REPOS` to their folder.
 

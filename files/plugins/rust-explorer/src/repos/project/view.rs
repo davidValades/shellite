@@ -16,7 +16,7 @@ fn tab_width(w: i32) -> i32 { ((w - sc(16)) / 3).clamp(1, sc(116)) }
 pub(super) fn has_bar(p: &Project) -> bool { TAB.get() == Tab::History && !p.detail }
 fn start(p: &Project) -> i32 { if has_bar(p) { refs::start() } else if compose::shown(p) { compose::top() } else { header() + sc(44) } }
 fn height(p: &Project) -> i32 { sc(if p.detail { 21 } else if TAB.get() == Tab::History { 52 } else { 48 }) }
-fn visible(p: &Project, r: RECT) -> usize { ((r.bottom - start(p)) / height(p)).max(1) as usize }
+fn visible(p: &Project, r: RECT) -> usize { ((r.bottom - if p.detail { diff::top(p, r) } else { start(p) }) / height(p)).max(1) as usize }
 pub(super) unsafe fn client(h: HWND) -> RECT {
     let mut r = RECT::default();
     GetClientRect(h, &mut r);
@@ -43,9 +43,9 @@ pub(super) unsafe fn sync(h: HWND) {
         let page = visible(p, r);
         p.top = p.top.min(p.len().saturating_sub(page));
         // Keep the history's client width stable when the compact list takes over the scrollbar.
-        let panel = has_bar(p).then(|| p.refs.compact_scroll(r)).flatten();
+        let panel = if p.detail { p.diff.compact_scroll(p, r) } else { p.refs.compact_scroll(r) };
         let (len, page, pos) = panel.unwrap_or((p.len(), page, p.top));
-        let keep = if has_bar(p) { SIF_DISABLENOSCROLL } else { 0 };
+        let keep = if has_bar(p) || p.detail { SIF_DISABLENOSCROLL } else { 0 };
         SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_POS | SIF_PAGE | keep,
             nMax: len.saturating_sub(1) as i32, nPage: page as u32, nPos: pos as i32, ..Default::default() }
     });
@@ -66,13 +66,13 @@ pub(super) unsafe fn step(h: HWND, vk: u32) {
             0x26 => pos.saturating_sub(1), 0x28 => (pos + 1).min(last),
             0x25 if p.detail => { p.column = p.column.saturating_sub(12); return; }
             0x27 if p.detail => {
-                let max = p.patch.width;
+                let max = p.diff.width;
                 p.column = (p.column + 12).min(max.saturating_sub(12));
                 return;
             }
             _ => return,
         };
-        if p.detail { p.top = next; }
+        if p.detail { p.diff.anchor = None; p.top = next; }
         else { p.selected = next; p.top = p.top.clamp((next + 1).saturating_sub(page), next); }
         p.hot = None;
     });
@@ -98,6 +98,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             SetDCBrushColor(dc, ui::pill());
             return GetStockObject(DC_BRUSH) as isize;
         }
+        WM_COMMAND if operations::typing(lp as HWND) => {
+            if wp >> 16 == 0x0200 { operations::cancel_name(); }
+        }
         WM_COMMAND if compose::input(lp as HWND) => {
             if wp >> 16 == 0x0300 { compose::changed(h); }
             if matches!(wp >> 16, 0x0100 | 0x0200) { InvalidateRect(h, ptr::null(), 0); }
@@ -110,6 +113,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 sync(h);
             }
         }
+        WM_RBUTTONUP if PROJECT.with_borrow(has_bar) => {
+            let area = client(h);
+            let row = PROJECT.with_borrow(|p| if p.refs.covers(area, x, y) { None } else { hit(p, y) });
+            if let Some(i) = row { operations::history_menu(h, i, None); }
+        }
+        WM_LBUTTONDOWN if PROJECT.with_borrow(|p| p.detail) => {
+            let width = client(h).right;
+            PROJECT.with_borrow_mut(|p| p.diff.down = diff::hit_button(p, width, x, y));
+            InvalidateRect(h, ptr::null(), 0);
+        }
         WM_LBUTTONDOWN => {
             if PROJECT.with_borrow(compose::shown) {
                 let width = client(h).right;
@@ -120,6 +133,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let action = toolbar::hit(client(h).right, header(), x, y);
             PROJECT.with_borrow_mut(|p| if has_bar(p) { p.bar.pressed = action; });
             if action.is_some() { InvalidateRect(h, ptr::null(), 0); }
+        }
+        WM_LBUTTONUP if y >= header() && PROJECT.with_borrow(|p| p.detail) => {
+            SetFocus(h);
+            let area = client(h);
+            let button = PROJECT.with_borrow_mut(|p| {
+                let down = p.diff.down.take();
+                let up = diff::hit_button(p, area.right, x, y);
+                up.filter(|b| down == up || *b == diff::Button::Back)
+            });
+            if let Some(b) = button { diff::activate(h, b); }
+            else { diff::files(h, |v, p| {
+                if v.covers_files(p, area, x, y) { return v.click_files(p, area, y); }
+                v.files_focused = false;
+                false
+            }); }
         }
         WM_LBUTTONUP => {
             if PROJECT.with_borrow(compose::shown) {
@@ -148,7 +176,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let area = client(h);
                 if PROJECT.with_borrow(|p| has_bar(p) && p.refs.covers(area, x, y)) {
                     choose_ref(h, |panel| panel.click(area, y));
-                } else if PROJECT.with_borrow(|p| p.detail && y < start(p)) { back(); }
+                }
                 else if let Some(i) = PROJECT.with_borrow(|p| hit(p, y)) { open(i); }
             }
         }
@@ -160,6 +188,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             } else { None };
             let action = (m == WM_MOUSEMOVE).then(|| toolbar::hit(client(h).right, header(), x, y)).flatten();
             if PROJECT.with_borrow_mut(|p| {
+                if p.detail {
+                    if m == ui::WM_MOUSELEAVE { p.diff.down = None; }
+                    return diff::update(p, |v, p| v.hover(p, area, x, if m == WM_MOUSEMOVE { y } else { -1 }));
+                }
                 let prev = p.bar.hot;
                 let before = p.composer.hot;
                 p.composer.hot = if m == WM_MOUSEMOVE { compose::hit(p, area.right, x, y, hot) } else { p.composer.down = None; None };
@@ -174,6 +206,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             if m == WM_MOUSEWHEEL {
                 let mut pt = POINT { x, y };
                 ScreenToClient(h, &mut pt);
+                if PROJECT.with_borrow(|p| p.detail && p.diff.covers_files(p, r, pt.x, pt.y)) {
+                    PROJECT.with_borrow_mut(|p| diff::update(p, |v, p| v.scroll_files(p, r, (wp >> 16) as i16 as i32)));
+                    sync(h);
+                    return 0;
+                }
                 if PROJECT.with_borrow(|p| has_bar(p) && p.refs.covers(r, pt.x, pt.y)) {
                     PROJECT.with_borrow_mut(|p| p.refs.scroll(r, (wp >> 16) as i16 as i32));
                     sync(h);
@@ -181,7 +218,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 }
             }
             PROJECT.with_borrow_mut(|p| {
-                let panel = has_bar(p).then(|| p.refs.compact_scroll(r)).flatten();
+                let panel = if p.detail { p.diff.compact_scroll(p, r) } else { p.refs.compact_scroll(r) };
                 let (len, page, top) = panel.unwrap_or((p.len(), visible(p, r), p.top));
                 let (page, top) = (page as i32, top as i32);
                 let next = if m == WM_MOUSEWHEEL {
@@ -200,8 +237,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         SB_TOP => 0, SB_BOTTOM => len as i32, _ => top,
                     }
                 };
-                if panel.is_some() { p.refs.scroll_to(r, next.max(0) as usize); }
-                else { p.top = next.max(0) as usize; }
+                if panel.is_some() && p.detail { diff::update(p, |v, p| v.scroll_files_to(p, r, next.max(0) as usize)); }
+                else if panel.is_some() { p.refs.scroll_to(r, next.max(0) as usize); }
+                else { p.diff.anchor = None; p.top = next.max(0) as usize; }
                 p.hot = None;
                 p.composer.reset_hover();
             });
@@ -209,7 +247,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_XBUTTONUP if wp >> 16 == 1 && PROJECT.with_borrow(|p| p.detail) => back(),
         WM_XBUTTONUP => nav(GetParent(h), wp >> 16 == 1),
-        WM_DESTROY => { compose::destroy(); cancel(); release_frame(); }
+        WM_DESTROY => { operations::cancel_name(); compose::destroy(); cancel(); release_frame(); }
         _ => return DefWindowProcW(h, m, wp, lp),
     }
     0
@@ -264,36 +302,20 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Project) {
 }
 
 unsafe fn body(dc: HDC, r: RECT, p: &Project) {
+    if p.detail { return diff::draw(dc, r, p); }
     let start = start(p);
-    if p.detail {
-        icon(dc, "\u{E72B}", rc(sc(10), header(), sc(46), start), link());
-        if let Some(item) = p.rows.get(p.selected) {
-            font(dc, 14, true);
-            let stats = p.patch.added + p.patch.removed > 0 && !p.patch.clipped;
-            let end = r.right - sc(if stats { 126 } else { 16 });
-            text(dc, item.title(), rc(sc(50), header(), end, start), pal().text, DT_LEFT);
-            if stats {
-                font(dc, 13, true);
-                text(dc, &format!("+{}", p.patch.added), rc(end, header(), end + sc(52), start), green(), DT_RIGHT);
-                text(dc, &format!("−{}", p.patch.removed), rc(end + sc(56), header(), r.right - sc(20), start), red(), DT_RIGHT);
-            }
-        }
-        fill(dc, rc(0, start - 1, r.right, start), pal().line, 0);
-    }
     if p.len() == 0 {
         let message = if p.loading { t!("Загрузка…", "Loading…", es: "Cargando…", cs: "Načítání…", ja: "読み込み中…", pt: "Carregando…", zh: "正在加载…", de: "Wird geladen…", fr: "Chargement…", tr: "Yükleniyor…", tw: "載入中…", ko: "불러오는 중…", uk: "Завантаження…", ar: "جارٍ التحميل…", pl: "Wczytywanie…") }
-            else if p.failed && p.detail { t!("Нет просмотра", "Preview unavailable", es: "Vista previa no disponible", cs: "Náhled není k dispozici", ja: "プレビューできません", pt: "Pré-visualização indisponível", zh: "无法预览", de: "Keine Vorschau verfügbar", fr: "Aperçu indisponible", tr: "Önizleme yok", tw: "無法預覽", ko: "미리 보기 없음", uk: "Перегляд недоступний", ar: "المعاينة غير متاحة", pl: "Podgląd niedostępny") }
             else if p.failed { t!("Ошибка Git", "Cannot read Git data", es: "No se pudo leer Git", cs: "Data Gitu nelze načíst", ja: "Git を読み込めません", pt: "Não foi possível ler o Git", zh: "无法读取 Git 数据", de: "Git-Daten nicht lesbar", fr: "Lecture de Git impossible", tr: "Git verileri okunamadı", tw: "無法讀取 Git 資料", ko: "Git 데이터를 읽을 수 없음", uk: "Не вдалося прочитати дані Git", ar: "تعذّرت قراءة بيانات Git", pl: "Nie można odczytać danych Git") }
-            else if p.detail { t!("Нет различий", "No differences", es: "Sin diferencias", cs: "Žádné rozdíly", ja: "差分はありません", pt: "Sem diferenças", zh: "没有差异", de: "Keine Unterschiede", fr: "Aucune différence", tr: "Fark yok", tw: "沒有差異", ko: "차이 없음", uk: "Немає відмінностей", ar: "لا توجد اختلافات", pl: "Brak różnic") }
             else if TAB.get() == Tab::History { t!("Нет коммитов", "No commits yet", es: "Todavía no hay commits", cs: "Zatím žádné commity", ja: "コミットはまだありません", pt: "Ainda não há commits", zh: "还没有提交", de: "Noch keine Commits", fr: "Aucun commit pour l’instant", tr: "Henüz commit yok", tw: "尚無提交", ko: "아직 커밋 없음", uk: "Комітів ще немає", ar: "لا توجد عمليات إيداع بعد", pl: "Nie ma jeszcze commitów") }
             else { t!("Нет изменений", "No local changes", es: "Sin cambios locales", cs: "Žádné místní změny", ja: "ローカルの変更はありません", pt: "Sem alterações locais", zh: "没有本地更改", de: "Keine lokalen Änderungen", fr: "Aucune modification locale", tr: "Yerel değişiklik yok", tw: "沒有本機變更", ko: "로컬 변경 사항 없음", uk: "Немає локальних змін", ar: "لا توجد تغييرات محلية", pl: "Brak lokalnych zmian") };
         font(dc, 14, false);
         text(dc, message, rc(r.left, start, r.right, start + sc(90)), pal().dim, DT_CENTER);
     }
+    let base = operations::marked(&p.root);
     for i in p.top..(p.top + visible(p, r) + 1).min(p.len()) {
         let top = start + (i - p.top) as i32 * height(p);
         let row = rc(r.left + sc(10), top, r.right - sc(10), top + height(p));
-        if p.detail { line(dc, row, &p.patch.lines[i], p.column); continue; }
         if i == p.selected || p.hot == Some(i) {
             let color = if i == p.selected { mix(ui::listbg(), pal().accent, 0.11) } else { pal().hover };
             fill(dc, rc(row.left, top + sc(2), row.right, row.bottom - sc(2)), color, sc(7));
@@ -302,6 +324,9 @@ unsafe fn body(dc: HDC, r: RECT, p: &Project) {
         // The line between two rows leaves the graph alone.
         let from = if TAB.get() == Tab::History { row.left + graph::width(lanes) } else { sc(18) };
         fill(dc, rc(from, row.bottom - 1, row.right - sc(8), row.bottom), pal().line, 0);
+        if matches!(&p.rows[i], Item::Commit { hash, .. } if base.as_ref() == Some(hash)) {
+            fill(dc, rc(row.left, top + sc(6), row.left + sc(3), row.bottom - sc(6)), pal().accent, sc(2));
+        }
         entry(dc, row, &p.rows[i], lanes);
     }
 }
@@ -397,35 +422,4 @@ unsafe fn entry(dc: HDC, r: RECT, item: &Item, lanes: usize) {
         }
         _ => { font(dc, 13, true); text(dc, item.title(), r, link(), DT_CENTER); }
     }
-}
-
-fn red() -> u32 { if winrust_common::style::style().light() { ui::error_red() } else { 0x8585ff } }
-
-unsafe fn line(dc: HDC, r: RECT, line: &data::Line, column: usize) {
-    let code = line.old.is_some() || line.new.is_some();
-    let (color, tint) = match (line.old, line.new) {
-        (None, None) if line.file => (pal().text, 0.09),
-        (None, None) if line.text.starts_with("@@") => (link(), 0.12),
-        (None, Some(_)) => (green(), 0.13),
-        (Some(_), None) => (red(), 0.12),
-        (Some(_), Some(_)) => (pal().text, 0.0),
-        _ => (pal().dim, 0.0),
-    };
-    if tint > 0.0 { fill(dc, r, mix(ui::listbg(), color, tint), 0); }
-    let mut left = r.left + sc(10);
-    if code {
-        SelectObject(dc, kept_font(12, 400, "Consolas") as _);
-        for n in [line.old, line.new] {
-            if let Some(n) = n {
-                text(dc, &n.to_string(), rc(left, r.top, left + sc(38), r.bottom), pal().dim, DT_RIGHT);
-            }
-            left += sc(44);
-        }
-        fill(dc, rc(left, r.top, left + 1, r.bottom), pal().line, 0);
-        left += sc(12);
-    }
-    let mut chars = line.text.chars();
-    if column > 0 && code { chars.nth(column - 1); }
-    if line.file { font(dc, 13, true); } else { SelectObject(dc, kept_font(14, 400, "Consolas") as _); }
-    text(dc, chars.as_str(), rc(left, r.top, r.right, r.bottom), color, DT_LEFT);
 }

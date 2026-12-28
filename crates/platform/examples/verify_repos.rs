@@ -10,6 +10,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const NAME: &str = "ShelliteRepositoryTest";
 
+#[path = "verify_repos/demo.rs"]
+mod demo;
+
 fn start(exe: &str, args: &str) -> PROCESS_INFORMATION {
     let mut line: Vec<u16> = format!("\"{exe}\" {args}").encode_utf16().chain([0]).collect();
     let mut desk: Vec<u16> = format!("WinSta0\\{NAME}").encode_utf16().chain([0]).collect();
@@ -51,12 +54,19 @@ fn main() {
         return std::fs::write(out, format!("{project}\n{}", std::env::current_dir().unwrap().display())).unwrap();
     }
     let exe = std::env::args().nth(1).expect("path to shellite-files.exe");
+    let filming = std::env::args().nth(2).as_deref() == Some("--demo");
+    if filming {
+        assert!(std::env::var_os("SHELLITE_REPOS").is_none(), "demo requires disposable repositories");
+    }
     let dir = std::env::current_dir().unwrap().join("target").join("repo-check");
     std::fs::create_dir_all(&dir).unwrap();
     if std::env::var_os("SHELLITE_REPOS").is_none() {
         let root = dir.join(format!("projects-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         for project in ["shellite", "clean"] {
+            if filming && project == "clean" {
+                continue; // Empty repositories show their absolute path instead of a commit message.
+            }
             let status = std::process::Command::new("git").args(["init", "-q", "-b", "main"]).arg(root.join(project)).status().unwrap();
             assert!(status.success());
         }
@@ -93,10 +103,15 @@ fn main() {
         commit("barra.md", "Limpiar la barra de herramientas");
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         git(&["merge", "-q", "--no-ff", "-m", "Unir la vista rápida", "vista-rapida"]);
+        std::fs::write(project.join("README.md"), "# Shellite\n\nExplorador de proyectos\n").unwrap();
+        let code = if filming { "fn main() {\n    println!(\"Proyectos\");\n}\n" } else { "fn main() {\n    println!(\"Archivos y ajustes\");\n}\n" };
+        std::fs::write(project.join("src/main.rs"), code).unwrap();
+        git(&["add", "README.md", "src/main.rs"]);
         commit("ajustes.md", "Reunir los ajustes en seis páginas");
         std::fs::write(project.join("README.md"), "# Trabajo guardado\n").unwrap();
         git(&["stash", "push", "-q", "-m", "Borrador del README"]);
-        std::fs::write(project.join("README.md"), "# Shellite\n\nExplorador de archivos\n").unwrap();
+        let readme = if filming { demo::README } else { "# Shellite\n\nExplorador de archivos\n" };
+        std::fs::write(project.join("README.md"), readme).unwrap();
         git(&["add", "README.md"]);
         std::fs::write(project.join("src/main.rs"), "fn main() {\n    println!(\"Archivos, Cambios e Historial\");\n}\n").unwrap();
         std::fs::write(project.join("notas locales.md"), "Example\n").unwrap();
@@ -138,8 +153,10 @@ fn main() {
             }
         }
         // A readable branch with an incomplete Git database must never appear clean.
-        std::fs::create_dir_all(root.join("unavailable/.git")).unwrap();
-        std::fs::write(root.join("unavailable/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        if !filming {
+            std::fs::create_dir_all(root.join("unavailable/.git")).unwrap();
+            std::fs::write(root.join("unavailable/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
         std::env::set_var("SHELLITE_REPOS", root);
     }
     std::env::set_var("APPDATA", dir.join("roaming"));
@@ -183,7 +200,7 @@ fn main() {
             let _ = MoveWindow(win, 50, 50, 1120, 760, true);
             wait(350);
             action(20, 2);
-            wait(3100);
+            wait(if filming { 6500 } else { 3100 });
             let page = child().expect("inline panel");
             let list = FindWindowExW(Some(win), None, w!("SysListView32"), None).unwrap();
             assert!(IsWindowVisible(page).as_bool() && !IsWindowVisible(list).as_bool());
@@ -192,6 +209,9 @@ fn main() {
             // One click shows the graph beside the list, two go in, and a commit leads to itself.
             let side = FindWindowExW(Some(win), None, w!("ShelliteRepositorySide"), None).expect("the graph beside the list");
             assert!(IsWindowVisible(side).as_bool());
+            if filming {
+                return demo::capture(win, page, &dir);
+            }
             let at = |to: HWND, message: u32, x: i32, y: i32| {
                 let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(win) as i32;
                 PostMessageW(Some(to), message, WPARAM(0), LPARAM((((y * dpi / 96) << 16) | (x * dpi / 96)) as isize)).unwrap();
@@ -321,7 +341,45 @@ fn main() {
             shoot(win, &dir.join("pull-hover.png"));
             click(360, 44 + 44 + 37 + 26);
             shoot(win, &dir.join("commit.png"));
+            let diff_key = |vk| {
+                PostMessageW(Some(project), WM_KEYDOWN, WPARAM(vk), LPARAM(0)).unwrap();
+                wait(350);
+            };
+            diff_key(0x44);
+            shoot(win, &dir.join("split.png"));
+            diff_key(9);
+            diff_key(0x23);
+            diff_key(0x0d);
+            shoot(win, &dir.join("split-file.png"));
+            diff_key(0x57);
+            wait(500);
+            diff_key(0x72);
+            let _ = MoveWindow(win, 50, 50, 640, 620, true);
+            diff_key(9);
+            shoot(win, &dir.join("commit-small.png"));
+            diff_key(0x1b);
+            let _ = MoveWindow(win, 50, 50, 1120, 760, true);
             click(22, 65);
+            if std::env::var_os("SHELLITE_REPOS").is_some_and(|r| std::path::Path::new(&r).starts_with(&dir)) {
+                diff_key(0x28); // previous commit
+                diff_key(0x4d); // mark the base
+                diff_key(0x26);
+                diff_key(0x43); // compare with the current row
+                wait(700);
+                shoot(win, &dir.join("compare.png"));
+                click(22, 65);
+                for vk in [0x42, 0x54] {
+                    diff_key(vk);
+                    // The hidden draft and the temporary reference editor are siblings.
+                    let first = FindWindowExW(Some(project), None, w!("EDIT"), None).unwrap();
+                    let name = if first == message { FindWindowExW(Some(project), Some(first), w!("EDIT"), None).expect("reference name") } else { first };
+                    assert!(IsWindowVisible(name).as_bool() && name != message);
+                    shoot(win, &dir.join(if vk == 0x42 { "branch-name.png" } else { "tag-name.png" }));
+                    PostMessageW(Some(name), WM_KEYDOWN, WPARAM(0x1b), LPARAM(0)).unwrap();
+                    wait(300);
+                    assert!(!IsWindowVisible(name).as_bool(), "Esc cancels reference creation");
+                }
+            }
             let _ = MoveWindow(win, 50, 50, 440, 620, true);
             wait(500);
             shoot(win, &dir.join("history-small.png"));
