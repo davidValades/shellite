@@ -22,6 +22,23 @@ cargo build --release --manifest-path files/Cargo.toml -p rust-explorer
 copy files\target\release\rust-explorer.exe target\fast\shellite-files.exe
 ```
 
+### Packaging the optional CPU reader
+
+The published shell embeds a dedicated service executable. To build the same
+package locally from the repository root in PowerShell, use the same profile
+for both steps. No service is installed by building or running the bar.
+
+```powershell
+cargo build --locked --profile fast -p smooth-platform --bin shellite-temperature
+$env:SHELLITE_TEMPERATURE_EXE = (Resolve-Path target/fast/shellite-temperature.exe).Path
+cargo build --locked --profile fast -p smooth-shell
+Remove-Item Env:SHELLITE_TEMPERATURE_EXE
+```
+
+A plain development build can read an existing service. Without the embedded
+binary it retains the session reader for local debugging. See
+[the reader notes](crates/platform/pawnio/README.md) for the installation test.
+
 ## Where things are
 
 Some names are still those of the projects Shellite comes from.

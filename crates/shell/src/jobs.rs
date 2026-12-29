@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
 pub enum Msg {
+    TemperatureSetup(bool, std::io::Result<()>),
     Pawn(Result<Option<f32>, String>),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),

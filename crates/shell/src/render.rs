@@ -236,7 +236,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Widget(Island::Memory)
         }
-        "pawnio-install" | "pawnio-ready" => {
+        "pawnio-install" | "pawnio-ready" | "pawnio-service" => {
+            st.service_installed = name == "pawnio-service";
             st.pawn_installed = name == "pawnio-ready";
             What::Settings(Page::Bar)
         }

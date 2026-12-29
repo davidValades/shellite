@@ -422,6 +422,15 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
 
+            Act::TemperatureService(remove) => {
+                if self.st.pawn_busy || self.st.service_installed != remove {
+                    return;
+                }
+                self.st.pawn_busy = true;
+                self.dirty |= topic::VIEW;
+                let link = self.link.clone();
+                util::thread("thermal-setup", move || link.send(jobs::Msg::TemperatureSetup(remove, smooth_platform::thermal_setup::request(remove))));
+            }
             Act::PawnIO => {
                 if self.st.pawn_busy {
                     return;

@@ -35,6 +35,8 @@ jobs:
         run: |
           mkdir out && cp files/target/release/rust-explorer.exe out/shellite-files.exe
           export SHELLITE_FILES_SHA256="$(sha256sum out/shellite-files.exe | cut -c1-64)"
+          cargo build --release --locked -p smooth-platform --bin shellite-temperature
+          export SHELLITE_TEMPERATURE_EXE="$(cygpath -aw target/release/shellite-temperature.exe)"
           cargo build --release --locked -p smooth-shell
           grep -q "$SHELLITE_FILES_SHA256" target/release/shellite.exe
       - name: It says what it should
@@ -42,6 +44,7 @@ jobs:
       - run: |
           cp target/release/shellite.exe notes.md out
           cp packaging/licences-head.txt out/shellite-licences.txt
+          cat crates/platform/pawnio/{README.md,COPYING,MPL-2.0.txt} >> out/shellite-licences.txt
           python packaging/licences.py out/shellite-licences.txt . smooth-shell files rust-explorer
           cd out && sha256sum -t shellite.exe shellite-files.exe shellite-licences.txt > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4

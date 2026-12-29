@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Adapted from MiniMonitor and LibreHardwareMonitor. See ../pawnio/README.md.
-//! Optional, session-only CPU thermometer. The elevated process accepts only
+//! CPU reader for the shared service and the development session helper.
+//! The session helper accepts only
 //! a sample pulse or shutdown; module, operation and register are fixed here.
 use crate::util;
 use std::fs::{File, OpenOptions};
@@ -63,13 +64,13 @@ pub fn supported() -> bool {
     chip().is_some()
 }
 
-struct Reader {
+pub(crate) struct Reader {
     file: File,
     chip: Chip,
     lock: Owned<HANDLE>,
 }
 impl Reader {
-    fn open() -> Result<Self> {
+    pub(crate) fn open() -> Result<Self> {
         let chip = chip().ok_or_else(|| Error::from(io::ErrorKind::Unsupported))?;
         let blob: &[u8] = match chip {
             Chip::Ryzen => include_bytes!("../pawnio/AMDFamily17.bin"),
@@ -103,7 +104,7 @@ impl Reader {
         }
         Ok(value as u32)
     }
-    fn temperature(&self) -> Result<f32> {
+    pub(crate) fn temperature(&self) -> Result<f32> {
         unsafe {
             if !matches!(WaitForSingleObject(*self.lock, 500), WAIT_OBJECT_0 | WAIT_ABANDONED) {
                 return Err(Error::from(io::ErrorKind::TimedOut));

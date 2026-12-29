@@ -193,6 +193,11 @@ pub fn uninstall() -> Done {
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
+    if smooth_platform::thermal_service::installed() && sure(tr("Remove the temperature reader for all users?"), tr("Shared reader · Keeps PawnIO when removed"), tr("Uninstall"), ask::Kind::Main) {
+        if let Err(e) = smooth_platform::thermal_setup::request(true) {
+            tell(&format!("{} · {e}", tr("That did not work")), true);
+        }
+    }
     if claude_undo().is_ok() {
         // Both were only there to give the status line back.
         for f in [earlier_line(), before_us(&claude_settings())] {

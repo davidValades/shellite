@@ -59,14 +59,28 @@ fn use_console() {
     let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
+#[cfg(temperature_package)]
+const READER: &[u8] = include_bytes!(env!("SHELLITE_TEMPERATURE_EXE"));
+#[cfg(not(temperature_package))]
+const READER: &[u8] = &[];
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
+    if matches!(first, "--install-temperature" | "--remove-temperature") {
+        let result = if first == "--install-temperature" { smooth_platform::thermal_setup::install(READER) } else { smooth_platform::thermal_setup::remove() };
+        std::process::exit(result.err().map_or(0, |e| e.raw_os_error().unwrap_or(1)))
+    }
     if first == "--probe-temperature" {
         use_console();
+        println!("reader packaged={} installed={}", !READER.is_empty(), smooth_platform::thermal_service::installed());
         println!("PawnIO installed={} supported={}", smooth_platform::pawnio::installed(), smooth_platform::pawnio::supported());
         if arg(1) == "--read" {
+            if let Some(t) = smooth_platform::thermal_service::sample() {
+                println!("CPU {t:.1} °C");
+                return;
+            }
             match smooth_platform::pawnio::Client::start().and_then(|c| c.sample()) {
                 Ok(t) => println!("CPU {t:.1} °C"),
                 Err(e) => {

@@ -291,10 +291,19 @@ fn rows(l: &mut List, p: Page) {
                     (tr("Separate").into(), groups == enabled, Act::Set(Rc::new(|c| c.bar.groups.clear()))),
                 ],
             );
-            if smooth_platform::pawnio::supported() {
+            if st.service_installed || smooth_platform::pawnio::supported() {
                 let title = format!("PawnIO · {}", tr("CPU temperature"));
                 if st.pawn_busy {
                     l.note(&format!("{title} …"))
+                } else if st.service_installed {
+                    l.button(tr("CPU temperature"), tr("Shared reader · Keeps PawnIO when removed"), tr("Uninstall"), Act::TemperatureService(true));
+                } else if !crate::READER.is_empty() {
+                    l.button(
+                        tr("CPU temperature"),
+                        if st.pawn_installed { tr("Reader for all users · Administrator required") } else { tr("PawnIO and reader for all users · Administrator required") },
+                        if st.pawn_installed { tr("Install reader") } else { tr("Install PawnIO") },
+                        Act::TemperatureService(false),
+                    );
                 } else if !st.pawn_installed {
                     l.button(&title, tr("Optional driver via WinGet"), tr("Install PawnIO"), Act::PawnIO);
                 } else {

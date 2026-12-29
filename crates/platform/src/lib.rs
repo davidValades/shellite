@@ -28,6 +28,8 @@ pub mod privacy;
 pub mod sqlite;
 pub mod stats;
 pub mod taskbar;
+pub mod thermal_service;
+pub mod thermal_setup;
 pub mod tray;
 pub mod util;
 pub mod wallpaper;

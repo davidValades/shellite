@@ -238,6 +238,7 @@ pub enum Act {
     DesktopWidget(os::desk_widgets::Command),
     /// Fan at full speed, or back to automatic.
     PawnIO,
+    TemperatureService(bool),
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -405,6 +406,7 @@ pub struct State {
     pub temperatures: VecDeque<f32>,
     pub graphics: VecDeque<f32>,
     pub gpu_temperatures: VecDeque<f32>,
+    pub service_installed: bool,
     pub pawn_installed: bool,
     pub pawn_busy: bool,
     pub pawn: Option<std::sync::mpsc::SyncSender<()>>,
@@ -509,6 +511,7 @@ impl State {
             temperatures: Default::default(),
             graphics: Default::default(),
             gpu_temperatures: Default::default(),
+            service_installed: os::thermal_service::installed(),
             pawn_installed: os::pawnio::installed(),
             pawn_busy: false,
             pawn: None,

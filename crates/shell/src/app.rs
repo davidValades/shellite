@@ -1163,6 +1163,19 @@ impl App {
                 // Painting would ask for the next look, but perhaps there is nothing to paint.
                 self.demand();
             }
+            Msg::TemperatureSetup(remove, result) => {
+                st.pawn_busy = false;
+                st.pawn_installed = smooth_platform::pawnio::installed();
+                st.service_installed = smooth_platform::thermal_service::installed();
+                self.dirty |= topic::VIEW | topic::COOLING | topic::STATS | topic::MEMORY | topic::CPU;
+                if let Err(e) = result {
+                    self.say(tr("That did not work"), &format!("Shellite · {} · {e}", tr("CPU temperature")));
+                } else if !remove && st.service_installed && !st.cfg.bar.order.contains(&Island::Temperature) {
+                    self.set(|c| c.bar.order.push(Island::Temperature));
+                } else if remove {
+                    st.temperatures.clear();
+                }
+            }
             Msg::Pawn(Ok(Some(value))) => {
                 if st.pawn.is_none() {
                     return;
@@ -2021,6 +2034,7 @@ impl App {
             }
             What::Settings(_) => {
                 self.st.pawn_installed = smooth_platform::pawnio::installed();
+                self.st.service_installed = smooth_platform::thermal_service::installed();
                 let c = &self.st.cfg;
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));

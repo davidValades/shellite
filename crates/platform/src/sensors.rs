@@ -1,4 +1,4 @@
-//! Read WDDM counters directly on the sensor worker. No vendor DLLs.
+//! Read Windows counters and optional CPU telemetry on the sensor worker.
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Wdk::Graphics::Direct3D::*;
@@ -147,6 +147,9 @@ impl Sensors {
     pub fn sample(&mut self, cpu: bool, gpu: bool, heat: bool) -> Reading {
         let mut out = Reading::default();
         if cpu {
+            out.cpu_temperature = crate::thermal_service::sample().map(|t| t / 100.);
+        }
+        if cpu && out.cpu_temperature.is_none() {
             if !self.checked {
                 self.checked = true;
                 self.thermal = Thermal::open();
