@@ -672,3 +672,4 @@ Waiting for a game = ゲームを待機中
 Prefer performance while playing = ゲーム中はパフォーマンスを優先
 Restore the previous power mode when leaving the game. = ゲーム終了時に元の電源モードに戻します。
 Drop one performance island onto another to combine them. = パフォーマンスの島を別の島にドラッグして結合します。
+GPU temperature = GPU 温度

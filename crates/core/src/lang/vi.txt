@@ -673,3 +673,4 @@ Waiting for a game = Đang chờ trò chơi
 Prefer performance while playing = Ưu tiên hiệu suất khi chơi
 Restore the previous power mode when leaving the game. = Khôi phục chế độ nguồn trước khi thoát trò chơi.
 Drop one performance island onto another to combine them. = Kéo một đảo hiệu suất lên đảo khác để ghép chúng.
+GPU temperature = Nhiệt độ GPU

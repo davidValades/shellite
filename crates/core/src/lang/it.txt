@@ -669,3 +669,4 @@ Waiting for a game = In attesa di un gioco
 Prefer performance while playing = Preferisci le prestazioni in gioco
 Restore the previous power mode when leaving the game. = Ripristina la modalità di alimentazione precedente quando esci dal gioco.
 Drop one performance island onto another to combine them. = Trascina un’isola delle prestazioni su un’altra per unirle.
+GPU temperature = Temperatura GPU

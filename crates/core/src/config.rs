@@ -107,6 +107,7 @@ pub enum Island {
     #[serde(alias = "cooling")]
     Temperature,
     Graphics,
+    GpuTemperature,
     ShowDesktop,
 }
 
@@ -127,9 +128,10 @@ impl Island {
         Island::ShowDesktop,
         Island::Temperature,
         Island::Graphics,
+        Island::GpuTemperature,
     ];
     pub fn metric(self) -> bool {
-        matches!(self, Self::Cpu | Self::Memory | Self::Temperature | Self::Graphics)
+        matches!(self, Self::Cpu | Self::Memory | Self::Temperature | Self::Graphics | Self::GpuTemperature)
     }
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -393,8 +395,8 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Cpu, Memory, Temperature, Status, Pill, Apps, Ai],
-            groups: vec![vec![Cpu, Memory, Temperature]],
+            order: vec![Disk, Cpu, Memory, Temperature, Graphics, GpuTemperature, Status, Pill, Apps, Ai],
+            groups: vec![vec![Cpu, Memory, Temperature, Graphics, GpuTemperature]],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -649,7 +651,7 @@ mod performance_tests {
     fn drop_merges_groups_without_duplicates_and_keeps_other_islands() {
         let mut b = Bar::default();
         b.groups.clear();
-        b.order.push(Graphics);
+        b.order.retain(|i| *i != GpuTemperature);
         let original = b.order.clone();
         b.join(Memory, Cpu);
         b.join(Graphics, Temperature);

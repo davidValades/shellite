@@ -15,6 +15,15 @@ fn main() {
         let t = Instant::now();
         println!("== {a}");
         match a.as_str() {
+            "sensors" => {
+                let mut monitor = sensors::Sensors::default();
+                for _ in 0..4 {
+                    let start = Instant::now();
+                    let sample = monitor.sample(true, true, true);
+                    println!("{sample:?} {:?}", start.elapsed());
+                    wait(600);
+                }
+            }
             "sys" => {
                 println!("{:?}", util::system_look());
                 for m in util::monitors() {

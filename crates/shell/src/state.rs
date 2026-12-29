@@ -403,6 +403,7 @@ pub struct State {
     pub memory: VecDeque<f32>,
     pub temperatures: VecDeque<f32>,
     pub graphics: VecDeque<f32>,
+    pub gpu_temperatures: VecDeque<f32>,
     pub game_title: Option<String>,
     pub boosting: bool,
     pub metric_drag: Option<(Island, f32, f32)>,
@@ -502,6 +503,7 @@ impl State {
             memory: Default::default(),
             temperatures: Default::default(),
             graphics: Default::default(),
+            gpu_temperatures: Default::default(),
             game_title: None,
             boosting: false,
             metric_drag: None,
@@ -549,6 +551,7 @@ impl State {
     pub fn available(&self, i: Island) -> bool {
         match i {
             Island::Temperature => !self.temperatures.is_empty(),
+            Island::GpuTemperature => !self.gpu_temperatures.is_empty(),
             Island::Graphics => !self.graphics.is_empty(),
             _ => true,
         }
@@ -557,6 +560,7 @@ impl State {
         match i {
             Island::Memory => &self.memory,
             Island::Temperature => &self.temperatures,
+            Island::GpuTemperature => &self.gpu_temperatures,
             Island::Graphics => &self.graphics,
             _ => &self.cpu,
         }

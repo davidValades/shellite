@@ -117,7 +117,7 @@ fn detail(st: &State, i: Island) -> String {
             DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
             DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
         }),
-        Island::Temperature | Island::Graphics => metric_value(st, i),
+        Island::Temperature | Island::Graphics | Island::GpuTemperature => metric_value(st, i),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
@@ -171,7 +171,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
-        Island::Memory | Island::Cpu | Island::Temperature | Island::Graphics => Some((tr("Performance").into(), Act::Toggle(What::Widget(Island::Temperature)))),
+        Island::Memory | Island::Cpu | Island::Temperature | Island::Graphics | Island::GpuTemperature => Some((tr("Performance").into(), Act::Toggle(What::Widget(Island::Temperature)))),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
 
@@ -227,7 +227,7 @@ pub fn speed(v: f64) -> String {
 
 pub fn metric_value(st: &State, i: Island) -> String {
     let Some(v) = st.samples(i).back() else { return "—".into() };
-    if i == Island::Temperature {
+    if matches!(i, Island::Temperature | Island::GpuTemperature) {
         format!("{:.0} °C", v * 100.)
     } else {
         percent(*v)
@@ -237,6 +237,7 @@ pub fn metric_style(i: Island, c: &Palette) -> (char, Color) {
     let (glyph, tint) = match i {
         Island::Cpu => (g::CPU, 0x73caff),
         Island::Memory => (g::MEMORY, 0xbca4ff),
+        Island::GpuTemperature => ('\u{E9CA}', 0x77ebca),
         Island::Temperature => ('\u{E9CA}', 0xffbf80),
         _ => (g::SCREEN, 0x77ebca),
     };
@@ -392,10 +393,6 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     f.gap(10.0);
     match i {
         m if m.metric() => {
-            if st.game_title.is_some() && st.cfg.bar.order.iter().copied().find(|x| x.metric() && st.available(*x)).is_some_and(|x| st.cfg.bar.leader(x) == i) {
-                f.icon(g::GAME, 17., c.good);
-                f.gap(9.)
-            }
             for (index, m) in st.cfg.bar.members(i).into_iter().filter(|x| st.available(*x)).enumerate() {
                 if index > 0 {
                     f.gap(7.);
@@ -407,7 +404,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.gap(5.);
                 f.add(43., |ui, r| ui.p.chart(r.inset(0., 10.), &history(st, m, CHART), 1.5, col, true));
                 f.gap(4.);
-                f.sized(&metric_value(st, m), if m == Island::Temperature { "100 °C" } else { "100%" }, 12., 600, c.text);
+                f.sized(&metric_value(st, m), if matches!(m, Island::Temperature | Island::GpuTemperature) { "100 °C" } else { "100%" }, 12., 600, c.text);
+            }
+            if st.game_title.is_some()
+                && st.cfg.bar.order.iter().rev().copied().find(|x| x.metric() && st.cfg.bar.leader(*x) == *x && st.cfg.bar.members(*x).iter().any(|m| st.available(*m))) == Some(i)
+            {
+                f.gap(9.);
+                f.icon(g::GAME, 17., c.good);
             }
         }
         Island::Disk => {

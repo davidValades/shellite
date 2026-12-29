@@ -670,3 +670,4 @@ Waiting for a game = Várakozás játékra
 Prefer performance while playing = Játék közben a teljesítmény az első
 Restore the previous power mode when leaving the game. = Kilépéskor visszaáll az előző energiagazdálkodási mód.
 Drop one performance island onto another to combine them. = Húzza az egyik teljesítményszigetet a másikra az egyesítéshez.
+GPU temperature = GPU-hőmérséklet

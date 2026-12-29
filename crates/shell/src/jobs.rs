@@ -36,8 +36,8 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
-    /// `None` for the temperatures when nobody asked.
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<(Option<f32>, Option<f32>)>),
+    /// Latest completed sensor sample, if any.
+    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<os::sensors::Reading>),
     ProgramMemory(Arc<Targets>, Vec<Option<u64>>),
     /// Whether signing in without Explorer could be switched.
     Desktop(Result<(), String>),
@@ -212,20 +212,49 @@ pub enum Processes {
 pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
-    pub sensors: bool,
+    pub cpu_temperature: bool,
+    pub graphics: bool,
+    pub gpu_temperature: bool,
     pub processes: Option<Processes>,
 }
 
 /// Measure only what is on screen, taking at most one process snapshot per request.
 pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let (tx, rx) = channel::<StatsAsk>();
+    // Driver calls and initial performance-counter discovery can take seconds.
+    // Keep at most one pending request and one reply, with no UI timer of their own.
+    let (send, requests) = std::sync::mpsc::sync_channel::<(bool, bool, bool)>(1);
+    let (results, receive) = std::sync::mpsc::sync_channel(1);
+    thread("sensors", move || {
+        let mut sensors = os::sensors::Sensors::default();
+        loop {
+            // Release GPU handles once when the bar is hidden, then sleep indefinitely.
+            let request = if sensors.active() {
+                match requests.recv_timeout(std::time::Duration::from_secs(10)) {
+                    Ok(ask) => Some(ask),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        sensors.release();
+                        continue;
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                requests.recv().ok()
+            };
+            let Some((cpu, gpu, temp)) = request else { break };
+            let _ = results.try_send(sensors.sample(cpu, gpu, temp));
+        }
+    });
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
-        let mut sensors = os::sensors::Sensors::default();
         while let Ok(mut ask) = rx.recv() {
             while let Ok(next) = rx.try_recv() {
                 ask = next;
+            }
+            let sample = receive.try_recv().ok();
+            if ask.cpu_temperature || ask.graphics || ask.gpu_temperature {
+                let _ = send.try_send((ask.cpu_temperature, ask.graphics, ask.gpu_temperature));
             }
             let now = s.sample(ask.disks, ask.disk_activity);
             let list = match ask.processes {
@@ -245,7 +274,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
                 }
             };
             // Together: every message can wake up the interface.
-            link.send(Msg::Stats(now, list, ask.sensors.then(|| sensors.sample())));
+            link.send(Msg::Stats(now, list, sample));
         }
     });
     tx

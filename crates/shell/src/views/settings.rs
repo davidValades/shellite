@@ -205,6 +205,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Network => tr("Network"),
         Island::Temperature => tr("CPU temperature"),
         Island::Graphics => tr("Graphics"),
+        Island::GpuTemperature => tr("GPU temperature"),
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
@@ -282,7 +283,11 @@ fn rows(l: &mut List, p: Page) {
                 tr("Performance"),
                 "",
                 &[
-                    (tr("Group").into(), groups == 1 && enabled > 1, Act::Set(Rc::new(|c| c.bar.groups = vec![vec![Island::Cpu, Island::Memory, Island::Temperature, Island::Graphics]]))),
+                    (
+                        tr("Group").into(),
+                        groups == 1 && enabled > 1,
+                        Act::Set(Rc::new(|c| c.bar.groups = vec![vec![Island::Cpu, Island::Memory, Island::Temperature, Island::Graphics, Island::GpuTemperature]])),
+                    ),
                     (tr("Separate").into(), groups == enabled, Act::Set(Rc::new(|c| c.bar.groups.clear()))),
                 ],
             );
@@ -293,7 +298,7 @@ fn rows(l: &mut List, p: Page) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(
                     island_name(i),
-                    if !st.available(i) { tr("Not available") } else { "" },
+                    if on && !st.available(i) { tr("Not available") } else { "" },
                     on,
                     Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })),
                 );

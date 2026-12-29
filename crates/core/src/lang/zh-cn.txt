@@ -672,3 +672,4 @@ Waiting for a game = 等待游戏
 Prefer performance while playing = 游戏时优先考虑性能
 Restore the previous power mode when leaving the game. = 退出游戏时恢复之前的电源模式。
 Drop one performance island onto another to combine them. = 将一个性能岛拖到另一个上方即可合并。
+GPU temperature = GPU 温度

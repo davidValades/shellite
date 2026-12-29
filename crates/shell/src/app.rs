@@ -530,7 +530,7 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Temperature | Island::Graphics);
+        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Temperature | Island::Graphics | Island::GpuTemperature);
         let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
@@ -612,7 +612,9 @@ impl App {
                 let ask = StatsAsk {
                     disks,
                     disk_activity,
-                    sensors: widget == Some(Island::Temperature) || bar && self.st.cfg.bar.order.iter().any(|i| matches!(i, Island::Temperature | Island::Graphics)),
+                    cpu_temperature: widget == Some(Island::Temperature) || bar && self.st.cfg.bar.order.contains(&Island::Temperature),
+                    graphics: widget == Some(Island::Temperature) || bar && self.st.cfg.bar.order.contains(&Island::Graphics),
+                    gpu_temperature: widget == Some(Island::Temperature) || bar && self.st.cfg.bar.order.contains(&Island::GpuTemperature),
                     processes: match widget {
                         Some(Island::Memory) => match &self.st.basics {
                             None => Some(jobs::Processes::Memory),
@@ -1094,7 +1096,7 @@ impl App {
                     }
                 }
             }
-            Msg::Stats(mut s, top, sensors) => {
+            Msg::Stats(mut s, top, sample) => {
                 if s.mem_total > 0 {
                     st.memory.push_back(s.mem_used as f32 / s.mem_total as f32);
                     if st.memory.len() > 60 {
@@ -1119,8 +1121,9 @@ impl App {
                 if let Some(t) = top {
                     st.top = t;
                 }
-                if let Some((temp, gpu)) = sensors {
-                    for (hist, value) in [(&mut st.temperatures, temp), (&mut st.graphics, gpu)] {
+                if let Some(sample) = sample {
+                    let previous = [st.temperatures.is_empty(), st.graphics.is_empty(), st.gpu_temperatures.is_empty()];
+                    for (hist, value) in [(&mut st.temperatures, sample.cpu_temperature), (&mut st.graphics, sample.gpu), (&mut st.gpu_temperatures, sample.gpu_temperature)] {
                         if let Some(v) = value {
                             hist.push_back(v);
                             if hist.len() > 60 {
@@ -1129,6 +1132,11 @@ impl App {
                         } else {
                             hist.clear()
                         }
+                    }
+                    if previous != [st.temperatures.is_empty(), st.graphics.is_empty(), st.gpu_temperatures.is_empty()]
+                        && matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Settings(Page::Bar)))
+                    {
+                        self.dirty |= topic::VIEW;
                     }
                 }
                 if matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Widget(_))) {
@@ -1963,7 +1971,7 @@ impl App {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Temperature | Island::Graphics) => {
+            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Temperature | Island::Graphics | Island::GpuTemperature) => {
                 if matches!(w, What::Widget(Island::Temperature)) {
                     let _ = self.to.power.send(power::Pick::Refresh);
                 }

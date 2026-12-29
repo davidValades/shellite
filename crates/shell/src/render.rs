@@ -157,6 +157,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "bar" => return Some(vec![]),
         "performance-bar" => {
             st.game_title = Some("Silksong".into());
+            st.cfg.bar.order.extend([Island::Graphics, Island::GpuTemperature]);
+            st.temperatures.clear();
+            st.gpu_temperatures = (0..60).map(|i| 0.68 + 0.03 * (i as f32 * 0.4).cos()).collect();
             What::Island(Island::Cpu)
         }
         "home" => What::Home,

@@ -671,3 +671,4 @@ Waiting for a game = 게임 대기 중
 Prefer performance while playing = 게임 중 성능 우선
 Restore the previous power mode when leaving the game. = 게임을 종료하면 이전 전원 모드로 돌아갑니다.
 Drop one performance island onto another to combine them. = 성능 섬을 다른 섬 위로 끌어 합치세요.
+GPU temperature = GPU 온도
