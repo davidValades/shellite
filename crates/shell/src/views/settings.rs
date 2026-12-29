@@ -206,6 +206,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Temperature => tr("CPU temperature"),
         Island::Graphics => tr("Graphics"),
         Island::GpuTemperature => tr("GPU temperature"),
+        Island::Game => tr("Game mode"),
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
@@ -275,10 +276,8 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Bar => {
             l.section(tr("Islands"));
-            l.note(tr("Drop one performance island onto another to combine them."));
-            l.metric_preview();
-            let enabled = cfg.bar.order.iter().filter(|i| i.metric()).count();
-            let groups = cfg.bar.order.iter().filter(|i| i.metric() && cfg.bar.leader(**i) == **i).count();
+            let enabled = cfg.bar.order.iter().filter(|i| i.groupable()).count();
+            let groups = cfg.bar.order.iter().filter(|i| i.groupable() && cfg.bar.leader(**i) == **i).count();
             l.choose(
                 tr("Performance"),
                 "",
@@ -286,11 +285,28 @@ fn rows(l: &mut List, p: Page) {
                     (
                         tr("Group").into(),
                         groups == 1 && enabled > 1,
-                        Act::Set(Rc::new(|c| c.bar.groups = vec![vec![Island::Cpu, Island::Memory, Island::Temperature, Island::Graphics, Island::GpuTemperature]])),
+                        Act::Set(Rc::new(|c| c.bar.groups = vec![vec![Island::Cpu, Island::Memory, Island::Temperature, Island::Graphics, Island::GpuTemperature, Island::Game]])),
                     ),
                     (tr("Separate").into(), groups == enabled, Act::Set(Rc::new(|c| c.bar.groups.clear()))),
                 ],
             );
+            l.note(tr("Drop one performance island onto another to combine them."));
+            l.metric_preview();
+            for i in Island::ALL.iter().copied().filter(|i| i.groupable()).chain(Island::ALL.iter().copied().filter(|i| !i.groupable() && !i.fixed() && *i != Island::Tray)) {
+                let on = cfg.bar.order.contains(&i);
+                let grouped = on && i.groupable() && cfg.bar.members(i).len() > 1;
+                let label = if i == Island::Game { tr("Gamepad") } else { island_name(i) };
+                let sub = if on && !st.available(i) { tr("Not available") } else { "" };
+                let separate = tr("Separate");
+                let width = if grouped { l.ui.p.measure(separate, 12., 500) + 26. } else { 0. };
+                if let Some(r) = l.card(label, sub, 62. + width) {
+                    l.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, label, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                    if grouped {
+                        l.ui.button(rect(r.right() - ROW_PAD - 56. - width, r.cy() - 15., width, 30.), None, separate, Kind::Normal, Act::Set(Rc::new(move |c| c.bar.separate(i))));
+                    }
+                }
+            }
+            l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             if st.service_installed || smooth_platform::pawnio::supported() {
                 let title = format!("PawnIO · {}", tr("CPU temperature"));
                 if st.pawn_busy {
@@ -308,21 +324,6 @@ fn rows(l: &mut List, p: Page) {
                     l.button(&title, tr("Optional driver via WinGet"), tr("Install PawnIO"), Act::PawnIO);
                 } else {
                     l.switch(&title, tr("Allow the temperature reader for this session"), st.pawn.is_some(), Act::PawnIO);
-                }
-            }
-            l.toggle(tr("Game mode"), "", cfg.games.detect, |c| c.games.detect ^= true);
-            l.toggle(tr("Prefer performance while playing"), tr("Restore the previous power mode when leaving the game."), cfg.games.boost, |c| c.games.boost ^= true);
-            l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
-                let on = cfg.bar.order.contains(&i);
-                l.switch(
-                    island_name(i),
-                    if on && !st.available(i) { tr("Not available") } else { "" },
-                    on,
-                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })),
-                );
-                if on && i.metric() && cfg.bar.members(i).len() > 1 {
-                    l.button(island_name(i), "", tr("Separate"), Act::Set(Rc::new(move |c| c.bar.separate(i))));
                 }
             }
             if cfg.bar.order.contains(&Island::Disk) {
@@ -633,99 +634,117 @@ impl List<'_, '_, '_> {
             spot.metric = Some(i);
             spot.tip = Some(bar.members(i).iter().map(|m| island_name(*m)).collect::<Vec<_>>().join(" · "));
         }
-        let mut joined = None;
-        let mut bridge = None;
-        let mut tint = None;
-        let mut amount = 0.;
-        if let Some(drag) = held {
-            if let Some(k) = chips.iter().position(|p| p.0 == drag.source) {
-                let (src, origin) = chips.remove(k);
-                let mut moving = origin.offset(drag.dx, drag.dy.clamp(-11., 11.));
+        // Keep the exact drag geometry on the first frame after release. Both
+        // halves flow into the new group while the other pills slide into place.
+        let merge = ui.st.metric_merge.as_ref();
+        let before = merge.map_or(bar, |m| &m.old);
+        let drag = held.or_else(|| merge.map(|m| m.drag));
+        let phase = merge.map_or(0., MetricMerge::progress);
+        let settle = smooth(phase);
+        let original = preview_layout(area, &before.metric_groups());
+        let mut pair = None;
+        if let Some(d) = drag {
+            if let Some(&(_, origin)) = original.iter().find(|p| p.0 == d.source) {
+                let mut moving = origin.offset(d.dx, d.dy.clamp(-11., 11.));
                 moving.x = moving.x.clamp(area.x, (area.right() - moving.w).max(area.x));
-                ui.p.stroke(origin, 20., 1., ui.c.accent.alpha(0.35));
+                ui.p.stroke(origin, 20., 1., ui.c.accent.alpha(0.25 * (1. - settle)));
                 let gap = |r: Rect| (moving.cx() - r.cx()).abs() - (moving.w + r.w) * 0.5;
-                let near = chips.iter().filter(|(_, r)| gap(*r) < 20. && drag.dy.abs() < 32.).min_by(|a, b| gap(a.1).total_cmp(&gap(b.1)));
-                if let Some((dst, r)) = chips.iter().find(|p| Some(p.0) == drag.over) {
-                    joined = Some((src, *dst));
-                    tint = Some(*dst);
-                    amount = 1.;
-                    // Bulge toward the incoming drop, with space for both sets of glyphs.
-                    let width = (36. * (bar.members(src).len() + bar.members(*dst).len()) as f32 + 16.).max(r.w);
-                    let cx = r.cx() + (moving.cx() - r.cx()).clamp(-12., 12.) * 0.35;
-                    let dest = *dst;
-                    let dest_rect = rect(cx - width * 0.5, r.cy() - 23., width, 46.);
-                    chips.retain(|p| p.0 != dest);
-                    chips.push((dest, dest_rect));
-                } else {
-                    if let Some(&(dst, r)) = near {
-                        let t = ((20. - gap(r)) / 48.).clamp(0., 1.);
-                        let strength = t * t * (3. - 2. * t);
-                        let (left, right) = if moving.cx() < r.cx() { (moving, r) } else { (r, moving) };
-                        if right.x - left.right() > -40. {
-                            bridge = Some((src, dst, left, right, strength));
-                            tint = Some(dst);
-                            amount = (0.35 + strength).min(1.);
-                        }
+                let near = original.iter().filter(|(i, r)| *i != d.source && gap(*r) < 24. && d.dy.abs() < 32.).min_by(|a, b| gap(a.1).total_cmp(&gap(b.1)));
+                let hit = original.iter().find(|p| Some(p.0) == d.over).or(near);
+                if let Some(&(dst, target)) = hit {
+                    let owner = bar.leader(dst);
+                    if let Some(&(_, end)) = chips.iter().find(|p| p.0 == owner) {
+                        let amount = smooth((24. - gap(target)) / 56.);
+                        let left = moving.cx() < target.cx();
+                        let (l, r) = if left { (moving, target) } else { (target, moving) };
+                        let (l, r, waist) = liquid_pair(l, r, end, amount, phase);
+                        let (src_box, dst_box) = if left { (l, r) } else { (r, l) };
+                        let cross = smooth(1. - (moving.cx() - target.cx()).abs() / ((moving.w + target.w) * 0.5 - 32.).max(1.));
+                        pair = Some((d.source, dst, src_box, dst_box, end, waist, cross));
                     }
-                    chips.push((src, moving));
+                }
+                if pair.is_none() {
+                    if let Some(k) = chips.iter().position(|p| p.0 == d.source) {
+                        chips.remove(k);
+                        chips.push((d.source, moving));
+                    }
                 }
             }
-        } else if let Some(merge) = &ui.st.metric_merge {
-            let dst = &merge.target;
-            let t = merge.progress();
-            let remaining = (1. - t).powi(3);
-            let wave = (t * std::f32::consts::TAU).cos() * (1. - t).powi(2);
-            let prev = preview_layout(area, &merge.old);
-            for (i, r) in &mut chips {
-                if let Some((_, before)) = prev.iter().find(|p| p.0 == *i) {
-                    *r = r.offset((before.cx() - r.cx()) * remaining, 0.);
-                }
-                if i == dst {
-                    *r = r.inset(7. * wave, -3. * wave);
-                }
-            }
-            tint = Some(*dst);
-            amount = 1. - t;
         }
-        let accent = ui.c.card.mix(ui.c.accent, amount);
-        for &(i, r) in &chips {
-            if bridge.is_some_and(|(a, b, ..)| i == a || i == b) {
+        for (i, mut r) in chips {
+            if pair.is_some_and(|(a, b, ..)| i == a || i == b) {
                 continue;
             }
-            let fill = if tint == Some(i) {
-                accent
-            } else if held.is_some_and(|d| d.source == i) {
-                ui.c.accent
-            } else {
-                ui.c.card
-            };
-            ui.p.fill(r, r.h / 2., fill);
-            ui.p.stroke(r, r.h / 2., 1., ui.c.text.alpha(0.12));
-        }
-        if let Some((_, _, left, right, waist)) = bridge {
-            ui.p.joined_pills(left, right, waist, accent);
-        }
-        for (i, r) in chips {
-            let mut members = bar.members(i);
-            if let Some((src, dst)) = joined {
-                if i == dst {
-                    members.extend(bar.members(src));
+            if merge.is_some() {
+                if let Some((_, prev)) = original.iter().find(|p| p.0 == i) {
+                    r = r.offset((prev.cx() - r.cx()) * (1. - settle), 0.);
                 }
             }
-            let width = (r.w / members.len() as f32).min(38.);
-            for (m, cell) in members.iter().zip(r.center(width * members.len() as f32, r.h).columns(members.len(), 0.)) {
-                let (glyph, col) = super::bar::metric_style(*m, &ui.c);
-                let fg = if tint == Some(i) {
-                    col.mix(ui.c.on_accent, amount)
-                } else if held.is_some_and(|d| d.source == i) {
-                    ui.c.on_accent
-                } else {
-                    col
-                };
-                ui.glyph(glyph, cell, 18., fg);
+            let active = held.is_some_and(|d| d.source == i);
+            let fill = if active { ui.c.card.mix(ui.c.accent, 0.16) } else { ui.c.card };
+            ui.p.fill(r, r.h / 2., fill);
+            ui.p.stroke(r, r.h / 2., 1., ui.c.text.alpha(0.12));
+            for (m, cell) in cells(bar, i, r) {
+                let (glyph, col) = super::bar::metric_style(m, &ui.c);
+                ui.glyph(glyph, cell, 18., col);
+            }
+        }
+        if let Some((src, dst, a, b, end, waist, cross)) = pair {
+            let (left, right) = if a.cx() < b.cx() { (a, b) } else { (b, a) };
+            let tint = (0.16 + waist * 0.84) * (1. - settle);
+            let color = ui.c.card.mix(ui.c.accent, tint);
+            ui.p.joined_pills(left, right, waist, color);
+            let final_cells = cells(bar, bar.leader(dst), end);
+            for (id, r) in [(src, a), (dst, b)] {
+                for (m, mut cell) in cells(before, id, r) {
+                    // Arc past one another instead of exchanging icon slots in a single frame.
+                    let arc = if id == src { -9. } else { 9. };
+                    let mid = (left.x + right.right()) * 0.5;
+                    cell = cell.offset((mid - r.cx()) * cross, arc * cross);
+                    if let Some((_, to)) = final_cells.iter().find(|p| p.0 == m) {
+                        cell = cell.offset((to.cx() - cell.cx()) * settle, (to.cy() - cell.cy()) * settle + arc * (1. - cross) * (phase * std::f32::consts::PI).sin());
+                    }
+                    let (glyph, col) = super::bar::metric_style(m, &ui.c);
+                    ui.glyph(glyph, cell, 18., col.mix(ui.c.on_accent, tint));
+                }
             }
         }
     }
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn cells(bar: &Bar, id: Island, r: Rect) -> Vec<(Island, Rect)> {
+    let members = bar.members(id);
+    let n = members.len();
+    let w = (r.w / n as f32).min(38.);
+    members.into_iter().zip(r.center(w * n as f32, r.h).columns(n, 0.)).collect()
+}
+
+// The two inner rounded ends share a waist. Stop their overlap at the
+// combined padding so icons never stack while the pointer crosses the target.
+fn liquid_pair(mut l: Rect, mut r: Rect, end: Rect, pull: f32, phase: f32) -> (Rect, Rect, f32) {
+    let t = smooth(phase);
+    let overlap = (l.right() - r.x - 32.).max(0.);
+    let share = (r.w - 32.) / (l.w + r.w - 64.).max(1.);
+    l.x -= overlap * share;
+    r.x += overlap * (1. - share);
+    let waist = pull + (1. - pull) * smooth(phase * 1.6);
+    let swell = 2.4 * (std::f32::consts::PI * waist).sin() + 2.6 * (phase * std::f32::consts::TAU).sin() * (1. - phase);
+    let blend = |a: f32, b: f32| a + (b - a) * t;
+    let y = (l.cy() + r.cy()) * 0.5;
+    let x0 = blend(l.x, end.x);
+    let x1 = blend(r.right(), end.right());
+    let scale = (end.w + 32.) / (l.w + r.w);
+    let lh = blend(l.cy() + (y - l.cy()) * pull, end.cy());
+    let rh = blend(r.cy() + (y - r.cy()) * pull, end.cy());
+    let h = 40. + 2. * swell;
+    let lw = blend(l.w, l.w * scale);
+    let rw = blend(r.w, r.w * scale);
+    (rect(x0, lh - h * 0.5, lw, h), rect(x1 - rw, rh - h * 0.5, rw, h), waist)
 }
 
 fn preview_layout(area: Rect, groups: &[(Island, usize)]) -> Vec<(Island, Rect)> {
@@ -748,17 +767,34 @@ fn preview_layout(area: Rect, groups: &[(Island, usize)]) -> Vec<(Island, Rect)>
 mod tests {
     use super::*;
     #[test]
+    fn liquid_drop_settles_exactly_on_the_combined_capsule() {
+        let a = rect(70., 11., 70., 40.);
+        let b = rect(126., 13., 108., 40.);
+        let end = rect(20., 13., 146., 40.);
+        let mut prev = liquid_pair(a, b, end, 0.65, 0.);
+        for frame in 1..=60 {
+            let pair = liquid_pair(a, b, end, 0.65, frame as f32 / 60.);
+            assert!((pair.0.x - prev.0.x).abs() < 3.);
+            assert!((pair.1.right() - prev.1.right()).abs() < 3.);
+            assert!(pair.2 >= prev.2);
+            prev = pair;
+        }
+        assert_eq!(prev.0.x, end.x);
+        assert_eq!(prev.1.right(), end.right());
+        assert_eq!(prev.2, 1.);
+    }
+    #[test]
     fn preview_has_a_single_target_per_enabled_group() {
         use Island::*;
         let area = rect(0., 0., 500., 66.);
         let mut b = Bar::default();
         b.groups.clear();
         let initial = preview_layout(area, &b.metric_groups());
-        assert_eq!(initial.len(), 5);
+        assert_eq!(initial.len(), 6);
         assert!(initial.windows(2).all(|p| p[0].1.right() < p[1].1.x));
         b.join(Cpu, Memory);
         let joined = preview_layout(area, &b.metric_groups());
-        assert_eq!(joined.len(), 4);
+        assert_eq!(joined.len(), 5);
         assert!(joined.iter().all(|(m, _)| *m != Cpu));
         assert!(joined.iter().find(|(m, _)| *m == Memory).unwrap().1.w > initial[0].1.w);
         b.separate(Cpu);

@@ -679,3 +679,4 @@ PawnIO and reader for all users · Administrator required = PawnIO és közös o
 Shared reader · Keeps PawnIO when removed = Közös olvasó · A PawnIO telepítve marad
 Install reader = Olvasó telepítése
 Remove the temperature reader for all users? = Eltávolítja a hőmérséklet-olvasót minden felhasználó számára?
+Gamepad = Játékvezérlő

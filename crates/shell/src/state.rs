@@ -30,13 +30,13 @@ pub struct MetricDrag {
 }
 
 pub struct MetricMerge {
-    pub target: Island,
+    pub drag: MetricDrag,
     pub start: Instant,
-    pub old: Vec<(Island, usize)>,
+    pub old: smooth_core::config::Bar,
 }
 impl MetricMerge {
     pub fn progress(&self) -> f32 {
-        (self.start.elapsed().as_secs_f32() / 0.26).min(1.)
+        (self.start.elapsed().as_secs_f32() / 0.34).min(1.)
     }
 }
 
@@ -434,6 +434,7 @@ pub struct State {
     pub game_title: Option<String>,
     pub boosting: bool,
     pub metric_drag: Option<MetricDrag>,
+    pub metric_goal: Option<(MetricDrag, Instant)>,
     pub metric_merge: Option<MetricMerge>,
 
     pub notes: Vec<os::notify::Note>,
@@ -540,6 +541,7 @@ impl State {
             game_title: None,
             boosting: false,
             metric_drag: None,
+            metric_goal: None,
             metric_merge: None,
             notes: vec![],
             notes_denied: false,

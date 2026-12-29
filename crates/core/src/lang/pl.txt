@@ -678,3 +678,4 @@ PawnIO and reader for all users · Administrator required = PawnIO i czytnik dla
 Shared reader · Keeps PawnIO when removed = Wspólny czytnik · PawnIO pozostanie zainstalowany
 Install reader = Zainstaluj czytnik
 Remove the temperature reader for all users? = Usunąć czytnik temperatury dla wszystkich użytkowników?
+Gamepad = Kontroler

@@ -92,7 +92,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.detail = if i.metric() {
-            st.cfg.bar.members(i).into_iter().filter(|m| st.available(*m)).map(|m| format!("{} {}", super::settings::island_name(m), metric_value(st, m))).collect::<Vec<_>>().join(", ")
+            st.cfg.bar.members(i).into_iter().filter(|m| m.metric() && st.available(*m)).map(|m| format!("{} {}", super::settings::island_name(m), metric_value(st, m))).collect::<Vec<_>>().join(", ")
         } else {
             detail(st, i)
         };
@@ -112,6 +112,7 @@ fn detail(st: &State, i: Island) -> String {
     let s = &st.stats;
     match i {
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
+        Island::Game => st.game_title.clone().unwrap_or_default(),
         Island::Cpu => percent(s.cpu),
         Island::Disk => s.disks.first().map_or(String::new(), |d| match st.cfg.bar.disk {
             DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
@@ -172,6 +173,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
         Island::Memory | Island::Cpu | Island::Temperature | Island::Graphics | Island::GpuTemperature => Some((tr("Performance").into(), Act::Toggle(What::Performance(i)))),
+        Island::Game => w("Game mode"),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
 
@@ -235,6 +237,7 @@ pub fn metric_value(st: &State, i: Island) -> String {
 }
 pub fn metric_style(i: Island, c: &Palette) -> (char, Color) {
     let (glyph, tint) = match i {
+        Island::Game => (g::GAME, 0x68e8ad),
         Island::Cpu => (g::CPU, 0x73caff),
         Island::Memory => (g::MEMORY, 0xbca4ff),
         Island::GpuTemperature => ('\u{E9CA}', 0x77ebca),
@@ -392,10 +395,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     }
     f.gap(10.0);
     match i {
-        m if m.metric() => {
+        m if m.groupable() => {
+            let members = st.cfg.bar.members(i);
             let compact = ctx.w < 1400. && st.cfg.bar.order.iter().filter(|x| x.metric() && st.available(**x)).count() >= 4;
+            if compact {
+                f.x = 6.;
+            }
             let gap = if compact { 3. } else { 7. };
-            for (index, m) in st.cfg.bar.members(i).into_iter().filter(|x| st.available(*x)).enumerate() {
+            for (index, m) in members.iter().copied().filter(|x| x.metric() && st.available(*x)).enumerate() {
                 if index > 0 {
                     f.gap(gap);
                     f.add(1., |ui, r| ui.p.fill(r.inset(0., 11.), 0., c.track));
@@ -417,11 +424,23 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.gap(4.);
                 f.sized(&metric_value(st, m), if matches!(m, Island::Temperature | Island::GpuTemperature) { "100 °C" } else { "100%" }, 12., 600, c.text);
             }
-            if st.game_title.is_some()
-                && st.cfg.bar.order.iter().rev().copied().find(|x| x.metric() && st.cfg.bar.leader(*x) == *x && st.cfg.bar.members(*x).iter().any(|m| st.available(*m))) == Some(i)
-            {
-                f.gap(9.);
-                f.icon(g::GAME, 17., c.good);
+            if members.contains(&Island::Game) {
+                let attached = members.iter().any(|m| m.metric() && st.available(*m));
+                if attached {
+                    f.gap(4.);
+                }
+                f.add(if attached { 32. } else { 22. }, |ui, r| {
+                    ui.glyph(g::GAME, r, 19., if st.game_title.is_some() { c.good } else { c.dim });
+                    if i != Island::Game {
+                        let spot = ui.spot(r.inset(-3., 0.), tr("Game mode"), 14., Act::Toggle(What::Widget(Island::Game)));
+                        spot.detail = st.game_title.clone().unwrap_or_default();
+                        spot.alt = Act::Open(What::Menu(Menu::Bar));
+                    }
+                });
+            }
+            if compact {
+                f.gap(if i == Island::Game { 12. } else { 6. });
+                return;
             }
         }
         Island::Disk => {

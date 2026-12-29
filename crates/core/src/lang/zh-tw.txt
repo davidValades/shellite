@@ -681,3 +681,4 @@ PawnIO and reader for all users · Administrator required = 所有使用者共�
 Shared reader · Keeps PawnIO when removed = 共用讀取器 · 移除時保留 PawnIO
 Install reader = 安裝讀取器
 Remove the temperature reader for all users? = 為所有使用者移除溫度讀取器？
+Gamepad = 遊戲手把

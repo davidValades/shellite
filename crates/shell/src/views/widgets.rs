@@ -31,9 +31,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Performance(i) => {
             let count = metric_rows(st, *i).count();
             let charts = if count == 1 { 114. } else { 54. * count as f32 };
-            (402., (220. + charts).min(max))
+            (402., (2. * PAD + 30. + charts).min(max))
         }
         What::Widget(i) => match i {
+            Island::Game => (402., (2. * PAD + 146.).min(max)),
             Island::Memory => (386.0, 562.0f32.min(max)),
             Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
@@ -103,7 +104,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.right(&metric_value(st, m), r.cut_right(74.), 16., 600, c.text);
                 ui.p.chart(r.inset(3., 11.), &history(st, m, 60), 1.7, col, true);
             }
-            a.cut_top(8.);
+            return;
+        }
+        What::Widget(Island::Game) => {
             let game = a.cut_top(96.);
             ui.card(game);
             let mut r = game;
@@ -712,7 +715,7 @@ fn programs(ui: &mut Ui, mut a: Rect, b: &Basics) {
 }
 
 fn metric_rows(st: &State, owner: Island) -> impl Iterator<Item = Island> + '_ {
-    st.cfg.bar.members(owner).into_iter().filter(|i| st.available(*i))
+    st.cfg.bar.members(owner).into_iter().filter(|i| i.metric() && st.available(*i))
 }
 
 #[cfg(test)]
@@ -735,7 +738,7 @@ mod tests {
         let mut st = example();
         st.graphics.push_back(0.42);
         st.temperatures.push_back(0.64);
-        st.cfg.bar.groups = vec![vec![Temperature, Cpu], vec![Graphics, GpuTemperature]];
+        st.cfg.bar.groups = vec![vec![Temperature, Cpu, Game], vec![Graphics, GpuTemperature]];
         assert_eq!(metric_rows(&st, Temperature).collect::<Vec<_>>(), [Temperature, Cpu]);
         assert_eq!(metric_rows(&st, Graphics).collect::<Vec<_>>(), [Graphics]);
         st.cfg.bar.groups.clear();

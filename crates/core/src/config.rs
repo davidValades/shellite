@@ -109,6 +109,7 @@ pub enum Island {
     Graphics,
     GpuTemperature,
     ShowDesktop,
+    Game,
 }
 
 impl Island {
@@ -129,7 +130,11 @@ impl Island {
         Island::Temperature,
         Island::Graphics,
         Island::GpuTemperature,
+        Island::Game,
     ];
+    pub fn groupable(self) -> bool {
+        self.metric() || self == Self::Game
+    }
     pub fn metric(self) -> bool {
         matches!(self, Self::Cpu | Self::Memory | Self::Temperature | Self::Graphics | Self::GpuTemperature)
     }
@@ -200,6 +205,7 @@ pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
     pub groups: Vec<Vec<Island>>,
+    pub layout_version: u8,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -225,7 +231,7 @@ pub struct Bar {
 
 impl Bar {
     pub fn metric_groups(&self) -> Vec<(Island, usize)> {
-        self.order.iter().copied().filter(|i| i.metric() && self.leader(*i) == *i).map(|i| (i, self.members(i).len())).collect()
+        self.order.iter().copied().filter(|i| i.groupable() && self.leader(*i) == *i).map(|i| (i, self.members(i).len())).collect()
     }
     pub fn leader(&self, i: Island) -> Island {
         self.groups.iter().find(|g| g.contains(&i)).and_then(|g| g.iter().find(|x| self.order.contains(x))).copied().unwrap_or(i)
@@ -240,11 +246,12 @@ impl Bar {
         self.groups.retain(|g| g.len() > 1);
     }
     pub fn join(&mut self, src: Island, dst: Island) {
-        if !src.metric() || !dst.metric() || self.leader(src) == self.leader(dst) || !self.order.contains(&src) || !self.order.contains(&dst) {
+        if !src.groupable() || !dst.groupable() || self.leader(src) == self.leader(dst) || !self.order.contains(&src) || !self.order.contains(&dst) {
             return;
         }
         let mut group = self.members(dst);
         group.extend(self.members(src));
+        group.sort_by_key(|i| *i == Island::Game);
         self.groups.retain(|g| !g.contains(&src) && !g.contains(&dst));
         self.groups.push(group);
     }
@@ -398,8 +405,9 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Cpu, Memory, Temperature, Graphics, GpuTemperature, Status, Pill, Apps, Ai],
-            groups: vec![vec![Cpu, Memory, Temperature, Graphics, GpuTemperature]],
+            order: vec![Disk, Cpu, Memory, Temperature, Graphics, GpuTemperature, Game, Status, Pill, Apps, Ai],
+            groups: vec![vec![Cpu, Memory, Temperature, Graphics, GpuTemperature, Game]],
+            layout_version: 1,
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -503,6 +511,15 @@ impl Config {
                 c.bar.order.splice(at + 1..at + 1, [Island::Graphics, Island::GpuTemperature]);
             }
         }
+        // Before the gamepad had its own visibility switch, it followed the last group.
+        if t.get("bar").is_some_and(|b| b.get("layout_version").is_none()) && !c.bar.order.contains(&Island::Game) {
+            if let Some(at) = c.bar.order.iter().rposition(|i| i.metric()) {
+                c.bar.order.insert(at + 1, Island::Game);
+                if let Some(group) = c.bar.groups.iter_mut().find(|g| g.contains(&c.bar.order[at]) && !g.contains(&Island::Game)) {
+                    group.push(Island::Game);
+                }
+            }
+        }
         c.repair();
         c
     }
@@ -514,13 +531,14 @@ impl Config {
         let mut seen = Vec::new();
         for g in &mut self.bar.groups {
             g.retain(|i| {
-                if i.metric() && !seen.contains(i) {
+                if i.groupable() && !seen.contains(i) {
                     seen.push(*i);
                     true
                 } else {
                     false
                 }
             });
+            g.sort_by_key(|i| *i == Island::Game);
         }
         self.bar.groups.retain(|g| g.len() > 1);
         // A language this version does not have, from a newer one or a typo, follows the system.
@@ -681,9 +699,21 @@ mod performance_tests {
     #[test]
     fn migrate_gpu_only_on_pre_grouping_bars() {
         let old = Config::parse("[bar]\norder=['cpu','cooling','memory']");
-        assert_eq!(old.bar.members(Cpu), [Cpu, Memory, Temperature, Graphics, GpuTemperature]);
+        assert_eq!(old.bar.members(Cpu), [Cpu, Memory, Temperature, Graphics, GpuTemperature, Game]);
         let chosen = Config::parse("[bar]\norder=['cpu','temperature']\ngroups=[['cpu','graphics']]");
         assert_eq!(chosen.bar.members(Cpu), [Cpu]);
+    }
+    #[test]
+    fn gamepad_is_independent_and_stays_hidden_after_saving() {
+        let mut c = Config::parse("[bar]\norder=['pill','apps','status','cpu','memory','show-desktop']\ngroups=[]");
+        assert_eq!(c.bar.members(Game), [Game]);
+        assert!(c.bar.order.windows(2).any(|p| p == [Memory, Game]));
+        c.bar.join(Cpu, Game);
+        assert_eq!(c.bar.members(Game), [Cpu, Game]);
+        assert_eq!(c.bar.leader(Game), Cpu);
+        c.bar.separate(Game);
+        c.bar.order.retain(|i| *i != Game);
+        assert!(!Config::parse(&toml::to_string(&c).unwrap()).bar.order.contains(&Game));
     }
     #[test]
     fn legacy_cooling_is_read_as_temperature() {

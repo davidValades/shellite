@@ -680,3 +680,4 @@ PawnIO and reader for all users · Administrator required = 모든 사용자용 
 Shared reader · Keeps PawnIO when removed = 공유 리더 · 제거해도 PawnIO 유지
 Install reader = 리더 설치
 Remove the temperature reader for all users? = 모든 사용자의 온도 리더를 제거할까요?
+Gamepad = 게임패드

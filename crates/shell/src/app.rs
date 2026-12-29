@@ -669,6 +669,21 @@ impl App {
             Tick::Land => self.land(),
             Tick::Level => self.level(),
             Tick::MetricMerge => {
+                if let (Some((goal, last)), Some(current)) = (self.st.metric_goal.take(), self.st.metric_drag.as_mut()) {
+                    // Short, time-based tracking also fills in sparse mouse events.
+                    let now = Instant::now();
+                    let k = 1. - (-now.duration_since(last).as_secs_f32() / 0.026).exp();
+                    current.dx += (goal.dx - current.dx) * k;
+                    current.dy += (goal.dy - current.dy) * k;
+                    current.over = None;
+                    if (goal.dx - current.dx).hypot(goal.dy - current.dy) > 0.4 {
+                        self.st.metric_goal = Some((goal, now));
+                        self.after(Tick::MetricMerge, 12);
+                    } else {
+                        *current = goal;
+                    }
+                    self.dirty |= topic::VIEW;
+                }
                 if let Some(merge) = &self.st.metric_merge {
                     self.dirty |= topic::VIEW;
                     if self.panel() == Some(&What::Settings(Page::Bar)) && merge.progress() < 1. {
@@ -2044,10 +2059,10 @@ impl App {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
+            What::Widget(Island::Game) => {
+                let _ = self.to.power.send(power::Pick::Refresh);
+            }
             What::Performance(_) | What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
-                if matches!(w, What::Performance(_)) {
-                    let _ = self.to.power.send(power::Pick::Refresh);
-                }
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }

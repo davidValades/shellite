@@ -681,3 +681,4 @@ PawnIO and reader for all users · Administrator required = Herkes için PawnIO 
 Shared reader · Keeps PawnIO when removed = Ortak okuyucu · PawnIO yüklü kalır
 Install reader = Okuyucuyu yükle
 Remove the temperature reader for all users? = Sıcaklık okuyucusu tüm kullanıcılar için kaldırılsın mı?
+Gamepad = Oyun kumandası

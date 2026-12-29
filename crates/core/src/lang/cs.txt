@@ -679,3 +679,4 @@ PawnIO and reader for all users · Administrator required = PawnIO a čtečka pr
 Shared reader · Keeps PawnIO when removed = Sdílená čtečka · PawnIO zůstane nainstalovaný
 Install reader = Instalovat čtečku
 Remove the temperature reader for all users? = Odebrat čtečku teploty pro všechny uživatele?
+Gamepad = Gamepad

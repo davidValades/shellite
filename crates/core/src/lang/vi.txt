@@ -682,3 +682,4 @@ PawnIO and reader for all users · Administrator required = PawnIO và bộ đ�
 Shared reader · Keeps PawnIO when removed = Bộ đọc dùng chung · Giữ lại PawnIO khi gỡ
 Install reader = Cài bộ đọc
 Remove the temperature reader for all users? = Gỡ bộ đọc nhiệt độ cho mọi người dùng?
+Gamepad = Tay cầm

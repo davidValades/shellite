@@ -20,22 +20,28 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order
         .iter()
-        .filter(|i| !i.metric() || st.cfg.bar.leader(**i) == **i && st.cfg.bar.members(**i).iter().any(|m| st.available(*m)))
+        .filter(|i| !i.groupable() || st.cfg.bar.leader(**i) == **i && st.cfg.bar.members(**i).iter().any(|m| st.available(*m)))
         .map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } })
         .collect();
     // Keep the user's position in the order even when all favourite apps are closed.
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
+    let narrow = ctx.w < 1400. && order.contains(&Island::Game);
+    let game = st.cfg.bar.leader(Island::Game);
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
         let (least, room) = (10.0 + bar::SLOT, ctx.w - MARGIN * 2.0 - others);
         ctx.apps = fit_apps(n, bar::SLOT, least, room);
-        if ctx.apps >= n.min(4) && room >= least {
+        if ctx.apps >= n.min(if narrow { 3 } else { 4 }) && room >= least {
             break;
         }
-        // Too tight: apps matter more than the widgets, and those furthest from the pill go first.
-        let far = |i: &Item<Island>| order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid);
+        // Keep access to the game controls on a narrow secondary screen, even
+        // when a wide widget nearer the pill would crowd out the entire group.
+        let far = |i: &Item<Island>| {
+            let distance = order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid);
+            (narrow && i.kind != game, narrow && !i.kind.groupable(), distance)
+        };
         let Some(out) = items.iter().filter(|i| !i.kind.fixed()).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
         items.retain(|i| i.kind != out);
     }
@@ -244,6 +250,23 @@ mod tests {
         let v = islands(&st, &sh, &mut screen(w, 864.0).0, None);
         assert_eq!(v[v.len() - 2].1.right() + GAP, v[v.len() - 1].1.x);
     }
+    #[test]
+    fn narrow_screen_keeps_gamepad_and_metrics_when_separated() {
+        use Island::*;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1080., 1920.);
+        st.cfg.bar.order = vec![Pill, Apps, Tray, Status, Ai, GpuTemperature, Cpu, Memory, Temperature, Graphics, Game, ShowDesktop];
+        st.cfg.bar.groups.clear();
+        st.graphics.push_back(0.7);
+        st.temperatures.push_back(0.68);
+        st.gpu_temperatures.push_back(0.54);
+        let v = islands(&st, &sh, &mut ctx, None);
+        for i in [GpuTemperature, Cpu, Memory, Temperature, Graphics, Game] {
+            assert!(v.iter().any(|(m, _)| *m == i), "{i:?} missing");
+        }
+        assert!(v.windows(2).all(|p| p[0].1.right() <= p[1].1.x));
+    }
+
     #[test]
     fn a_full_bar_gives_up_widgets_before_apps() {
         let sh = shared();

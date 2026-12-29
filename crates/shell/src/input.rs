@@ -191,8 +191,15 @@ impl App {
             }
             Grab::Metric(i, px, py) => {
                 let (source, dx, dy) = (*i, x - *px, y - *py);
-                self.st.metric_drag = Some(MetricDrag { source, dx, dy, over: self.preview_target(n, source, x, y) });
-                self.dirty |= topic::VIEW;
+                let goal = MetricDrag { source, dx, dy, over: self.preview_target(n, source, x, y) };
+                if self.motion.reduced {
+                    self.st.metric_drag = Some(goal);
+                    self.dirty |= topic::VIEW;
+                } else {
+                    let last = self.st.metric_goal.map_or_else(Instant::now, |g| g.1);
+                    self.st.metric_goal = Some((goal, last));
+                    self.after(Tick::MetricMerge, 8);
+                }
             }
             Grab::Window => {}
         }
@@ -511,11 +518,13 @@ impl App {
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
             Grab::Metric(i, ..) => {
-                self.st.metric_drag = None;
+                let last = self.st.metric_drag.take();
+                self.st.metric_goal = None;
                 self.dirty |= topic::VIEW;
                 if let Some(target) = self.preview_target(n, i, x, y) {
-                    if !self.motion.reduced {
-                        self.st.metric_merge = Some(MetricMerge { target, start: Instant::now(), old: self.st.cfg.bar.metric_groups() });
+                    if let Some(mut drag) = last.filter(|_| !self.motion.reduced) {
+                        drag.over = Some(target);
+                        self.st.metric_merge = Some(MetricMerge { drag, start: Instant::now(), old: self.st.cfg.bar.clone() });
                         self.after(Tick::MetricMerge, 16);
                     }
                     self.set(|c| c.bar.join(i, target));
@@ -554,6 +563,7 @@ impl App {
             }
             Grab::Metric(..) => {
                 self.st.metric_drag = None;
+                self.st.metric_goal = None;
                 self.dirty |= topic::VIEW;
             }
             Grab::Island(..) => {
@@ -647,10 +657,10 @@ impl App {
         self.screens[n].spot(slot, place?)?.0.metric.filter(|m| *m != src)
     }
     fn metric_target(&self, n: usize, i: Island, x: f32, y: f32) -> Option<Island> {
-        if !i.metric() {
+        if !i.groupable() {
             return None;
         }
-        self.screens[n].bar.iter().find(|(other, s)| *other != i && other.metric() && s.rect.inset(s.rect.w * 0.18, 0.).contains(x, y)).map(|b| b.0)
+        self.screens[n].bar.iter().find(|(other, s)| *other != i && other.groupable() && s.rect.inset(s.rect.w * 0.18, 0.).contains(x, y)).map(|b| b.0)
     }
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
