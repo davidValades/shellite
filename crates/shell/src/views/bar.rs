@@ -409,20 +409,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.gap(gap)
                 }
                 let (glyph, col) = metric_style(m, &c);
+                let thermal = matches!(m, Island::Temperature | Island::GpuTemperature);
                 if compact {
                     f.add(46., |ui, r| {
                         let mut label = rect(r.x, r.y + 4., r.w, 17.);
-                        ui.glyph(glyph, label.cut_left(15.), 13., col);
+                        ui.glyph(glyph, label.cut_left(15.), if thermal { 15. } else { 13. }, col);
                         ui.center(&metric_value(st, m).replace(" °C", "°"), label, 11., 600, c.text);
                         ui.p.chart(rect(r.x + 2., r.y + 21., r.w - 4., 12.), &history(st, m, CHART), 1.3, col, true);
                     });
                     continue;
                 }
-                f.icon(glyph, 16., col);
+                f.add(18., |ui, r| ui.glyph(glyph, r, if thermal { 18. } else { 16. }, col));
                 f.gap(5.);
                 f.add(43., |ui, r| ui.p.chart(r.inset(0., 10.), &history(st, m, CHART), 1.5, col, true));
                 f.gap(4.);
-                f.sized(&metric_value(st, m), if matches!(m, Island::Temperature | Island::GpuTemperature) { "100 °C" } else { "100%" }, 12., 600, c.text);
+                f.sized(&metric_value(st, m), if thermal { "100 °C" } else { "100%" }, 12., 600, c.text);
             }
             if members.contains(&Island::Game) {
                 let attached = members.iter().any(|m| m.metric() && st.available(*m));

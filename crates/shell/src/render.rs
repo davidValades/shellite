@@ -129,6 +129,7 @@ fn icon_motion(gfx: &Gfx, dir: &str, scale: f32, calm: bool) -> Result<()> {
         ("11-unidad", g::DISK),
         ("12-repos", g::CODE),
         ("13-calculadora", g::CALC),
+        ("14-termometro", '\u{E9CA}'),
     ] {
         let bgra = gfx.offscreen(w, h, scale, |p| {
             for (row, st) in themes.iter().enumerate() {

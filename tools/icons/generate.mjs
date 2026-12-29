@@ -1151,6 +1151,17 @@ for (let i = 0; i <= 10; i++)
     return base[21][2](t);
   });
 
+add(125, "Thermometer", (t) => {
+  // Keep the glass still. Light the graduations as the liquid passes them.
+  const level = 12.8 - 7.6 * pulse(t, 0, 0.44, 1);
+  const glass = p("M7 13.6V5.2a3.3 3.3 0 0 1 6.6 0v8.4a4.9 4.9 0 1 1-6.6 0Z");
+  const liquid = fill(ring(10.3, 17.2, 2.25) + rect(9.25, level, 2.1, 17.2 - level, 1.05));
+  const marks = [5.4, 9.1, 12.8].map((y, i) =>
+    lit(p(`M17.2 ${y}h${i === 1 ? 1.5 : 3}`), 0.55 + 0.45 * smooth((y + 1 - level) / 2)),
+  );
+  return glass + liquid + marks.join("");
+});
+
 const out = new URL("../../crates/motion/src/", import.meta.url);
 // Zero runs cover most of a mask. Alternate skips and nonzero spans.
 // Store absolute offsets so a one-shot gesture never scans other icons.
@@ -1170,7 +1181,7 @@ const frames = [],
   index = [],
   seen = new Map();
 let offset = icons.size * 19 * 4;
-if (icons.size !== 124) throw Error("Missing artwork");
+if (icons.size !== 125) throw Error("Missing artwork");
 for (let id = 1; id <= icons.size; id++) {
   const { name, draw } = icons.get(id);
   for (let f = 0; f <= 18; f++) {

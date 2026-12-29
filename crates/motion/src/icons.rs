@@ -4,7 +4,7 @@ const DATA: &[u8] = include_bytes!("icons.bin");
 pub const SIDE: usize = 40;
 pub const STEPS: usize = 18;
 #[cfg(test)]
-const COUNT: usize = 124;
+const COUNT: usize = 125;
 const MASK: usize = SIDE * SIDE / 2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,6 +133,7 @@ impl Icon {
             0xE858 => 122,
             0xE859 => 123,
             0xE83F => 124,
+            0xE9CA => 125,
             0xE838 => 39,
             0xE91B => 69,
             0xE85A..=0xE862 | 0xE83E | 0xEA93 => 85,
@@ -185,6 +186,13 @@ impl Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thermometer_returns_to_rest_after_hover() {
+        let icon = Icon::get('\u{E9CA}').unwrap();
+        assert_ne!(icon.mask(0), icon.mask(STEPS / 2));
+        assert_eq!(icon.mask(0), icon.mask(STEPS));
+    }
+
     #[test]
     fn all_masks_decode_and_have_visible_resting_art() {
         let mut pixels = [0; SIDE * SIDE * 4];
