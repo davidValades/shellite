@@ -1,40 +1,38 @@
 # File picker
 
-Our window for choosing files to open, in the look of the folders. It is a library and part of `shellite-files.exe`.
+The picker is part of `shellite-files.exe`. Shellite starts it for supported Open and Save As dialogs when **Settings → General → Windows → Open and save with Shellite** is on. Trial and hands-off sessions leave other programs alone.
 
-Ctrl+L goes to the path, Ctrl+F to the search, Backspace in the list goes up, F5 reads again, Enter opens and Esc cancels. A click on a head
-sorts by it. **Windows dialog** always brings back the one of Windows.
+## Using it
 
-## In our own programs
+- Ctrl+L focuses the address, Ctrl+F searches, Backspace in the list goes up, and F5 refreshes.
+- For Save As, edit the suggested name or choose a file in the list. Selecting a folder changes the main button to **Open** and preserves the file name. Use **New folder** or Ctrl+Shift+N to create and enter a folder. Escape cancels the folder prompt first.
+- Enter confirms. Escape cancels. **Windows dialog** restores the original window.
+- [Dark, Spanish](../../../../docs/images/guardar-como.png) and [light, German](../../../../docs/images/guardar-como-de.png) show the same test dialog. The title and file types come from the host application.
 
-`choose` asks for one file. There is no other process, and the last folder is kept for the thread only.
+## How it works
 
-## In all other programs
+The library function `choose` asks for one existing file in the calling program. External dialogs go through `shellite-files.exe --picker`. Its standard input closes when Shellite exits. A second process waits on a private pipe and restores a marked dialog if the first process dies.
 
-`shellite-files.exe --picker` (`src/companion.rs`), which Shellite starts and ends: it runs until the other end of its standard input is
-closed, so it never outlives Shellite. Settings → General → Windows switches it off.
+The picker receives [out-of-process window events](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwineventhook). Windows may briefly show the original dialog before sending an event. The picker verifies its controls, hides it, and checks the owner process, controls, folder, suggested name and file types again before answering. The application still receives its own [Common Item Dialog](https://learn.microsoft.com/windows/win32/shell/common-file-dialog) result.
 
-Nothing is put into other programs, hooked or registered. Windows says [when a window opens](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwineventhook).
-When it is a dialog for opening files with everything in its place, it is hidden and ours is shown. The answer is written into the hidden one and
-its own button is pressed, so the program may still refuse it, and then its dialog comes back. A second process sleeps until the first one ends
-and brings back the dialog that was hidden, should something go wrong.
+- Only Open queries UI Automation for multiple selection. An Open dialog with a prefilled name stays native.
+- Save As accepts a single existing file or a new name in an existing local directory. Only an explicit **Create** writes a directory. The host chooses the final extension, handles conflicts and writes the file. The edit notification matters. Changing only the displayed text can leave the host pointing at its original path.
+- If a type label contains no mask, all files are shown. The selected type is returned by index.
+- Folder selection, elevated applications, AppContainers, UNC paths, unrecognised locations and detected extra controls keep their own dialog. A rejected selection or an overwrite prompt can also bring it back. Custom application pickers are outside this mechanism.
 
-- Folders are recognised by the names Windows gives them, in any language, and the button by the text of Windows itself.
-- Whether several files may be chosen is asked through UI Automation once our window is open. Until the answer comes it is one.
-- Many programs, browsers too, name a kind of files without saying which endings it has. Then every file is shown.
-- These keep the dialog of Windows: saving, choosing a folder, a proposed name, buttons or boxes that the program has added, programs that run
-  as administrator or in a sandbox, network folders and places without a path.
-- Windows shows its dialog before it tells anybody, so it can be seen for about a tenth of a second.
+## Regression check on Windows
 
-## Trying it
-
-On a desktop nobody sees, never on the one in use: there it would answer the dialogs of whoever is working.
+Run these commands from the repository root in PowerShell. Use a private desktop for any command that answers dialogs. The test asks for an HTML download, navigates into an empty subfolder and checks the path returned by the host. It does not write a download.
 
 ```powershell
-cargo test --locked -p winrust-picker
-cargo test --locked --release -p winrust-picker -- --ignored --nocapture
-cargo build --locked -p winrust-picker --example dialog
+cargo test --locked --manifest-path files/Cargo.toml -p winrust-picker
+cargo test --locked --manifest-path files/Cargo.toml -p winrust-picker -- --ignored --test-threads=1
+cargo build --locked --manifest-path files/Cargo.toml -p winrust-picker --example dialog
+cargo build --locked -p smooth-platform --example desk
+$dialog = (Resolve-Path .\files\target\debug\examples\dialog.exe).Path
+$base = Join-Path (Resolve-Path .\target).Path ([guid]::NewGuid().ToString())
+$dest = (New-Item -ItemType Directory -Path (Join-Path $base 'destino') -Force).FullName
+.\target\debug\examples\desk.exe on - $dialog download $base --name v1.html --with $dialog --into $dest --say informe --expect (Join-Path $dest 'informe.html')
 ```
 
-`examples/dialog.rs` opens dialogs of Windows and answers in our window; it says how long everything took. `crates/platform/examples/desk`
-runs it on such a desktop. `PICKER_FILES`, `PICKER_RUNS` and `PICKER_FILTER` change what the second line measures.
+The example can act as its own picker. To check the packaged executable, pass the path to `shellite-files.exe` after `--with`. Use `--say cancel`, `--say windows` or `--say die` without `--into` and `--expect` to check cancellation and recovery.

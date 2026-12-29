@@ -1,4 +1,4 @@
-//! Choosing a file to open, in the look of the folders. Whoever asks keeps the dialog of Windows as the way out.
+//! Choosing a file to open or save, in the look of the folders. Whoever asks keeps the dialog of Windows as the way out.
 //!
 //! `choose` is for the programs of this workspace. `companion` answers for all others: it waits for their dialogs, see there.
 #![allow(unsafe_op_in_unsafe_fn)]
@@ -6,6 +6,7 @@ pub mod companion;
 mod listing;
 mod names;
 mod paint;
+mod save;
 mod several;
 mod window;
 
@@ -31,6 +32,7 @@ pub(crate) const TYPES: i32 = 1005;
 pub(crate) const STATUS: i32 = 1006;
 pub(crate) const NATIVE: i32 = 1007;
 pub(crate) const BACK: i32 = 1008;
+pub(crate) const NEW_FOLDER: i32 = 1009;
 /// The heads of the columns: name, date and size.
 pub(crate) const SORT: i32 = 1020;
 /// The folders on the left, and after them the drives.
@@ -78,6 +80,7 @@ pub(crate) struct View {
     pub(crate) sunk: HBRUSH,
     pub(crate) face: &'static str,
     pub(crate) many: Cell<bool>,
+    pub(crate) saving: bool,
     pub(crate) kinds: Vec<(String, String)>,
     pub(crate) kind: Cell<usize>,
     pub(crate) order: Cell<listing::Order>,
@@ -123,14 +126,17 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
     let Ok(reader) = listing::Reader::new(h as isize) else { return Choice::Windows };
     let control = |id| GetDlgItem(h, id);
     let set = |id, s: &str| { SetDlgItemTextW(h, id, w(s).as_ptr()); };
-    let load = |paths: Vec<PathBuf>, accept: bool| {
+    use listing::Request;
+    let mut pending = true;
+    let mut before_create = None;
+    let load = |paths: Vec<PathBuf>, request: Request| {
         if paths.is_empty() || paths.iter().any(|p| p.as_os_str().is_empty()) { return false; }
         status(h, t!("Загрузка…", "Loading…", ar: "جارٍ التحميل…", ja: "読み込み中…", pt: "Carregando…", zh: "加载中…", es: "Cargando…", tw: "載入中…", uk: "Завантаження…", de: "Wird geladen…", fr: "Chargement…", pl: "Ładowanie…"));
-        reader.request(paths, accept)
+        reader.request(paths, request)
     };
     let mut history = Vec::<PathBuf>::new();
     let mut back = false;
-    if !load(vec![folder], false) { return Choice::Windows; }
+    if !load(vec![folder], Request::Browse) { return Choice::Windows; }
     if !host.is_null() && (IsWindow(host) == 0 || SetTimer(h, 1, 150, None) == 0) { return Choice::Windows; }
     let mut first = reader.first(std::time::Duration::from_millis(80));
     let mut shown = false;
@@ -142,16 +148,18 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
             None => None,
         };
         if let Some(answer) = news {
+            pending = false;
             match answer {
                 listing::Result::Files(p) => return Choice::Files(p),
                 listing::Result::Folder(p, rows) => {
+                    if let Some(name) = before_create.take() { finish_folder(h, v, name); }
                     let was = v.current.replace(p);
                     if back { history.pop(); } else if !was.as_os_str().is_empty() && was != *v.current.borrow() { history.push(was); }
                     set(LOCATION, &v.current.borrow().to_string_lossy());
                     // The end of a long path says more than its beginning.
                     SendMessageW(control(LOCATION), EM_SETSEL, 32767, 32767);
                     SendMessageW(control(LOCATION), EM_SCROLLCARET, 0, 0);
-                    set(NAME, "");
+                    if !v.saving { set(NAME, ""); }
                     if GetWindowTextLengthW(control(QUERY)) > 0 { set(QUERY, ""); }
                     *v.rows.borrow_mut() = rows;
                     listing::sort(&mut v.rows.borrow_mut(), v.order.get());
@@ -159,6 +167,10 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
                     EnableWindow(control(BACK), !history.is_empty() as _);
                     EnableWindow(control(UP), v.current.borrow().parent().is_some() as _);
                     for i in 0..v.places.len() as i32 { InvalidateRect(control(PLACE + i), null(), 0); }
+                }
+                listing::Result::Failed if before_create.is_some() => {
+                    status(h, t!("Не удалось создать папку", "Could not create the folder", es: "No se pudo crear la carpeta", de: "Ordner konnte nicht erstellt werden", fr: "Impossible de créer le dossier"));
+                    SetFocus(control(NAME));
                 }
                 listing::Result::Failed => {
                     if v.current.borrow().as_os_str().is_empty() { return Choice::Windows; }
@@ -182,10 +194,9 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
             SetFocus(control(NAME));
         }
         if IsWindow(h) == 0 { return Choice::Windows; }
-        let result = GetMessageW(&mut m, null_mut(), 0, 0);
-        if result <= 0 {
-            if result == 0 { PostQuitMessage(m.wParam as i32); return Choice::Windows; }
-            return Choice::Cancel;
+        if !winrust_common::msg::next(&mut m) {
+            if m.message == WM_QUIT { PostQuitMessage(m.wParam as i32); }
+            return Choice::Windows;
         }
         if m.hwnd == h && m.message == READY { continue; }
         let key = (m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN) && (m.hwnd == h || IsChild(h, m.hwnd) != 0);
@@ -197,8 +208,10 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
             match m.wParam as u16 {
                 VK_ESCAPE => Some((IDCANCEL, 0)),
                 VK_RETURN if m.lParam & (1 << 30) != 0 => continue,
+                VK_N if v.saving && GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_SHIFT as i32) < 0 => Some((NEW_FOLDER, 0)),
+                VK_RETURN if v.saving && m.hwnd == control(QUERY) => continue,
                 VK_RETURN if on_list => Some((LIST, LBN_DBLCLK)),
-                VK_RETURN if id == LOCATION || matches!(id, BACK | UP | TYPES | NATIVE | IDCANCEL | SORT..PLACES) => Some((id, 0)),
+                VK_RETURN if id == LOCATION || matches!(id, BACK | UP | TYPES | NATIVE | NEW_FOLDER | IDCANCEL | SORT..PLACES) => Some((id, 0)),
                 VK_RETURN => Some((IDOK, 0)),
                 vk => match picker_shortcut(&winrust_common::shortcuts::snapshot(), vk as u32, winrust_common::shortcuts::current_mods(), on_list) {
                     Some(PickerKey::Up) => Some((UP, 0)),
@@ -214,10 +227,32 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
             }
         } else { None };
         if let Some((id, event)) = action {
+            if id == NATIVE { return Choice::Windows; }
+            if id == IDCANCEL {
+                let Some(name) = before_create.take().filter(|_| !pending) else { return Choice::Cancel };
+                finish_folder(h, v, name);
+                EnableWindow(control(BACK), !history.is_empty() as _);
+                EnableWindow(control(UP), v.current.borrow().parent().is_some() as _);
+                refresh(h, v);
+                continue;
+            }
+            if v.saving && pending || before_create.is_some() && id != IDOK { continue; }
             let current = v.current.borrow().clone();
+            // The address might have been edited without pressing Enter. Never save in the previous folder.
+            let commit = (event == 0 && matches!(id, IDOK | NEW_FOLDER)) || (id == LIST && event == LBN_DBLCLK);
+            let (id, event) = if v.saving && commit && Path::new(&text(control(LOCATION))) != current { (LOCATION, 0) } else { (id, event) };
             let paths = match id {
-                IDCANCEL => return Choice::Cancel,
-                NATIVE => return Choice::Windows,
+                NEW_FOLDER if v.saving && !current.as_os_str().is_empty() => {
+                    before_create = Some(begin_folder(h, v));
+                    continue;
+                }
+                NAME if v.saving && event == EN_CHANGE => {
+                    if selected(h, v).first().is_some_and(|&i| v.rows.borrow()[i].dir) {
+                        SendMessageW(control(LIST), LB_SETCURSEL, usize::MAX, 0);
+                        set(IDOK, save_text());
+                    }
+                    continue;
+                }
                 QUERY => { if event == EN_CHANGE { refresh(h, v); } continue; }
                 TYPES => { if kinds(h, v) { refresh(h, v); } continue; }
                 SORT..PLACE => {
@@ -235,23 +270,42 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
                     let rows = v.rows.borrow();
                     match all[..] {
                         [] => continue,
-                        [one] => Some((vec![current.join(&rows[one].name)], true)),
-                        _ => Some((all.iter().filter(|i| !rows[**i].dir).map(|i| current.join(&rows[*i].name)).collect(), true)),
+                        [one] => {
+                            let request = if rows[one].dir { Request::Browse } else if v.saving { Request::Save } else { Request::Open };
+                            Some((vec![current.join(&rows[one].name)], request))
+                        }
+                        _ => Some((all.iter().filter(|i| !rows[**i].dir).map(|i| current.join(&rows[*i].name)).collect(), Request::Open)),
                     }
                 }
-                BACK => history.last().cloned().map(|p| (vec![p], false)),
-                UP => current.parent().map(|p| (vec![p.to_owned()], false)),
-                PLACE..PLACES => v.places.get((id - PLACE) as usize).map(|p| (vec![p.0.clone()], false)),
+                BACK => history.last().cloned().map(|p| (vec![p], Request::Browse)),
+                UP => current.parent().map(|p| (vec![p.to_owned()], Request::Browse)),
+                PLACE..PLACES => v.places.get((id - PLACE) as usize).map(|p| (vec![p.0.clone()], Request::Browse)),
+                IDOK if event == 0 && v.saving => {
+                    if current.as_os_str().is_empty() { continue; }
+                    if before_create.is_none() && let Some(&i) = selected(h, v).first() && v.rows.borrow()[i].dir {
+                        Some((vec![current.join(&v.rows.borrow()[i].name)], Request::Browse))
+                    } else {
+                        let name = text(control(NAME));
+                        if !save::valid_name(&name) {
+                            status(h, t!("Проверьте имя", "Check the name", es: "Revisa el nombre", de: "Namen prüfen", fr: "Vérifiez le nom"));
+                            SetFocus(control(NAME));
+                            continue;
+                        }
+                        Some((vec![current.join(name)], if before_create.is_some() { Request::CreateFolder } else { Request::Save }))
+                    }
+                }
                 LOCATION | IDOK if event == 0 => {
                     let all = typed(&text(control(if id == IDOK { NAME } else { LOCATION })), v.many.get() && id == IDOK);
                     if all.is_empty() || current.as_os_str().is_empty() { continue; }
-                    Some((all.iter().map(|n| current.join(n)).collect(), true))
+                    Some((all.iter().map(|n| current.join(n)).collect(), if v.saving { Request::Browse } else { Request::Open }))
                 }
                 _ => None,
             };
-            if let Some((paths, accept)) = paths.filter(|p| !p.0.is_empty()) {
+            if let Some((paths, request)) = paths.filter(|p| !p.0.is_empty()) {
+                if v.saving && (paths.len() != 1 || !save::local(&paths[0])) { return Choice::Windows; }
                 back = id == BACK;
-                if !load(paths, accept) { return Choice::Windows; }
+                pending = true;
+                if !load(paths, request) { return Choice::Windows; }
             }
         } else {
             if m.message == WM_TIMER && m.hwnd == h && !host.is_null() {
@@ -302,6 +356,11 @@ unsafe fn owner_dpi(owner: HWND) -> i32 {
 /// A local dialog disables its owner for the modal loop. The dialog of another program stays enabled but hidden. `begun`
 /// gets the window before it is shown.
 pub fn open(ask: &Ask, begun: impl FnOnce(HWND)) -> Choice {
+    show(ask, None, begun)
+}
+
+/// Only a recognised Save As host may accept a path which does not exist.
+fn show(ask: &Ask, save_as: Option<&str>, begun: impl FnOnce(HWND)) -> Choice {
     let kinds: Vec<(String, String)> = listing::filters(ask.spec).into_iter().map(|(a, b)| (a.into(), b.into())).collect();
     if kinds.is_empty() { return Choice::Windows; }
     let owner = ask.owner;
@@ -318,7 +377,7 @@ pub fn open(ask: &Ask, begun: impl FnOnce(HWND)) -> Choice {
         let dpi = owner_dpi(owner);
         let width = (900 * dpi / 96).min(r.right - r.left);
         let height = (600 * dpi / 96).min(r.bottom - r.top);
-        let title = format!("{}  ·  Shellite", if ask.title.is_empty() { open_text() } else { ask.title });
+        let title = format!("{}  ·  Shellite", if !ask.title.is_empty() { ask.title } else if save_as.is_some() { save_text() } else { open_text() });
         // An owner in another process would tie the input of both together. That program has to stay free to hide its dialog
         // and to say what it thinks of the answer.
         let (parent, host) = if ask.external { (null_mut(), owner) } else { (owner, null_mut()) };
@@ -329,7 +388,7 @@ pub fn open(ask: &Ask, begun: impl FnOnce(HWND)) -> Choice {
         let view = View {
             dpi, face, font: font(face, 14, 400), bold: font(face, 14, 600), glyphs: font(icon_face(), 16, 400),
             surface: CreateSolidBrush(paint::list()), sunk: CreateSolidBrush(paint::pill()),
-            many: Cell::new(false), kind: Cell::new(ask.kind.get().min(kinds.len() - 1)), kinds, order: Cell::new((0, true)), places: names::places(),
+            saving: save_as.is_some(), many: Cell::new(false), kind: Cell::new(ask.kind.get().min(kinds.len() - 1)), kinds, order: Cell::new((0, true)), places: names::places(),
             current: RefCell::default(), rows: RefCell::default(), visible: RefCell::default(), focus: Cell::new(null_mut()), over: Cell::new((0, -1)),
         };
         let p = pal();
@@ -340,7 +399,13 @@ pub fn open(ask: &Ask, begun: impl FnOnce(HWND)) -> Choice {
         let disable = !ask.external && !owner.is_null() && IsWindowEnabled(owner) != 0;
         if disable { EnableWindow(owner, 0); }
         begun(h);
-        let result = if controls(h, &view) { run(h, &view, ask.folder.map_or_else(names::home, Path::to_path_buf), host) } else { Choice::Windows };
+        let result = if controls(h, &view) {
+            if let Some(name) = save_as {
+                SetDlgItemTextW(h, NAME, w(name).as_ptr());
+                SendMessageW(GetDlgItem(h, NAME), EM_SETSEL, 0, save::selection(name));
+            }
+            run(h, &view, ask.folder.map_or_else(names::home, Path::to_path_buf), host)
+        } else { Choice::Windows };
         ask.kind.set(view.kind.get());
         if disable { EnableWindow(owner, 1); }
         if IsWindow(h) != 0 {

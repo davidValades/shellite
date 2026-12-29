@@ -5,7 +5,8 @@ those who use Shellite: what they will notice, in plain words.
 
 ## Next
 
-- Shellite can show its own window when an app asks you to open one or more files. Choose *Windows dialog* to return to the original window. The switch is under *Settings → General → Windows*.
+- Shellite can now show its own Open and Save As windows for standard file dialogs, including browser downloads. Change the name, folder or file type, or create a folder with Ctrl+Shift+N. The app still handles the download and any overwrite prompt.
+- Choose *Windows dialog* to return to the app's original window. Turn this off under *Settings → General → Windows → Open and save with Shellite*.
 
 ## 0.2.6
 

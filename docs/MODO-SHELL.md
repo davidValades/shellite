@@ -2,7 +2,27 @@
 
 Consulta la [documentación del escritorio y widgets](ESCRITORIO.md) y la [maqueta de referencia](escritorio.html). La vista de iconos de Windows sigue activa por defecto; la capa nativa de widgets y persistencia por eventos se activa de forma opcional con `SHELLITE_NATIVE_DESKTOP=1` o se prueba de forma aislada con `shellite --desktop-demo`.
 
-`shellite --shell` pone a Shellite en el lugar de `explorer.exe` cuando este no está en ejecución. Para Windows, el shell pasa a ser `ShellAppRuntime.exe`: sin él no abren Ajustes ni las aplicaciones de la Tienda. El escritorio, la barra y los iconos son de Shellite. Es un experimento. Si ya hay un shell activo, el programa no cambia nada y termina con el código 3.
+`shellite --shell` pone a Shellite en el lugar de `explorer.exe` cuando este no está en ejecución. Para Windows, el shell pasa a ser `ShellAppRuntime.exe`: sin él no abren Ajustes ni las aplicaciones de la Tienda. Shellite crea el escritorio y dibuja su barra. Para los iconos de archivos aloja una vista de Windows (`IShellView`). Es un experimento. Si ya hay un shell activo, el programa no cambia nada y termina con el código 3.
+
+## Qué significa trabajar sin Explorer
+
+Hay tres comprobaciones distintas.
+
+1. **Quién controla el escritorio.** El valor `Shell` del usuario indica qué se intentará iniciar. Hay que contrastarlo con el propietario de [`GetShellWindow()`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getshellwindow), la ventana de escritorio de Shellite y su vigilante. En Windows 11 puede aparecer `ShellAppRuntime.exe` como anfitrión.
+2. **Qué puede volver a abrir Explorer.** Las aplicaciones pueden invocar directamente `explorer.exe /select`. El traspaso de una carpeta a Shellite puede suceder después de que ya haya arrancado otro proceso. El Panel de control y algunas ubicaciones virtuales aún se delegan. En una prueba de uso diario hay que registrar arranques transitorios además de procesos residentes.
+3. **Qué interfaces proporciona Windows.** La vista de iconos, las extensiones de menú, Ejecutar y los diálogos comunes de archivos pueden existir sin una barra de Explorer. Sustituirlos visualmente requiere trabajo independiente. Las aplicaciones también pueden dibujar sus propios selectores.
+
+Conviene mantener `explorer.exe` instalado para la recuperación. El objetivo de uso diario es poder iniciar sesión, trabajar y salir sin depender de un Explorer residente. Una sesión de prueba en un escritorio Win32 aparte no demuestra que funcionen el arranque en frío o la recuperación de una cuenta real.
+
+## Abrir y guardar archivos
+
+En esta rama, **Ajustes → General → Windows → Abrir y guardar con Shellite** controla el selector tanto junto a Explorer como en modo completo. En una descarga se puede editar el nombre, cambiar el tipo, navegar o crear una carpeta con **Ctrl+Mayús+N**. **Diálogo de Windows** devuelve la ventana original. El navegador conserva la descarga, la extensión predeterminada y las confirmaciones de sobrescritura.
+
+[Captura en español, tema oscuro](images/guardar-como.png) · [Captura en alemán, tema claro](images/guardar-como-de.png)
+
+El [selector](../files/plugins/rust-explorer/picker/README.md) reconoce diálogos estándar mediante eventos fuera del proceso. Windows puede mostrarlos brevemente antes de avisar. La selección de carpetas, los programas elevados y los casos que no se reconocen conservan su propia ventana. No se modifican archivos del sistema ni se carga código en el navegador.
+
+En un escritorio Win32 aislado se comprobó el propietario de `GetShellWindow()` con `--shell-run` en modo de prueba y se lanzó el selector por separado. Brave, con perfil temporal, descargó un HTML local con otro nombre y en otra carpeta. Se comprobaron los bytes del archivo. Con diálogos de prueba se verificaron también el tipo devuelto, la cancelación, el rechazo de una sobrescritura, una carpeta nueva y la recuperación al terminar el selector.
 
 ## Cómo está hecho
 
@@ -78,7 +98,9 @@ En la sesión real, con el valor `Shell` puesto y Explorer cerrado a mano: arran
 - Barras de otros programas que piden espacio en la pantalla (AppBar).
 - Programas de inicio de la Tienda y entradas `RunOnce` del equipo.
 - Copiar al empezar la disposición de iconos que tenía Explorer.
-- Vista de los escritorios virtuales: `Win+Tab` solo muestra las ventanas del escritorio actual.
+- Vista completa de los [escritorios virtuales](escritorios-virtuales.md). Los atajos para crear, cambiar y cerrar grupos ya existen. `Win+Tab` muestra las ventanas del actual.
+- Medir en la misma máquina el coste de los dos procesos del selector, la latencia hasta ver el contenido y la actividad de disco en reposo. Repetir con el selector desactivado y con varias ventanas.
+- Verificar inicio directo, actualizaciones interrumpidas y vuelta de emergencia sin duplicar los programas de inicio. Registrar el motivo de cada recuperación.
 
 ## Medición
 

@@ -318,4 +318,4 @@ Render these views with `--render tasks` and `--render tasks-performance`. The o
 
 - An assistant to chat with: not before 1.0. It needs keys, a renderer for answers, and a good reason to be in a shell.
 - Updates that install themselves: a shell should not restart in the middle of something.
-- Replacing Win+Tab and virtual desktops: Windows has no public interface for them.
+- Managing Windows' own virtual desktops through private APIs. Shellite supports [local window groups](escritorios-virtuales.md) when running on its own. Win+Tab shows windows in the current group.

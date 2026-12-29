@@ -13,6 +13,9 @@ pub(crate) unsafe fn text(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n as usize])
 }
 pub(crate) unsafe fn status(h: HWND, s: &str) { SetDlgItemTextW(h, STATUS, w(s).as_ptr()); }
+pub(crate) fn save_text() -> &'static str {
+    t!("Сохранить", "Save", ar: "حفظ", ja: "保存", pt: "Salvar", zh: "保存", cs: "Uložit", es: "Guardar", fr: "Enregistrer", tr: "Kaydet", tw: "儲存", ko: "저장", uk: "Зберегти", de: "Speichern", pl: "Zapisz")
+}
 pub(crate) fn open_text() -> &'static str {
     t!("Открыть", "Open", ar: "فتح", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기", uk: "Відкрити", de: "Öffnen", pl: "Otwórz")
 }
@@ -25,7 +28,7 @@ pub(crate) unsafe extern "system" fn wnd(h: HWND, msg: u32, wp: usize, lp: isize
     if let Some(r) = menu::message(msg, WPARAM(wp), LPARAM(lp)) { return r.0; }
     match msg {
         WM_NCDESTROY => { SetWindowLongPtrW(h, GWLP_USERDATA, 0); }
-        SEVERAL if !v.many.get() => { several(h, v); return 0; }
+        SEVERAL if !v.saving && !v.many.get() => { several(h, v); return 0; }
         WM_ACTIVATE => {
             if wp & 0xffff == WA_INACTIVE as usize {
                 let f = GetFocus();
@@ -127,15 +130,17 @@ pub(crate) unsafe fn layout(h: HWND, v: &View) {
     inside(QUERY, &l.search, 38);
     inside(NAME, &l.name, 14);
     // The drives keep a little distance. What finds no room is left out; the address leads there, too.
+    let bottom = height - if v.saving { 108 } else { 62 };
     for (i, p) in v.places.iter().enumerate() {
         let y = 58 + i as i32 * 36 + if p.0.parent().is_none() { 12 } else { 0 };
         place(PLACE + i as i32, 12, y, 164, 34);
-        ShowWindow(GetDlgItem(h, PLACE + i as i32), if y + 34 <= height - 62 { SW_SHOWNA } else { SW_HIDE });
+        ShowWindow(GetDlgItem(h, PLACE + i as i32), if y + 34 <= bottom { SW_SHOWNA } else { SW_HIDE });
     }
     let (head, edge) = (v.px(paint::HEAD), v.px(4));
     let (left, right) = (l.list.left + edge, l.list.right - edge);
     for (i, (a, b)) in paint::columns(v, right - left - v.px(16)).into_iter().enumerate() { put(SORT + i as i32, left + a, l.list.top + v.px(3), b - a, head - v.px(4)); }
     put(LIST, left, l.list.top + head + 1 + v.px(3), right - left, l.list.bottom - l.list.top - head - 1 - v.px(9));
+    if v.saving { place(NEW_FOLDER, 12, height - 98, 164, 36); }
     place(TYPES, width - 236, height - 98, 220, 36);
     place(NATIVE, 12, height - 48, 164, 34);
     place(STATUS, 202, height - 41, width - 460, 20);
@@ -163,6 +168,9 @@ pub(crate) unsafe fn controls(h: HWND, v: &View) -> bool {
     ].into_iter().enumerate() { add(SORT + i as i32, "BUTTON", label, BS_OWNERDRAW as u32); }
     ok &= !files(h, v).is_null();
     let mut add = |id, class, label: &str, flags| { let c = part(h, v, id, class, label, flags); ok &= !c.is_null(); c };
+    if v.saving {
+        add(NEW_FOLDER, "BUTTON", t!("Новая папка", "New folder", ar: "مجلد جديد", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹", cs: "Nová složka", es: "Nueva carpeta", fr: "Nouveau dossier", tr: "Yeni klasör", tw: "新增資料夾", ko: "새 폴더", uk: "Нова папка", de: "Neuer Ordner", pl: "Nowy folder"), button);
+    }
     let name = add(NAME, "EDIT", "", edit);
     SendMessageW(name, EM_LIMITTEXT, 0, 0);
     hint(name, t!("Имя файла", "File name", ar: "اسم الملف", ja: "ファイル名", pt: "Nome do arquivo", zh: "文件名", es: "Nombre de archivo", fr: "Nom du fichier", tw: "檔案名稱", uk: "Ім'я файлу", de: "Dateiname", pl: "Nazwa pliku"));
@@ -170,7 +178,7 @@ pub(crate) unsafe fn controls(h: HWND, v: &View) -> bool {
     add(NATIVE, "BUTTON", t!("Диалог Windows", "Windows dialog", ar: "مربع حوار Windows", ja: "Windows ダイアログ", pt: "Diálogo do Windows", zh: "Windows 对话框", es: "Diálogo de Windows", fr: "Dialogue Windows", tw: "Windows 對話方塊", uk: "Діалог Windows", de: "Windows-Dialog", pl: "Okno systemu Windows"), button);
     add(STATUS, "STATIC", "", 0x4000 | 0x80); // SS_ENDELLIPSIS, SS_NOPREFIX
     add(IDCANCEL, "BUTTON", t!("Отмена", "Cancel", ar: "إلغاء الأمر", ja: "キャンセル", pt: "Cancelar", zh: "取消", es: "Cancelar", fr: "Annuler", tr: "İptal", tw: "取消", ko: "취소", uk: "Скасувати", de: "Abbrechen", pl: "Anuluj"), button);
-    add(IDOK, "BUTTON", open_text(), button);
+    add(IDOK, "BUTTON", if v.saving { save_text() } else { open_text() }, button);
     layout(h, v);
     ok
 }
@@ -216,6 +224,32 @@ pub(crate) unsafe fn show_painted(h: HWND) {
     cloak(0);
 }
 
+/// Reuse the name box and restore the proposed file name on both Create and Cancel.
+unsafe fn browsing(h: HWND, v: &View, on: bool) {
+    for id in [BACK, UP, LOCATION, QUERY, LIST, TYPES, NEW_FOLDER].into_iter()
+        .chain(SORT..SORT + 3).chain(PLACE..PLACE + v.places.len() as i32) {
+        EnableWindow(GetDlgItem(h, id), on as _);
+    }
+}
+pub(crate) unsafe fn begin_folder(h: HWND, v: &View) -> String {
+    let name = GetDlgItem(h, NAME);
+    let old = text(name);
+    browsing(h, v, false);
+    SetWindowTextW(name, w(&text(GetDlgItem(h, NEW_FOLDER))).as_ptr());
+    SetDlgItemTextW(h, IDOK, w(t!("Создать", "Create", ar: "إنشاء", ja: "作成", pt: "Criar", zh: "创建", cs: "Vytvořit", es: "Crear", fr: "Créer", tr: "Oluştur", tw: "建立", ko: "만들기", uk: "Створити", de: "Erstellen", pl: "Utwórz")).as_ptr());
+    status(h, t!("Имя папки", "Folder name", es: "Nombre de carpeta", de: "Ordnername", fr: "Nom du dossier"));
+    SetFocus(name);
+    SendMessageW(name, EM_SETSEL, 0, -1);
+    old
+}
+pub(crate) unsafe fn finish_folder(h: HWND, v: &View, name: String) {
+    browsing(h, v, true);
+    SetDlgItemTextW(h, NAME, w(&name).as_ptr());
+    SetDlgItemTextW(h, IDOK, w(save_text()).as_ptr());
+    SetFocus(GetDlgItem(h, NAME));
+    SendDlgItemMessageW(h, NAME, EM_SETSEL, 0, save::selection(&name));
+}
+
 /// Lets choose the kind of files. True when it is another one now.
 pub(crate) unsafe fn kinds(h: HWND, v: &View) -> bool {
     let (at, m) = (GetDlgItem(h, TYPES), CreatePopupMenu());
@@ -246,6 +280,11 @@ pub(crate) unsafe fn selected(h: HWND, v: &View) -> Vec<usize> {
 /// What is chosen in the list, as the name that will be opened.
 pub(crate) unsafe fn named(h: HWND, v: &View, all: &[usize]) {
     let rows = v.rows.borrow();
+    if v.saving {
+        let folder = matches!(all, [i] if rows[*i].dir);
+        SetDlgItemTextW(h, IDOK, w(if folder { open_text() } else { save_text() }).as_ptr());
+        if folder || all.is_empty() { return; }
+    }
     let names: Vec<&str> = match all { [one] => vec![&rows[*one].name], _ => all.iter().filter(|i| !rows[**i].dir).map(|i| rows[*i].name.as_str()).collect() };
     SetDlgItemTextW(h, NAME, w(&if names.is_empty() { String::new() } else { quoted(&names) }).as_ptr());
     count(h, v, all.len());
@@ -260,6 +299,7 @@ unsafe fn count(h: HWND, v: &View, chosen: usize) {
 }
 
 pub(crate) unsafe fn refresh(h: HWND, v: &View) {
+    if v.saving { SetDlgItemTextW(h, IDOK, w(save_text()).as_ptr()); }
     let query = text(GetDlgItem(h, QUERY)).to_lowercase();
     let mask = &v.kinds[v.kind.get()].1;
     let mut visible = v.visible.borrow_mut();

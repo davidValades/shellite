@@ -189,7 +189,7 @@ Ofrecer en el instalador **Modo compatible** y **Shellite completo** con explica
 - La salida voluntaria o tres fallos en un minuto devuelven Explorer. Verificar también una actualización interrumpida y una desinstalación.
 - Probar inicio directo, suspensión y reanudación, sesiones largas, dos monitores físicos, juegos con antitrampas, aplicaciones de la Tienda y recuperación tras un fallo del vigilante. Distinguir pruebas aisladas de sesiones reales.
 
-Quedan por cubrir el Panel de control y otras carpetas virtuales, barras de terceros que reservan espacio (AppBar), programas de inicio de la Tienda, entradas RunOnce del equipo, el selector de archivos y la vista completa de Win + Tab. La [documentación del prototipo](MODO-SHELL.md) distingue lo que ya se ha comprobado.
+Quedan por cubrir el Panel de control y otras carpetas virtuales, barras de terceros que reservan espacio (AppBar), programas de inicio de la Tienda, entradas RunOnce del equipo, la selección de carpetas y la vista completa de Win + Tab. Los diálogos estándar de apertura y guardado se describen en [Abrir y guardar archivos](MODO-SHELL.md#abrir-y-guardar-archivos). La [documentación del prototipo](MODO-SHELL.md) distingue lo que ya se ha comprobado.
 
 ## Reposo y consumo
 

@@ -1,17 +1,17 @@
 //! Answers the dialogs with which other programs ask for a file. `shellite-files.exe --picker`, started and ended by Shellite.
 //!
 //! Nothing is put into those programs and nothing is registered. Windows tells every program that wants to know when a window
-//! opens (<https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwineventhook>). If it is a dialog for opening
-//! files with everything where it belongs, it is hidden, ours is shown, the answer is written into the hidden one and its own
+//! opens (<https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwineventhook>). If it is a standard Open or Save
+//! As dialog with everything where it belongs, it is hidden, ours is shown, the answer is written into the hidden one and its own
 //! button is pressed. So the program gets what it expects from the dialog it opened, and may still refuse it.
 //!
-//! Every other dialog stays as it is: for saving, for choosing a folder, with something added to it, of a program that runs as
+//! Every other dialog stays as it is: for choosing a folder, with something added to it, of a program that runs as
 //! administrator or in a sandbox, or in a place without a path.
 use crate::{Ask, Choice, names, several::Several};
 use std::{io::{Read, Write}, os::windows::{ffi::OsStrExt, process::CommandExt}, path::{Path, PathBuf}, process::{ChildStdin, Command, Stdio}, ptr::{null, null_mut}, time::{Duration, Instant}};
 use windows_sys::{Win32::{
     Foundation::*, Security::*, System::{LibraryLoader::{LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW}, Threading::*},
-    UI::{Accessibility::*, Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
+    UI::{Accessibility::*, Controls::{EM_REPLACESEL, EM_SETSEL}, Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
 }, core::{BOOL, PCWSTR, w}};
 
 /// The command line that starts this.
@@ -48,19 +48,34 @@ unsafe fn label(h: HWND) -> Option<String> {
 }
 
 /// What Windows writes on that button in its own language. Programs that speak another one bring their own.
-fn windows_open() -> &'static str {
-    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TEXT.get_or_init(|| unsafe {
+fn windows_button(id: u32) -> String {
+    unsafe {
         let dll = LoadLibraryExW(w!("comdlg32.dll"), null_mut(), LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_SEARCH_SYSTEM32);
         if dll.is_null() { return String::new(); }
         let mut b = [0u16; 64];
-        let n = LoadStringW(dll, 370, b.as_mut_ptr(), 64).max(0) as usize;
+        let n = LoadStringW(dll, id, b.as_mut_ptr(), 64).max(0) as usize;
         FreeLibrary(dll);
         String::from_utf16_lossy(&b[..n])
-    })
+    }
+}
+fn windows_open() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| windows_button(370))
+}
+fn windows_save() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| windows_button(369))
+}
+fn plain(s: &str) -> String { s.replace('&', "").trim().to_string() }
+fn save_button(label: &str) -> bool {
+    let label = plain(label);
+    !label.is_empty() && (label == plain(windows_save())
+        || matches!(&*label, "Save" | "Сохранить" | "Speichern" | "Enregistrer" | "Guardar" | "Salvar" | "Salva" | "Kaydet" | "Uložit" | "Zapisz" | "Зберегти" | "Mentés" | "Lưu" | "保存" | "保存(S)" | "儲存" | "儲存(S)" | "저장" | "저장(S)"))
+}
+fn accepts_name(save: bool, name: &str) -> bool {
+    name.is_empty() || (save && crate::save::valid_name(name))
 }
 fn open_button(label: &str) -> bool {
-    let plain = |s: &str| s.replace('&', "").trim().to_string();
     let label = plain(label);
     !label.is_empty() && (label == plain(windows_open())
         || matches!(&*label, "Open" | "Открыть" | "Öffnen" | "Ouvrir" | "Abrir" | "Apri" | "Aç" | "Otevřít" | "Otwórz" | "Відкрити" | "Megnyitás" | "Mở" | "開く" | "開く(O)" | "打开" | "打开(O)" | "開啟" | "開啟(O)" | "열기" | "열기(O)"))
@@ -133,44 +148,84 @@ unsafe fn added(h: HWND) -> bool {
     found
 }
 
-/// Looks like a dialog that opens files. Only what can be told without asking its program.
+unsafe fn child(parent: HWND, c: PCWSTR) -> HWND {
+    if parent.is_null() { return null_mut(); }
+    FindWindowExW(parent, null_mut(), c, null())
+}
+
+/// Windows can put the name and type directly in the dialog or under separate DirectUI sinks.
+/// Only look in those two places. The address bar has a combo and edit of its own.
+unsafe fn fields(h: HWND, save: bool) -> Option<(HWND, HWND)> {
+    let (combo, types) = (GetDlgItem(h, NAME), GetDlgItem(h, TYPES));
+    if class(combo, "ComboBoxEx32") && class(types, "ComboBox") {
+        let name = child(child(combo, w!("ComboBox")), w!("Edit"));
+        return (!name.is_null()).then_some((name, types));
+    }
+    if !save { return None; }
+    let ui = child(child(h, w!("DUIViewWndClassName")), w!("DirectUIHWND"));
+    if ui.is_null() { return None; }
+    let (mut name, mut types) = (None, None);
+    let mut sink = null_mut();
+    loop {
+        sink = FindWindowExW(ui, sink, w!("FloatNotifySink"), null());
+        if sink.is_null() { break; }
+        let combo = child(sink, w!("ComboBox"));
+        if combo.is_null() || GetWindowLongW(sink, GWL_STYLE) as u32 & WS_VISIBLE == 0 { continue; }
+        // IsWindowVisible is false for every child once we hide the dialog.
+        if GetWindowLongW(combo, GWL_STYLE) as u32 & WS_VISIBLE == 0 { continue; }
+        match GetWindowLongW(combo, GWL_STYLE) & 3 {
+            CBS_DROPDOWN => {
+                let edit = child(combo, w!("Edit"));
+                if edit.is_null() || GetDlgCtrlID(edit) != 0x3e9 || name.replace(edit).is_some() { return None; }
+            }
+            CBS_DROPDOWNLIST => if types.replace(combo).is_some() { return None; },
+            _ => return None,
+        }
+    }
+    Some((name?, types?))
+}
+
 unsafe fn built(h: HWND) -> bool {
-    class(h, "#32770") && class(GetDlgItem(h, IDOK), "Button") && class(GetDlgItem(h, NAME), "ComboBoxEx32") && class(GetDlgItem(h, TYPES), "ComboBox")
+    class(h, "#32770") && class(GetDlgItem(h, IDOK), "Button") && class(GetDlgItem(h, IDCANCEL), "Button")
+        && (class(GetDlgItem(h, NAME), "ComboBoxEx32") || !child(h, w!("DUIViewWndClassName")).is_null())
 }
 
 #[derive(PartialEq)]
-struct Parts { pid: u32, thread: u32, name: HWND, ok: HWND, types: HWND, path: PathBuf }
+struct Parts { pid: u32, thread: u32, save: bool, name: HWND, ok: HWND, types: HWND, path: PathBuf }
 #[derive(PartialEq)]
-struct Dialog { parts: Parts, labels: Vec<String>, kind: usize }
+struct Dialog { parts: Parts, labels: Vec<String>, kind: usize, proposed: String }
 
 /// All that can be told without waiting for the program, which is busy with its new window. `initial`: it is not hidden yet.
 unsafe fn parts(h: HWND, initial: bool) -> Option<Parts> {
-    if !built(h) || !class(GetDlgItem(h, IDCANCEL), "Button") || (initial && IsWindowVisible(h) == 0) || IsWindowEnabled(h) == 0 { return None; }
+    if !built(h) || (initial && IsWindowVisible(h) == 0) || IsWindowEnabled(h) == 0 { return None; }
     let owner = GetWindow(h, GW_OWNER);
     if !owner.is_null() && !GetPropW(owner, OURS).is_null() { return None; }
-    let (ok, combo, types) = (GetDlgItem(h, IDOK), GetDlgItem(h, NAME), GetDlgItem(h, TYPES));
+    let ok = GetDlgItem(h, IDOK);
     let mut pid = 0;
     let thread = GetWindowThreadProcessId(h, &mut pid);
-    if pid == GetCurrentProcessId() || !desktop_app(pid) || !open_button(&label(ok)?) || (initial && added(h)) { return None; }
-    let child = |parent, c| FindWindowExW(parent, null_mut(), c, null());
-    let inner = child(combo, w!("ComboBox"));
-    if inner.is_null() { return None; }
-    let name = child(inner, w!("Edit"));
-    if name.is_null() || IsWindowEnabled(name) == 0 || (initial && IsWindowVisible(name) == 0) { return None; }
+    if pid == GetCurrentProcessId() || !desktop_app(pid) || (initial && added(h)) { return None; }
+    let button = label(ok)?;
+    let save = save_button(&button);
+    if !save && !open_button(&button) { return None; }
+    let (name, types) = fields(h, save)?;
+    for c in [name, types, ok] {
+        if GetWindowThreadProcessId(c, null_mut()) != thread || IsWindowEnabled(c) == 0 || (initial && IsWindowVisible(c) == 0) { return None; }
+    }
     let mut crumb = h;
     for c in [w!("WorkerW"), w!("ReBarWindow32"), w!("Address Band Root"), w!("msctls_progress32"), w!("Breadcrumb Parent"), w!("ToolbarWindow32")] {
         crumb = child(crumb, c);
         if crumb.is_null() { return None; }
     }
     let path = directory(&label(crumb)?)?;
-    Some(Parts { pid, thread, name, ok, types, path })
+    Some(Parts { pid, thread, save, name, ok, types, path })
 }
-/// The rest of it: no name proposed, and which kinds of files.
+/// The name and type must still match when the user confirms.
 unsafe fn identify(h: HWND) -> Option<Dialog> {
     let parts = parts(h, false)?;
-    if message(parts.name, WM_GETTEXTLENGTH, 0, 0)? != 0 { return None; }
+    let proposed = label(parts.name)?;
+    if !accepts_name(parts.save, &proposed) { return None; }
     let (labels, kind) = kinds(parts.types)?;
-    Some(Dialog { parts, labels, kind })
+    Some(Dialog { parts, labels, kind, proposed })
 }
 
 unsafe fn restore(h: HWND, token: HANDLE) {
@@ -231,18 +286,40 @@ impl Drop for Hidden<'_> {
     fn drop(&mut self) { self.restore_at(Instant::now()); }
 }
 
+/// The DirectUI type box has its own parent and ID. A changed highlight alone does not commit the format.
+unsafe fn set_kind(d: &Dialog, kind: usize) -> bool {
+    if kind == d.kind { return true; }
+    let combo = d.parts.types;
+    let parent = GetParent(combo);
+    if kind >= d.labels.len() || GetWindowThreadProcessId(parent, null_mut()) != d.parts.thread
+        || message(combo, CB_SETCURSEL, kind, 0) != Some(kind) { return false; }
+    let id = (GetDlgCtrlID(combo) & 0xffff) as usize;
+    for event in [CBN_SELCHANGE, CBN_SELENDOK] {
+        if message(parent, WM_COMMAND, id | (event as usize) << 16, combo as _).is_none() { return false; }
+    }
+    message(combo, CB_GETCURSEL, 0, 0) == Some(kind)
+}
+
 /// Writes the answer into the dialog and presses its button. False when it is no longer as it was.
 unsafe fn answer(h: HWND, d: &Dialog, files: &[PathBuf], kind: usize) -> bool {
-    if kind != d.kind {
-        // Some programs look at the kind, not at the end of the name.
-        message(d.parts.types, CB_SETCURSEL, kind, 0);
-        message(h, WM_COMMAND, TYPES as usize | (CBN_SELCHANGE as usize) << 16, d.parts.types as _);
-    }
+    if d.parts.save && files.len() != 1 { return false; }
     let Some(names) = files.iter().map(|p| p.to_str()).collect::<Option<Vec<_>>>() else { return false };
     let text = crate::quoted(&names);
-    let wide: Vec<u16> = std::ffi::OsStr::new(&text).encode_wide().chain(Some(0)).collect();
-    if message(d.parts.name, WM_SETTEXT, 0, wide.as_ptr() as _) != Some(1) || label(d.parts.name).as_deref() != Some(&*text)
-        || GetDlgItem(h, IDOK) != d.parts.ok || GetWindowThreadProcessId(d.parts.ok, null_mut()) != d.parts.thread { return false; }
+    if !set_kind(d, kind) || parts(h, false).as_ref() != Some(&d.parts) { return false; }
+    // Preserve the host's exact proposal (including an extension hidden by Windows) if nothing changed.
+    let unchanged = d.parts.save && kind == d.kind && files[0] == d.parts.path.join(&d.proposed);
+    if !unchanged {
+        let wide: Vec<u16> = std::ffi::OsStr::new(&text).encode_wide().chain(Some(0)).collect();
+        let name = d.parts.name;
+        if d.parts.save {
+            // WM_SETTEXT changes what the edit displays but DirectUI may still return the old path.
+            // Replacing the selection also notifies the host of the edit, including a changed folder.
+            if message(name, EM_SETSEL, 0, -1).is_none() || message(name, EM_REPLACESEL, 0, wide.as_ptr() as _).is_none() { return false; }
+        } else if message(name, WM_SETTEXT, 0, wide.as_ptr() as _) != Some(1) { return false; }
+        if label(name).as_deref() != Some(&text) { return false; }
+    }
+    if GetPropW(h, MARK) != GetCurrentProcessId() as usize as HANDLE || parts(h, false).as_ref() != Some(&d.parts)
+        || message(d.parts.types, CB_GETCURSEL, 0, 0) != Some(kind) { return false; }
     message(d.parts.ok, BM_CLICK, 0, 0);
     true
 }
@@ -285,7 +362,11 @@ unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, sever
     let owner = GetWindow(h, GW_OWNER);
     let title = label(h).unwrap_or_default();
     let ask = Ask { owner: h, title: &title, folder: Some(&dialog.parts.path), spec: &spec, kind: std::cell::Cell::new(dialog.kind), external: true };
-    let result = crate::open(&ask, |ours| several.ask(h as isize, ours as isize));
+    let result = if dialog.parts.save {
+        crate::show(&ask, Some(&dialog.proposed), |_| {})
+    } else {
+        crate::open(&ask, |ours| several.ask(h as isize, ours as isize))
+    };
     // Another folder, a name in it, another dialog with the same number: then the program goes on with its own.
     if result == Choice::Windows || GetPropW(h, MARK) != token || identify(h).as_ref() != Some(&dialog) { return; }
     match result {
@@ -337,7 +418,7 @@ pub fn run(mut args: impl Iterator<Item = String>) {
         // Never seen. When the last window of a thread goes, the next one takes two seconds to get the keyboard.
         CreateWindowExW(0, w!("STATIC"), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), null_mut(), null());
         let mut m = MSG::default();
-        while !hook.is_null() && GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+        while !hook.is_null() && winrust_common::msg::next(&mut m) {
             if m.hwnd.is_null() && m.message == CHECK {
                 let h = m.wParam as HWND;
                 // Showing a fallback emits the same event as a new Open dialog.
@@ -372,6 +453,18 @@ mod tests {
         for yes in ["&Open", "&Abrir", "Abrir", "開く(&O)", windows_open()] { assert!(open_button(yes), "{yes}"); }
         for no in ["", "Save", "&Guardar", "Seleccionar carpeta", "Select Folder", "OK", "Aceptar", "Abrir y guardar"] { assert!(!open_button(no), "{no}"); }
     }
+    #[test]
+    fn only_a_save_dialog_takes_a_proposed_name() {
+        for yes in ["&Save", "&Guardar", "Guardar", "Enregistrer", "保存(&S)", windows_save()] { assert!(save_button(yes), "{yes}"); }
+        for no in ["", "&Open", "&Abrir", "Save and run", "OK", "Choose folder", "Guardar y abrir"] { assert!(!save_button(no), "{no}"); }
+        assert!(accepts_name(false, ""));
+        assert!(!accepts_name(false, "v1"));
+        assert!(accepts_name(true, "v1"));
+        assert!(accepts_name(true, "Informe nº 3.html"));
+        assert!(accepts_name(true, ""));
+        assert!(!accepts_name(true, r"C:\otra\carpeta"));
+    }
+
     #[test]
     fn the_kinds_of_files_and_their_masks() {
         assert_eq!(masks("Todos los archivos (*.*)"), "*.*");

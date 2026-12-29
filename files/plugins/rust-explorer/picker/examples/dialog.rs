@@ -1,10 +1,10 @@
 //! The dialog of Windows as other programs open it, to try the picker with.
 //!
-//!     dialog <kind> <folder> [--dump] [--name x] [--times n] [--answer text] [--with shellite-files.exe [--say what] [--wait ms]]
+//!     dialog <kind> <folder> [--dump] [--name x] [--times n] [--answer text] [--with shellite-files.exe [--say what] [--wait ms] [--into folder] [--expect path]]
 //!
-//! `kind`: watch (none; answers those of other programs for `--times` seconds), open, many, save, folder, link (a filter whose name has no mask) or old (`GetOpenFileNameW`). `folder` may be `shell:Downloads`.
+//! `kind`: watch (none; answers those of other programs for `--times` seconds), open, many, save, download, folder, link (a filter whose name has no mask) or old (`GetOpenFileNameW`). `folder` may be `shell:Downloads`.
 //! `--with` starts the picker for as long as this runs, answers in its window and tells how long everything took. What to
-//! say: names as in the box for the name (`'a.txt' 'b.txt'`), `cancel`, `windows` or `die` (the picker is ended at once), or `lines 3 5` to choose those and cancel after `--wait`.
+//! say: `accept` for the proposed name, names as in the box for the name (`'a.txt' 'b.txt'`), `cancel`, `windows` or `die` (the picker is ended at once), or `lines 3 5` to choose those and cancel after `--wait`.
 //! Run it on a desktop nobody sees (`crates/platform/examples/desk`, `on`).
 use std::time::{Duration, Instant};
 use windows::Win32::{Foundation::*, System::{Com::*, Threading::GetCurrentThreadId}, UI::{Controls::Dialogs::*, Shell::{Common::COMDLG_FILTERSPEC, *}, WindowsAndMessaging::*}};
@@ -78,7 +78,7 @@ unsafe fn walk(a: &windows::Win32::UI::Accessibility::IAccessible, d: usize) {
 }
 
 /// Answers in the window of the picker, once for each dialog.
-fn drive(picker: std::sync::Arc<std::sync::Mutex<std::process::Child>>, say: String, wait: u64) {
+fn drive(picker: std::sync::Arc<std::sync::Mutex<std::process::Child>>, say: String, wait: u64, into: Option<String>) {
     let visible = |c: PCWSTR| unsafe { FindWindowW(c, None).ok().filter(|h| IsWindowVisible(*h).as_bool()) };
     let (dialog, ours) = (w!("#32770"), w!("Shellite.OpenPicker"));
     let turn = |limit: u64, f: &dyn Fn() -> bool| {
@@ -102,7 +102,7 @@ fn drive(picker: std::sync::Arc<std::sync::Mutex<std::process::Child>>, say: Str
         if std::env::var_os("CALM").is_some() { std::thread::sleep(Duration::from_secs(4)); }
         unsafe {
             let part = |id| GetDlgItem(Some(h), id).unwrap_or_default();
-            let filled = turn(3000, &|| SendMessageW(part(1003), LB_GETCOUNT, None, None).0 > 0).then(|| shown.elapsed());
+            let filled = turn(3000, &|| !text(part(1001)).is_empty()).then(|| shown.elapsed());
             let several = || GetWindowLongW(part(1003), GWL_STYLE) & LBS_EXTENDEDSEL != 0;
             let press = |id: usize| { let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(id), LPARAM(0)); };
             // For a picture: the lines to choose in the list, which are left alone afterwards.
@@ -119,8 +119,22 @@ fn drive(picker: std::sync::Arc<std::sync::Mutex<std::process::Child>>, say: Str
             let several = turn(wait, &several).then(|| shown.elapsed());
             println!("dialog visible for {hidden:?}, ours after {up:?}, {} lines after {filled:?}, title {:?}, folder {:?}, kind {:?}, several after {several:?}", SendMessageW(part(1003), LB_GETCOUNT, None, None).0,
                 text(h), text(part(1001)), text(part(1005)));
+            println!("button {:?}, name {:?}", text(part(1)), text(part(1004)));
+            if let Some(path) = into.as_ref() {
+                let name = text(part(1004));
+                // Navigate through the address bar. Loading the folder must preserve the suggestion.
+                let _ = SendMessageW(part(1001), WM_SETTEXT, None, Some(LPARAM(HSTRING::from(path.as_str()).as_ptr() as isize)));
+                press(1001);
+                if !turn(3000, &|| text(part(1001)) == *path && SendMessageW(part(1003), LB_GETCOUNT, None, None).0 == 0)
+                    || text(part(1004)) != name {
+                    eprintln!("--into needs an empty folder and the original suggestion");
+                    press(2);
+                    continue;
+                }
+            }
             let answered = Instant::now();
             match &*say {
+                "accept" => press(1),
                 "cancel" => press(2),
                 "windows" => press(1007),
                 "die" => { let _ = picker.lock().unwrap().kill(); }
@@ -148,6 +162,17 @@ const LBS_EXTENDEDSEL: i32 = 0x800;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| matches!(a.as_str(), "--with" | "--answer" | "--picker")) {
+        use windows_sys::Win32::System::StationsAndDesktops::*;
+        let mut name = [0u16; 64];
+        let ok = unsafe { GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, name.as_mut_ptr() as _, size_of_val(&name) as _, std::ptr::null_mut()) };
+        let desktop = String::from_utf16_lossy(name.split(|&v| v == 0).next().unwrap_or_default());
+        assert!(ok != 0 && desktop == "ShelliteDesk", "run dialog automation with desk on a private desktop");
+    }
+    if args.first().is_some_and(|a| a == winrust_picker::companion::FLAG) {
+        winrust_picker::companion::run(args.into_iter().skip(1));
+        return Ok(());
+    }
     let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let (kind, folder, dump) = (args[0].clone(), args[1].clone(), args.iter().any(|a| a == "--dump"));
     let times = after("--times").and_then(|n| n.parse().ok()).unwrap_or(1);
@@ -197,7 +222,8 @@ fn main() -> Result<()> {
             std::thread::sleep(Duration::from_millis(700));
             let child = std::sync::Arc::new(std::sync::Mutex::new(child));
             let (c, say, wait) = (child.clone(), after("--say").unwrap_or_else(|| "cancel".into()), after("--wait").and_then(|n| n.parse().ok()).unwrap_or(50));
-            std::thread::spawn(move || drive(c, say, wait));
+            let into = after("--into");
+            std::thread::spawn(move || drive(c, say, wait, into));
             child
         });
         // The dialogs of somebody else, a browser for example.
@@ -205,6 +231,9 @@ fn main() -> Result<()> {
         for _ in 0..if kind == "watch" { 0 } else { times } {
             let begun = Instant::now();
             let out = if kind == "old" { old(&folder) } else { new(&kind, &folder, after("--name")) };
+            if let Some(expected) = after("--expect") {
+                assert_eq!(out.as_deref().ok(), Some(expected.as_str()), "the host must receive the selected path");
+            }
             println!("{kind}: {} after {} ms", out.unwrap_or_else(|e| format!("nothing ({:#x})", e.code().0)), begun.elapsed().as_millis());
             if with.is_some() { std::thread::sleep(Duration::from_millis(1500)); }
         }
@@ -222,7 +251,7 @@ fn main() -> Result<()> {
 
 unsafe fn new(kind: &str, folder: &str, name: Option<String>) -> Result<String> {
     unsafe {
-        let d: IFileDialog = if kind == "save" { CoCreateInstance::<_, IFileSaveDialog>(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?.cast()? }
+        let d: IFileDialog = if matches!(kind, "save" | "download") { CoCreateInstance::<_, IFileSaveDialog>(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?.cast()? }
             else { CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?.cast()? };
         // Nothing of this stays among what the user has opened.
         d.SetClientGuid(&CLIENT)?;
@@ -230,6 +259,15 @@ unsafe fn new(kind: &str, folder: &str, name: Option<String>) -> Result<String> 
         d.SetOptions(d.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT | more)?;
         match kind {
             "folder" => {}
+            "download" => {
+                d.SetTitle(w!("example.test desea guardar"))?;
+                d.SetFileTypes(&[
+                    COMDLG_FILTERSPEC { pszName: w!("HTML Document"), pszSpec: w!("*.html;*.htm") },
+                    COMDLG_FILTERSPEC { pszName: w!("Text Document"), pszSpec: w!("*.txt") },
+                ])?;
+                d.SetDefaultExtension(w!("html"))?;
+                d.SetOptions(d.GetOptions()? | FOS_OVERWRITEPROMPT)?;
+            }
             "link" => d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Archivos personalizados"), pszSpec: w!("*.png;*.txt") }, COMDLG_FILTERSPEC { pszName: w!("Todos los archivos"), pszSpec: w!("*.*") }])?,
             _ => d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Todos los archivos (*.*)"), pszSpec: w!("*.*") }])?,
         }
@@ -244,6 +282,7 @@ unsafe fn new(kind: &str, folder: &str, name: Option<String>) -> Result<String> 
             let r = d.cast::<IFileOpenDialog>()?.GetResults()?;
             for i in 0..r.GetCount()? { all.push(r.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?.to_string()?); }
         } else { all.push(d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?.to_string()?); }
+        if kind == "download" { println!("file type {}", d.GetFileTypeIndex()?); }
         Ok(all.join(" | "))
     }
 }

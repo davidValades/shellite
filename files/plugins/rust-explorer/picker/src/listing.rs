@@ -66,26 +66,46 @@ pub enum Result {
     Failed,
 }
 
+/// Browsing a folder must never count as authorising a save.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Request { Browse, Open, Save, CreateFolder }
+
+fn resolves_to_file(paths: &[PathBuf], request: Request) -> bool {
+    match request {
+        Request::Browse | Request::CreateFolder => false,
+        Request::Open => !paths.is_empty() && paths.iter().all(|p| p.is_file()),
+        Request::Save => {
+            let [p] = paths else { return false };
+            if !super::save::local(p) || !p.file_name().and_then(|n| n.to_str()).is_some_and(super::save::valid_name) { return false; }
+            match p.metadata() {
+                Ok(m) => m.is_file(),
+                Err(e) => e.kind() == io::ErrorKind::NotFound && p.parent().is_some_and(Path::is_dir),
+            }
+        }
+    }
+}
+
 pub struct Reader {
     generation: Arc<AtomicUsize>,
-    send: mpsc::Sender<(usize, Vec<PathBuf>, bool)>,
+    send: mpsc::Sender<(usize, Vec<PathBuf>, Request)>,
     receive: mpsc::Receiver<(usize, Result)>,
 }
 
 impl Reader {
     pub fn new(window: isize) -> io::Result<Self> {
-        let (send, rx) = mpsc::channel::<(usize, Vec<PathBuf>, bool)>();
+        let (send, rx) = mpsc::channel::<(usize, Vec<PathBuf>, Request)>();
         let (tx, receive) = mpsc::channel();
         let generation = Arc::new(AtomicUsize::new(0));
         let current = generation.clone();
         std::thread::Builder::new().spawn(move || {
-            while let Ok((id, mut paths, accept)) = rx.recv() {
+            while let Ok((id, mut paths, request)) = rx.recv() {
                 let stale = || current.load(Relaxed) != id;
                 if stale() { continue; }
-                let result = if accept && paths.iter().all(|p| p.is_file()) {
+                let result = if resolves_to_file(&paths, request) {
                     Result::Files(paths)
                 } else if let (1, Some(path)) = (paths.len(), paths.pop()) {
-                    match scan(&path, stale) {
+                    let ready = if request == Request::CreateFolder { fs::create_dir(&path) } else { Ok(()) };
+                    match ready.and_then(|_| scan(&path, stale)) {
                         Ok(rows) => Result::Folder(path, rows),
                         Err(_) => Result::Failed,
                     }
@@ -101,10 +121,9 @@ impl Reader {
         Ok(Self { generation, send, receive })
     }
 
-    /// Files are accepted when all of them are there. Anything else is a folder to show.
-    pub fn request(&self, paths: Vec<PathBuf>, accept: bool) -> bool {
+    pub fn request(&self, paths: Vec<PathBuf>, request: Request) -> bool {
         let id = self.generation.fetch_add(1, Relaxed)+1;
-        self.send.send((id, paths, accept)).is_ok()
+        self.send.send((id, paths, request)).is_ok()
     }
 
     /// What the window can already show when it opens.
@@ -133,10 +152,31 @@ mod tests {
     }
 
     #[test]
+    fn saving_only_selects_one_destination_and_never_touches_it() {
+        let root = std::env::temp_dir().join(format!("shellite-save-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let name = root.join("v1.html");
+        let one = std::slice::from_ref(&name);
+        assert!(resolves_to_file(one, Request::Save));
+        assert!(!resolves_to_file(one, Request::Open));
+        assert!(!resolves_to_file(one, Request::Browse));
+        assert!(!name.exists());
+        fs::write(&name, "unchanged").unwrap();
+        assert!(resolves_to_file(one, Request::Open));
+        assert!(resolves_to_file(one, Request::Save));
+        assert!(!resolves_to_file(&[name.clone(), name.clone()], Request::Save));
+        assert!(!resolves_to_file(std::slice::from_ref(&root), Request::Save));
+        assert!(!resolves_to_file(&[root.join("missing").join("new")], Request::Save));
+        assert_eq!(fs::read_to_string(&name).unwrap(), "unchanged");
+        fs::remove_file(name).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn stale_and_failed_requests_do_not_publish_old_rows() {
         let r = Reader::new(0).unwrap();
-        for _ in 0..64 { assert!(r.request(vec![std::env::temp_dir()], false)); }
-        assert!(r.request(vec![PathBuf::new()], false));
+        for _ in 0..64 { assert!(r.request(vec![std::env::temp_dir()], Request::Browse)); }
+        assert!(r.request(vec![PathBuf::new()], Request::Browse));
         let deadline = std::time::Instant::now()+std::time::Duration::from_secs(5);
         loop {
             if let Some(item) = r.next() { assert!(matches!(item, Result::Failed)); return; }
