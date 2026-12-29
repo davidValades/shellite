@@ -3,6 +3,15 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.0
+
+### Performance islands
+
+- In Settings → Bar → Islands, drag CPU, memory, GPU and temperature indicators together to group them. Open a group to see its live charts side by side.
+- The GPU indicator shows the busiest engine. The thermometers show the latest CPU and GPU readings when your hardware provides them.
+- On supported PCs you can install an optional CPU temperature reader for all accounts. Setup requires administrator access and may install PawnIO.
+- Game mode has its own gamepad indicator and can favour performance while you play.
+
 ## 0.2.10
 
 ### Icons

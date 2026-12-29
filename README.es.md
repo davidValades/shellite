@@ -116,17 +116,19 @@ El 28 de diciembre de 2026 probamos el Explorador de Windows y una compilación 
 en el mismo ordenador. La tabla muestra medianas. Menos es mejor. **La 0.2.0 medida es anterior al lector de README
 y al icono definitivo de las carpetas.** Las cifras de memoria excluyen el consumo del nuevo lector.
 
-| Prueba | Windows | Shellite 0.1.1 | Shellite 0.2.0 (antes del lector) |
-|---|---:|---:|---:|
-| Abrir `Windows\Web` | 590 ms | 176 ms | **131 ms** |
-| Abrir `Windows\System32` | 657 ms | **210 ms** | 217,5 ms |
-| Mostrar en carpeta | 708 ms | **207,5 ms** | 229 ms |
-| Abrir Inicio | **229 ms** | 261 ms | 260,5 ms |
-| Abrir el Mapa de caracteres | 894 ms | **804,5 ms** | 827,5 ms |
-| Copiar 1 GiB | 290,5 ms | 245,5 ms | **245 ms** |
-| Copiar 2.000 archivos de 20 KiB | 13.919,5 ms | 584 ms | **545,5 ms** |
-| Memoria privada residente en reposo | 66,8 MiB | 57,0 MiB | **56,2 MiB** |
-| CPU en reposo, porcentaje de un núcleo | **0,0050 %** | 0,0316 % | 0,0283 % |
+Queda pendiente medir Shellite 0.3.0 junto con Windows y las versiones anteriores en la misma sesión.
+
+| Prueba | Windows | Shellite 0.1.1 | Shellite 0.2.0 (antes del lector) | Shellite 0.3.0 |
+|---|---:|---:|---:|---:|
+| Abrir `Windows\Web` | 590 ms | 176 ms | **131 ms** | Pendiente |
+| Abrir `Windows\System32` | 657 ms | **210 ms** | 217,5 ms | Pendiente |
+| Mostrar en carpeta | 708 ms | **207,5 ms** | 229 ms | Pendiente |
+| Abrir Inicio | **229 ms** | 261 ms | 260,5 ms | Pendiente |
+| Abrir el Mapa de caracteres | 894 ms | **804,5 ms** | 827,5 ms | Pendiente |
+| Copiar 1 GiB | 290,5 ms | 245,5 ms | **245 ms** | Pendiente |
+| Copiar 2.000 archivos de 20 KiB | 13.919,5 ms | 584 ms | **545,5 ms** | Pendiente |
+| Memoria privada residente en reposo | 66,8 MiB | 57,0 MiB | **56,2 MiB** | Pendiente |
+| CPU en reposo, porcentaje de un núcleo | **0,0050 %** | 0,0316 % | 0,0283 % | Pendiente |
 
 Ambas versiones de Shellite abrieron las carpetas antes. Windows abrió Inicio antes y consumió menos CPU en reposo.
 Medimos ocho aperturas por caso y cuatro intentos para «Mostrar en carpeta» y para cada copia. Cronometramos las aperturas

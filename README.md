@@ -116,17 +116,19 @@ On 28 December 2026 we tested Windows Explorer and a 0.2.0 build, then Shellite 
 The table shows medians. Lower is better. **The 0.2.0 build predates the README reader and the final folder icon.**
 Its memory figures exclude the cost of the new reader.
 
-| Test | Windows | Shellite 0.1.1 | Shellite 0.2.0 (before reader) |
-|---|---:|---:|---:|
-| Open `Windows\Web` | 590 ms | 176 ms | **131 ms** |
-| Open `Windows\System32` | 657 ms | **210 ms** | 217.5 ms |
-| Show in folder | 708 ms | **207.5 ms** | 229 ms |
-| Open Start | **229 ms** | 261 ms | 260.5 ms |
-| Launch Character Map | 894 ms | **804.5 ms** | 827.5 ms |
-| Copy 1 GiB | 290.5 ms | 245.5 ms | **245 ms** |
-| Copy 2,000 files of 20 KiB each | 13,919.5 ms | 584 ms | **545.5 ms** |
-| Idle private working set | 66.8 MiB | 57.0 MiB | **56.2 MiB** |
-| Idle CPU, share of one core | **0.0050%** | 0.0316% | 0.0283% |
+Shellite 0.3.0 has not yet been measured alongside Windows and the earlier versions in the same session.
+
+| Test | Windows | Shellite 0.1.1 | Shellite 0.2.0 (before reader) | Shellite 0.3.0 |
+|---|---:|---:|---:|---:|
+| Open `Windows\Web` | 590 ms | 176 ms | **131 ms** | Pending |
+| Open `Windows\System32` | 657 ms | **210 ms** | 217.5 ms | Pending |
+| Show in folder | 708 ms | **207.5 ms** | 229 ms | Pending |
+| Open Start | **229 ms** | 261 ms | 260.5 ms | Pending |
+| Launch Character Map | 894 ms | **804.5 ms** | 827.5 ms | Pending |
+| Copy 1 GiB | 290.5 ms | 245.5 ms | **245 ms** | Pending |
+| Copy 2,000 files of 20 KiB each | 13,919.5 ms | 584 ms | **545.5 ms** | Pending |
+| Idle private working set | 66.8 MiB | 57.0 MiB | **56.2 MiB** | Pending |
+| Idle CPU, share of one core | **0.0050%** | 0.0316% | 0.0283% | Pending |
 
 Folders opened faster with both versions of Shellite. Windows opened Start sooner and used less CPU at rest.
 We timed eight openings per case and four runs each for *Show in folder* and each copy. Opening times run to the last
