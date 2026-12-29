@@ -421,28 +421,7 @@ impl App {
                 }
                 self.dirty |= topic::VIEW;
             }
-            Act::Turbo => {
-                let Some(active) = self.st.cooling.as_ref().filter(|c| c.turbo.enabled).map(|c| c.turbo.active) else { return };
-                if self.st.turbo_waits() {
-                    return;
-                }
-                match jobs::turbo(!active) {
-                    Ok(()) => self.st.turbo_asked = Some((Instant::now(), active)),
-                    Err(e) => self.say(tr("That did not work"), &e.to_string()),
-                }
-                self.dirty |= topic::STATS | topic::COOLING;
-            }
-            Act::GameMode => {
-                let Some(on) = self.st.cooling.as_ref().and_then(|c| c.game.as_ref()).map(|g| g.on) else { return };
-                if self.st.game_waits() {
-                    return;
-                }
-                match jobs::game_mode(!on) {
-                    Ok(()) => self.st.game_asked = Some((Instant::now(), on)),
-                    Err(e) => self.say(tr("That did not work"), &e.to_string()),
-                }
-                self.dirty |= topic::STATS | topic::COOLING;
-            }
+
             Act::Claude(to) => {
                 let done = if to == Claude::Code { crate::install::claude_setup() } else { crate::install::claude_undo() };
                 match &done {

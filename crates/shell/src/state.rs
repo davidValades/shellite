@@ -3,7 +3,7 @@ use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
-use smooth_core::cooling::Cooling;
+
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -237,8 +237,6 @@ pub enum Act {
     Desktop(bool),
     DesktopWidget(os::desk_widgets::Command),
     /// Fan at full speed, or back to automatic.
-    Turbo,
-    GameMode,
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -369,6 +367,7 @@ pub struct State {
     pub user: String,
 
     pub apps: Vec<os::apps::App>,
+    pub known_games: HashSet<String>,
     pub wins: Vec<os::wins::Win>,
     /// Window → app id.
     pub owner: HashMap<isize, String>,
@@ -401,12 +400,12 @@ pub struct State {
     pub traffic: VecDeque<(f32, f32)>,
     pub basics: Option<Basics>,
     pub top: Vec<os::stats::Process>,
-    pub cooling: Option<Cooling>,
-    /// Temperature of the processor and turns of the fan, for the charts.
-    pub heat: VecDeque<(f32, f32)>,
-    /// Asked for just now: when, and whether the fan was at full speed then.
-    pub turbo_asked: Option<(Instant, bool)>,
-    pub game_asked: Option<(Instant, bool)>,
+    pub memory: VecDeque<f32>,
+    pub temperatures: VecDeque<f32>,
+    pub graphics: VecDeque<f32>,
+    pub game_title: Option<String>,
+    pub boosting: bool,
+    pub metric_drag: Option<(Island, f32, f32)>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -470,6 +469,7 @@ impl State {
             now,
             user: String::new(),
             apps: vec![],
+            known_games: HashSet::new(),
             wins: vec![],
             owner: Default::default(),
             names: Default::default(),
@@ -499,10 +499,12 @@ impl State {
             traffic: Default::default(),
             basics: None,
             top: vec![],
-            cooling: None,
-            heat: Default::default(),
-            turbo_asked: None,
-            game_asked: None,
+            memory: Default::default(),
+            temperatures: Default::default(),
+            graphics: Default::default(),
+            game_title: None,
+            boosting: false,
+            metric_drag: None,
             notes: vec![],
             notes_denied: false,
             toast: None,
@@ -544,14 +546,20 @@ impl State {
             desktop: false,
         }
     }
-    /// A click was sent and nothing has come of it yet.
-    pub fn turbo_waits(&self) -> bool {
-        let active = self.cooling.as_ref().is_some_and(|c| c.turbo.active);
-        self.turbo_asked.is_some_and(|(at, was)| was == active && at.elapsed() < Duration::from_secs(5))
+    pub fn available(&self, i: Island) -> bool {
+        match i {
+            Island::Temperature => !self.temperatures.is_empty(),
+            Island::Graphics => !self.graphics.is_empty(),
+            _ => true,
+        }
     }
-    pub fn game_waits(&self) -> bool {
-        let on = self.cooling.as_ref().and_then(|c| c.game.as_ref()).is_some_and(|g| g.on);
-        self.game_asked.is_some_and(|(at, was)| was == on && at.elapsed() < Duration::from_secs(5))
+    pub fn samples(&self, i: Island) -> &VecDeque<f32> {
+        match i {
+            Island::Memory => &self.memory,
+            Island::Temperature => &self.temperatures,
+            Island::Graphics => &self.graphics,
+            _ => &self.cpu,
+        }
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)

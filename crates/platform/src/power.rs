@@ -106,9 +106,18 @@ fn set_plan(id: u128) {
     let _ = unsafe { PowerSetActiveScheme(None, Some(&GUID::from_u128(id))) };
 }
 
-#[derive(Clone, Copy, Debug)]
+fn restore_game(previous: &mut Option<Mode>) {
+    if let Some(old) = previous.take() {
+        if mode() == Some(Mode::Performance) {
+            set_mode(old)
+        }
+    }
+}
+#[derive(Clone, Debug)]
 pub enum Pick {
     Refresh,
+    Game(bool),
+    Finish(std::sync::mpsc::Sender<()>),
     Mode(Mode),
     Plan(u128),
 }
@@ -116,13 +125,35 @@ pub enum Pick {
 pub fn schemes(post: Post<(Option<Mode>, Vec<Plan>)>) -> Sender<Pick> {
     let (tx, rx) = channel::<Pick>();
     crate::util::thread("schemes", move || {
+        let mut previous = None;
         let mut next = rx.recv().ok();
         while let Some(first) = next {
             for p in std::iter::once(first).chain(rx.try_iter()) {
                 match p {
                     Pick::Refresh => {}
-                    Pick::Mode(m) => set_mode(m),
-                    Pick::Plan(id) => set_plan(id),
+
+                    Pick::Game(true) => {
+                        if previous.is_none() {
+                            if let Some(m @ (Mode::Balanced | Mode::Efficiency)) = mode() {
+                                previous = Some(m);
+                                set_mode(Mode::Performance);
+                            }
+                        }
+                    }
+                    Pick::Game(false) => restore_game(&mut previous),
+                    Pick::Finish(done) => {
+                        restore_game(&mut previous);
+                        let _ = done.send(());
+                        return;
+                    }
+                    Pick::Mode(m) => {
+                        previous = None;
+                        set_mode(m)
+                    }
+                    Pick::Plan(id) => {
+                        previous = None;
+                        set_plan(id)
+                    }
                 }
             }
             let now = (mode(), plans());
@@ -133,6 +164,7 @@ pub fn schemes(post: Post<(Option<Mode>, Vec<Plan>)>) -> Sender<Pick> {
                 next = rx.recv().ok();
             }
         }
+        restore_game(&mut previous);
     });
     tx
 }

@@ -4,9 +4,9 @@ use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
+use smooth_core::color::rgb;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
-use smooth_core::cooling::{heat_text, turns, Heat};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -91,7 +91,11 @@ pub fn draw(ui: &mut Ui, i: Island) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
-        s.detail = detail(st, i);
+        s.detail = if i.metric() {
+            st.cfg.bar.members(i).into_iter().filter(|m| st.available(*m)).map(|m| format!("{} {}", super::settings::island_name(m), metric_value(st, m))).collect::<Vec<_>>().join(", ")
+        } else {
+            detail(st, i)
+        };
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = match i {
@@ -113,10 +117,7 @@ fn detail(st: &State, i: Island) -> String {
             DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
             DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
         }),
-        Island::Cooling => match &st.cooling {
-            Some(k) => format!("CPU {}, GPU {}, {} {} rpm", heat_text(k.cpu), heat_text(k.gpu), tr("Fan"), turns(k.fan)),
-            None => tr("MiniMonitor is not running").into(),
-        },
+        Island::Temperature | Island::Graphics => metric_value(st, i),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
@@ -134,26 +135,26 @@ fn reading(st: &State, i: Island) -> String {
     let load = |v: f32| format!("{} {} {}", percent(v), v > 0.8, v > 0.92);
     let s = &st.stats;
     let more = match i {
-        Island::Memory if s.mem_total > 0 => load(s.mem_used as f32 / s.mem_total as f32),
-        Island::Cpu => {
-            // Half a pixel up or down is not seen.
-            let steps = (H - 22.0) * 2.0;
-            let line: Vec<u32> = (0..CHART).map(|n| st.cpu.iter().rev().nth(n).map_or(0, |v| (v.clamp(0.0, 1.0) * steps).round() as u32)).collect();
-            format!("{} {line:?}", load(s.cpu))
+        m if m.metric() => {
+            let line: Vec<_> = history(st, i, CHART).iter().map(|v| (v * 36.).round() as i32).collect();
+            format!("{} {line:?}", metric_value(st, i))
         }
         Island::Disk => s.disks.first().map_or(String::new(), |d| load(if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 })),
-        Island::Cooling => {
-            let k = st.cooling.as_ref();
-            format!("{:?} {} {}", k.map(|k| (k.cpu_heat(), k.gpu_heat(), &k.turbo, &k.game)), st.turbo_waits(), st.game_waits())
-        }
+
         _ => String::new(),
     };
     detail(st, i) + &more
 }
 /// What the islands with measurements on the bar show now.
 pub fn readings(st: &State) -> Vec<(Island, String)> {
-    let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Cooling);
-    st.cfg.bar.order.iter().copied().filter(measured).map(|i| (i, reading(st, i))).collect()
+    st.cfg
+        .bar
+        .order
+        .iter()
+        .copied()
+        .filter(|i| matches!(i, Island::Disk | Island::Network) || i.metric() && st.cfg.bar.leader(*i) == *i)
+        .map(|i| (i, if i.metric() { st.cfg.bar.members(i).into_iter().map(|m| reading(st, m)).collect::<String>() } else { reading(st, i) }))
+        .collect()
 }
 
 /// Islands that are one big button: what they are called and what they open.
@@ -170,11 +171,10 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
-        Island::Memory => w("Memory"),
-        Island::Cpu => w("Processor"),
+        Island::Memory | Island::Cpu | Island::Temperature | Island::Graphics => Some((tr("Performance").into(), Act::Toggle(What::Widget(Island::Temperature)))),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
-        Island::Cooling => w("Cooling"),
+
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
@@ -225,27 +225,30 @@ pub fn speed(v: f64) -> String {
     format!("{}{}", bytes(v as u64), tr("/s"))
 }
 
-pub fn heat_color(c: &Palette, h: Heat) -> Color {
-    match h {
-        Heat::Fine => c.text,
-        Heat::Warm => c.warn,
-        Heat::Hot => c.bad,
+pub fn metric_value(st: &State, i: Island) -> String {
+    let Some(v) = st.samples(i).back() else { return "—".into() };
+    if i == Island::Temperature {
+        format!("{:.0} °C", v * 100.)
+    } else {
+        percent(*v)
     }
 }
-/// Three blades around a hub; the icon font has none.
-pub fn fan(p: &smooth_compose::painter::Painter, r: Rect, size: f32, col: Color) {
-    let s = size / 2.0;
-    for k in 0..3 {
-        let a = k as f32 * std::f32::consts::TAU / 3.0 - std::f32::consts::FRAC_PI_2;
-        p.circle(r.cx() + a.cos() * s * 0.6, r.cy() + a.sin() * s * 0.6, s * 0.4, col);
-        // Swept to one side, or it would be a flower.
-        let b = a + 0.62;
-        p.circle(r.cx() + b.cos() * s * 0.78, r.cy() + b.sin() * s * 0.78, s * 0.22, col);
-    }
-    p.circle(r.cx(), r.cy(), s * 0.2, col);
+pub fn metric_style(i: Island, c: &Palette) -> (char, Color) {
+    let (glyph, tint) = match i {
+        Island::Cpu => (g::CPU, 0x73caff),
+        Island::Memory => (g::MEMORY, 0xbca4ff),
+        Island::Temperature => ('\u{E9CA}', 0xffbf80),
+        _ => (g::SCREEN, 0x77ebca),
+    };
+    (glyph, if c.text.luminance() < 0.45 { rgb(tint).mix(Color::BLACK, 0.5) } else { rgb(tint) })
+}
+pub fn history(st: &State, i: Island, n: usize) -> Vec<f32> {
+    let h = st.samples(i);
+    let mut line = vec![h.front().copied().unwrap_or_default(); n.saturating_sub(h.len())];
+    line.extend(h.iter().skip(h.len().saturating_sub(n)).map(|v| v.clamp(0., 1.)));
+    line
 }
 
-/// How many looks at the processor its island shows.
 const CHART: usize = 30;
 fn gauge(f: &mut Flow, v: f32, glyph: char) {
     let c = f.c;
@@ -388,28 +391,24 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     }
     f.gap(10.0);
     match i {
-        Island::Memory => {
-            let s = &st.stats;
-            let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
-            gauge(f, v, g::MEMORY);
-            f.gap(8.0);
-            f.sized(&percent(v), "88%", 13.0, 600, c.text);
-            f.gap(6.0);
-            f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
-        }
-        Island::Cpu => {
-            let v = st.stats.cpu;
-            f.icon(g::CPU, 15.0, c.dim);
-            f.gap(7.0);
-            f.sized(&percent(v), "88%", 13.0, 600, c.text);
-            f.gap(8.0);
-            f.add(52.0, |ui, r| {
-                let mut h: Vec<f32> = st.cpu.iter().copied().collect();
-                while h.len() < CHART {
-                    h.insert(0, 0.0);
+        m if m.metric() => {
+            if st.game_title.is_some() && st.cfg.bar.order.iter().copied().find(|x| x.metric() && st.available(*x)).is_some_and(|x| st.cfg.bar.leader(x) == i) {
+                f.icon(g::GAME, 17., c.good);
+                f.gap(9.)
+            }
+            for (index, m) in st.cfg.bar.members(i).into_iter().filter(|x| st.available(*x)).enumerate() {
+                if index > 0 {
+                    f.gap(7.);
+                    f.add(1., |ui, r| ui.p.fill(r.inset(0., 11.), 0., c.track));
+                    f.gap(7.)
                 }
-                ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - CHART..], 1.6, load_color(&c, v), true);
-            });
+                let (glyph, col) = metric_style(m, &c);
+                f.icon(glyph, 16., col);
+                f.gap(5.);
+                f.add(43., |ui, r| ui.p.chart(r.inset(0., 10.), &history(st, m, CHART), 1.5, col, true));
+                f.gap(4.);
+                f.sized(&metric_value(st, m), if m == Island::Temperature { "100 °C" } else { "100%" }, 12., 600, c.text);
+            }
         }
         Island::Disk => {
             let d = st.stats.disks.first().cloned().unwrap_or_default();
@@ -429,62 +428,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             }
         }
-        Island::Cooling => {
-            let none = Default::default();
-            let k = st.cooling.as_ref().unwrap_or(&none);
-            for (name, t, heat) in [("CPU", k.cpu, k.cpu_heat()), ("GPU", k.gpu, k.gpu_heat())] {
-                f.text(name, 12.5, 400, c.dim);
-                f.gap(4.0);
-                f.sized(&heat_text(t), "88°", 13.0, 600, heat_color(&c, heat));
-                f.gap(8.0);
-            }
-            f.sized(&turns(k.fan), "8888", 13.0, 600, c.text);
-            f.gap(3.0);
-            f.text("rpm", 12.5, 400, c.dim);
-            f.gap(8.0);
-            let (on, ready, waits) = (k.turbo.active, k.turbo.enabled, st.turbo_waits());
-            let label = k.turbo.label.clone();
-            f.add(28.0, |ui, r| {
-                let q = r.center(28.0, 28.0);
-                ui.p.fill(q, 14.0, if on { c.accent } else { c.track });
-                fan(
-                    ui.p,
-                    q,
-                    17.0,
-                    if on {
-                        c.on_accent
-                    } else if ready && !waits {
-                        c.text
-                    } else {
-                        c.faint
-                    },
-                );
-                if ready {
-                    ui.spot(q, &label, 14.0, Act::Turbo).tip = Some(label.clone());
-                }
-            });
-            if let Some(g) = k.game.clone() {
-                f.gap(6.0);
-                let waits = st.game_waits();
-                f.add(28.0, |ui, r| {
-                    let q = r.center(28.0, 28.0);
-                    ui.p.fill(q, 14.0, if g.playing { c.accent } else { c.track });
-                    ui.glyph(
-                        g::GAME,
-                        q,
-                        15.0,
-                        if g.playing {
-                            c.on_accent
-                        } else if g.on && !waits {
-                            c.text
-                        } else {
-                            c.faint
-                        },
-                    );
-                    ui.spot(q, tr("Game mode"), 14.0, Act::GameMode).tip = Some(g.note.clone());
-                });
-            }
-        }
+
         Island::Network => {
             for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
                 f.icon(if glyph == '↓' { '\u{E74B}' } else { '\u{E74A}' }, 13., c.accent);
@@ -906,6 +850,25 @@ mod tests {
         assert!(matches!(whole(&st, Island::ShowDesktop), Some((_, Act::ShowDesktop))));
     }
 
+    #[test]
+    fn grouped_reading_tracks_members_and_missing_sensors() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.order = vec![Island::Cpu, Island::Memory, Island::Temperature];
+        assert!(!st.available(Island::Temperature));
+        let initial = readings(&st);
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].0, Island::Cpu);
+        st.memory.push_back(0.5);
+        let with_ram = readings(&st);
+        assert_ne!(initial, with_ram);
+        st.temperatures.push_back(0.61);
+        assert!(st.available(Island::Temperature));
+        assert_ne!(with_ram, readings(&st));
+        st.temperatures.clear();
+        assert_eq!(with_ram, readings(&st));
+    }
     #[test]
     fn codes_are_split_in_half() {
         assert_eq!(super::spaced("482913"), "482 913");

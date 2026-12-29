@@ -530,7 +530,7 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Cooling);
+        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Temperature | Island::Graphics);
         let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
@@ -612,7 +612,7 @@ impl App {
                 let ask = StatsAsk {
                     disks,
                     disk_activity,
-                    cooling: widget == Some(Island::Cooling) || bar && self.st.cfg.bar.order.contains(&Island::Cooling),
+                    sensors: widget == Some(Island::Temperature) || bar && self.st.cfg.bar.order.iter().any(|i| matches!(i, Island::Temperature | Island::Graphics)),
                     processes: match widget {
                         Some(Island::Memory) => match &self.st.basics {
                             None => Some(jobs::Processes::Memory),
@@ -1094,7 +1094,15 @@ impl App {
                     }
                 }
             }
-            Msg::Stats(mut s, top, cooling) => {
+            Msg::Stats(mut s, top, sensors) => {
+                if s.mem_total > 0 {
+                    st.memory.push_back(s.mem_used as f32 / s.mem_total as f32);
+                    if st.memory.len() > 60 {
+                        st.memory.pop_front();
+                    }
+                } else {
+                    st.memory.clear()
+                }
                 st.cpu.push_back(s.cpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
                 while st.cpu.len() > 60 {
@@ -1111,19 +1119,16 @@ impl App {
                 if let Some(t) = top {
                     st.top = t;
                 }
-                if let Some(c) = cooling {
-                    if let Some(c) = &c {
-                        st.heat.push_back((c.cpu.unwrap_or(0.0), c.fan.unwrap_or(0.0)));
-                        while st.heat.len() > 60 {
-                            st.heat.pop_front();
+                if let Some((temp, gpu)) = sensors {
+                    for (hist, value) in [(&mut st.temperatures, temp), (&mut st.graphics, gpu)] {
+                        if let Some(v) = value {
+                            hist.push_back(v);
+                            if hist.len() > 60 {
+                                hist.pop_front();
+                            }
+                        } else {
+                            hist.clear()
                         }
-                    }
-                    st.cooling = c;
-                    if !st.game_waits() {
-                        st.game_asked = None;
-                    }
-                    if !st.turbo_waits() {
-                        st.turbo_asked = None;
                     }
                 }
                 if matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Widget(_))) {
@@ -1154,8 +1159,13 @@ impl App {
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
             }
-            Msg::Apps(v) => {
+            Msg::Apps(v, games) => {
+                let changed = st.known_games != games;
+                st.known_games = games;
                 if st.apps == v {
+                    if changed {
+                        self.look_around();
+                    }
                     return;
                 }
                 let gone: Vec<String> = st.apps.iter().map(|a| a.id.clone()).filter(|id| !v.iter().any(|a| a.id == *id)).collect();
@@ -1659,11 +1669,28 @@ impl App {
                 covered.push(s.m.id);
             }
         }
-        let front_is_game = !covered.is_empty() && {
-            let exe = self.st.wins.iter().find(|w| w.hwnd == front).map(|w| w.exe.to_lowercase()).unwrap_or_default();
-            let known = exe.contains("\\steamapps\\common\\") || self.st.cfg.games.exes.iter().any(|e| exe.ends_with(&e.to_lowercase())) || wins::listed_game(&exe);
-            wins::fullscreen(front).is_some() && known || wins::game_running()
+        let focused = self.st.wins.iter().find(|w| w.hwnd == front);
+        let exe = focused.map(|w| w.exe.to_lowercase()).unwrap_or_default();
+        let known = !exe.is_empty()
+            && (exe.contains(r"\steamapps\common\")
+                || self.st.cfg.games.exes.iter().any(|e| !e.is_empty() && exe.ends_with(&e.to_lowercase()))
+                || self.st.known_games.contains(&exe)
+                || (!covered.is_empty() && wins::listed_game(&exe)));
+        let front_is_game = !covered.is_empty() && (wins::fullscreen(front).is_some() && known || wins::game_running());
+        let title = if self.screens.iter().any(|s| s.input == foreground) && self.panel().is_some() && self.st.cfg.games.detect && self.st.wins.iter().any(|w| w.hwnd == self.before) {
+            self.st.game_title.clone()
+        } else {
+            focused.filter(|_| self.st.cfg.games.detect && known).map(|w| w.title.clone())
         };
+        if title != self.st.game_title {
+            self.st.game_title = title;
+            self.dirty |= topic::CPU | topic::MEMORY | topic::COOLING | topic::STATS;
+        }
+        let boost = self.st.game_title.is_some() && self.st.cfg.games.boost && !self.run.trial;
+        if boost != self.st.boosting {
+            self.st.boosting = boost;
+            let _ = self.to.power.send(power::Pick::Game(boost));
+        }
         let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
         let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
         if game != self.game {
@@ -1936,7 +1963,10 @@ impl App {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Cooling) => {
+            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Temperature | Island::Graphics) => {
+                if matches!(w, What::Widget(Island::Temperature)) {
+                    let _ = self.to.power.send(power::Pick::Refresh);
+                }
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
@@ -2350,7 +2380,7 @@ impl App {
             let g = &c.general;
             (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
         };
-        if g(&was) != g(&now) {
+        if g(&was) != g(&now) || was.games != now.games {
             self.take_over();
             self.look_around();
         }
@@ -2438,6 +2468,11 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        if self.st.cfg.games.boost || self.st.boosting {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _ = self.to.power.send(power::Pick::Finish(tx));
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+        }
         self.workspaces = Default::default();
         crate::views::welcome::forget_mark();
         self.screen_time();
@@ -2522,6 +2557,7 @@ mod tests {
     fn only_islands_that_read_differently_are_painted() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
+        st.cfg.bar.groups.clear();
         st.cfg.bar.order = vec![Island::Memory, Island::Pill, Island::Cpu];
         (st.stats.mem_total, st.stats.mem_used, st.stats.cpu) = (32 << 30, 11 << 30, 0.011);
         st.cpu.push_back(0.011);

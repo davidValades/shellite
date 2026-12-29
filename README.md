@@ -23,7 +23,7 @@
 - **Folders.** A small file manager of its own, with tabs, search, ZIP files that open like folders, and menus styled like the rest of Shellite. [Open and Save As](files/plugins/rust-explorer/picker/README.md) use the same icons, including for supported browser downloads.
 - **Repositories.** All your Git projects in one place: README reader, branch graph, Fetch/Pull/Push, reference filter, local staging and commits, side-by-side diffs and commit comparison.
 
-Settings, the Microsoft Store and its apps keep working. Icons animate subtly on hover and close buttons turn red with a rotating cross; *Settings → Appearance → Animate icons* turns the motion off. With [MiniMonitor](https://github.com/davidValades/minimonitor) there is also an island for temperatures and fans; turn it on under *Settings → Bar → Islands*.
+Settings, the Microsoft Store and its apps keep working. Icons animate subtly on hover and close buttons turn red with a rotating cross; *Settings → Appearance → Animate icons* turns the motion off. In *Settings → Bar → Islands*, drag performance islands together to group them. CPU temperature and GPU load appear when LibreHardwareMonitor exposes those sensors over WMI. Game mode can prioritize performance while playing.
 
 ## A closer look
 

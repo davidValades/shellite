@@ -104,7 +104,9 @@ pub enum Island {
     ScreenTime,
     Wallpaper,
     Tray,
-    Cooling,
+    #[serde(alias = "cooling")]
+    Temperature,
+    Graphics,
     ShowDesktop,
 }
 
@@ -123,9 +125,12 @@ impl Island {
         Island::Wallpaper,
         Island::Tray,
         Island::ShowDesktop,
-        Island::Cooling,
+        Island::Temperature,
+        Island::Graphics,
     ];
-    /// The pill and the apps are the bar itself; the rest can be switched off.
+    pub fn metric(self) -> bool {
+        matches!(self, Self::Cpu | Self::Memory | Self::Temperature | Self::Graphics)
+    }
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
     }
@@ -192,6 +197,7 @@ pub struct Look {
 pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
+    pub groups: Vec<Vec<Island>>,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -216,6 +222,28 @@ pub struct Bar {
 }
 
 impl Bar {
+    pub fn leader(&self, i: Island) -> Island {
+        self.groups.iter().find(|g| g.contains(&i)).and_then(|g| g.iter().find(|x| self.order.contains(x))).copied().unwrap_or(i)
+    }
+    pub fn members(&self, i: Island) -> Vec<Island> {
+        self.groups.iter().find(|g| g.contains(&i)).map(|g| g.iter().copied().filter(|x| self.order.contains(x)).collect()).unwrap_or_else(|| vec![i])
+    }
+    pub fn separate(&mut self, i: Island) {
+        for g in &mut self.groups {
+            g.retain(|m| *m != i)
+        }
+        self.groups.retain(|g| g.len() > 1);
+    }
+    pub fn join(&mut self, src: Island, dst: Island) {
+        if !src.metric() || !dst.metric() || self.leader(src) == self.leader(dst) || !self.order.contains(&src) || !self.order.contains(&dst) {
+            return;
+        }
+        let mut group = self.members(dst);
+        group.extend(self.members(src));
+        self.groups.retain(|g| !g.contains(&src) && !g.contains(&dst));
+        self.groups.push(group);
+    }
+
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -280,6 +308,8 @@ pub struct Alerts {
 #[serde(default)]
 pub struct Games {
     pub step_aside: bool,
+    pub detect: bool,
+    pub boost: bool,
     pub exes: Vec<String>,
 }
 
@@ -363,7 +393,8 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            order: vec![Disk, Cpu, Memory, Temperature, Status, Pill, Apps, Ai],
+            groups: vec![vec![Cpu, Memory, Temperature]],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -404,7 +435,7 @@ impl Default for Alerts {
 }
 impl Default for Games {
     fn default() -> Self {
-        Self { step_aside: true, exes: vec![] }
+        Self { step_aside: true, detect: true, boost: false, exes: vec![] }
     }
 }
 impl Default for Feeds {
@@ -468,6 +499,18 @@ impl Config {
         self.home.notifications || self.alerts.in_pill || self.alerts.codes
     }
     pub fn repair(&mut self) {
+        let mut seen = Vec::new();
+        for g in &mut self.bar.groups {
+            g.retain(|i| {
+                if i.metric() && !seen.contains(i) {
+                    seen.push(*i);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        self.bar.groups.retain(|g| g.len() > 1);
         // A language this version does not have, from a newer one or a typo, follows the system.
         if crate::i18n::find(&self.general.language).is_none() {
             self.general.language = crate::i18n::AUTO.into();
@@ -595,5 +638,37 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+}
+
+#[cfg(test)]
+mod performance_tests {
+    use super::*;
+    use Island::*;
+    #[test]
+    fn drop_merges_groups_without_duplicates_and_keeps_other_islands() {
+        let mut b = Bar::default();
+        b.groups.clear();
+        b.order.push(Graphics);
+        let original = b.order.clone();
+        b.join(Memory, Cpu);
+        b.join(Graphics, Temperature);
+        b.join(Temperature, Cpu);
+        b.join(Memory, Cpu);
+        b.join(Pill, Cpu);
+        assert_eq!(b.members(Cpu), [Cpu, Memory, Temperature, Graphics]);
+        assert_eq!(b.order, original);
+        b.separate(Cpu);
+        assert_eq!(b.leader(Graphics), Memory);
+        assert_eq!(b.members(Cpu), [Cpu]);
+        b.order.retain(|i| *i != Memory);
+        assert_eq!(b.leader(Graphics), Temperature);
+        let saved = toml::to_string(&b).unwrap();
+        assert_eq!(toml::from_str::<Bar>(&saved).unwrap(), b);
+    }
+    #[test]
+    fn legacy_cooling_is_read_as_temperature() {
+        let b: Bar = toml::from_str("order=['cpu','cooling','memory']").unwrap();
+        assert_eq!(b.members(Cpu), [Cpu, Memory, Temperature]);
     }
 }

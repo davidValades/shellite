@@ -54,6 +54,7 @@ pub mod topic {
 
 /// What a surface is called, for those who cannot see it.
 pub fn title(st: &State, w: &What) -> String {
+    use smooth_core::config::Island;
     use smooth_core::i18n::tr;
     match w {
         What::Home => tr("Home").into(),
@@ -72,6 +73,8 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
+        What::Widget(Island::Temperature | Island::Graphics) => tr("Performance").into(),
+        What::Island(i) if i.metric() && st.cfg.bar.members(*i).len() > 1 => tr("Performance").into(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
         What::Toast => tr("Notifications").into(),
     }
@@ -91,9 +94,9 @@ pub fn topics(st: &State, w: &What) -> u32 {
         What::Island(I::Cpu) => CPU,
         What::Island(I::Disk) => DISK,
         What::Island(I::Network) => NETWORK,
-        What::Island(I::Cooling) => COOLING,
+        What::Island(I::Temperature | I::Graphics) => COOLING,
         What::Widget(I::Memory) if st.basics.is_some() => PROGRAMS | ICONS,
-        What::Widget(I::Memory | I::Cpu | I::Disk | I::Network | I::Cooling) => STATS | ICONS,
+        What::Widget(I::Memory | I::Cpu | I::Disk | I::Network | I::Temperature | I::Graphics) => STATS | ICONS | POWER,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,

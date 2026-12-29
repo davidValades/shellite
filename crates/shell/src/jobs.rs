@@ -2,7 +2,7 @@
 use smooth_core::agents::Agent;
 use smooth_core::basics::Targets;
 use smooth_core::color::Color;
-use smooth_core::cooling::Cooling;
+
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
@@ -37,7 +37,7 @@ pub enum Msg {
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     /// `None` for the temperatures when nobody asked.
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<Option<Cooling>>),
+    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<(Option<f32>, Option<f32>)>),
     ProgramMemory(Arc<Targets>, Vec<Option<u64>>),
     /// Whether signing in without Explorer could be switched.
     Desktop(Result<(), String>),
@@ -49,7 +49,7 @@ pub enum Msg {
     Icon(String, Option<Pixels>),
     /// The id and the name of an app that is gone, or what went wrong.
     Uninstalled(String, String, Result<(), String>),
-    Apps(Vec<os::apps::App>),
+    Apps(Vec<os::apps::App>, std::collections::HashSet<String>),
     /// Installed apps changed on this computer.
     AppsChanged,
     /// What is pinned to the Windows taskbar.
@@ -202,26 +202,6 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     })
 }
 
-/// Where MiniMonitor leaves its numbers and looks for requests.
-fn cooling_file(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"MiniMonitor\smooth").join(name)
-}
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
-fn cooling() -> Option<Cooling> {
-    Cooling::read(&std::fs::read_to_string(cooling_file("reading.json")).ok()?, now_ms())
-}
-/// Ask for the fan at full speed, or for the end of it. MiniMonitor decides whether that is safe.
-pub fn turbo(start: bool) -> std::io::Result<()> {
-    smooth_core::store::write_atomic(&cooling_file("command.json"), smooth_core::cooling::request(start, now_ms()).as_bytes())
-}
-
-/// Ask MiniMonitor to look out for games, or to leave them alone.
-pub fn game_mode(on: bool) -> std::io::Result<()> {
-    smooth_core::store::write_atomic(&cooling_file("command.json"), smooth_core::cooling::request_game(on, now_ms()).as_bytes())
-}
-
 pub enum Processes {
     Cpu,
     Memory,
@@ -232,7 +212,7 @@ pub enum Processes {
 pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
-    pub cooling: bool,
+    pub sensors: bool,
     pub processes: Option<Processes>,
 }
 
@@ -242,6 +222,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
+        let mut sensors = os::sensors::Sensors::default();
         while let Ok(mut ask) = rx.recv() {
             while let Ok(next) = rx.try_recv() {
                 ask = next;
@@ -264,7 +245,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
                 }
             };
             // Together: every message can wake up the interface.
-            link.send(Msg::Stats(now, list, ask.cooling.then(cooling)));
+            link.send(Msg::Stats(now, list, ask.sensors.then(|| sensors.sample())));
         }
     });
     tx
@@ -291,7 +272,7 @@ pub fn apps(link: &Link) {
         v.sort_by_key(|a| a.name.chars().flat_map(|c| smooth_core::search::fold(c).to_lowercase()).collect::<String>());
         // A newer scan has started in the meantime.
         if APPS.load(SeqCst) == turn {
-            link.send(Msg::Apps(v));
+            link.send(Msg::Apps(v, os::wins::listed_games().collect()));
         }
     });
 }

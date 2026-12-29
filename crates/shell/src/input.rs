@@ -39,6 +39,7 @@ pub enum Grab {
     /// An app being moved along the bar.
     App(String, isize),
     Island(Island),
+    Metric(Island, f32, f32),
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -130,6 +131,16 @@ impl App {
                 if *button != Button::Left {
                     return;
                 }
+                if far > ISLAND_DRAG {
+                    if let Some(i) = self.screens[n].spot(*slot, *place).and_then(|(s, _)| s.metric) {
+                        let (px, py, slot, place) = (*px, *py, *slot, *place);
+                        self.feel(n, slot, place, None);
+                        self.grab = Grab::Metric(i, px, py);
+                        self.st.metric_drag = Some((i, x - px, y - py));
+                        self.dirty |= topic::VIEW;
+                        return;
+                    }
+                }
                 match (slot, drag.clone()) {
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
                         let place = *place;
@@ -175,6 +186,10 @@ impl App {
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x);
+            }
+            Grab::Metric(i, px, py) => {
+                self.st.metric_drag = Some((*i, x - px, y - py));
+                self.dirty |= topic::VIEW;
             }
             Grab::Window => {}
         }
@@ -492,7 +507,18 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
-            Grab::Island(..) => {
+            Grab::Metric(i, ..) => {
+                self.st.metric_drag = None;
+                self.dirty |= topic::VIEW;
+                let dst = self.screens[n].hit(&self.st, x, y).and_then(|(s, p)| self.screens[n].spot(s, p?).and_then(|(spot, _)| spot.metric));
+                if let Some(target) = dst.filter(|t| *t != i) {
+                    self.set(|c| c.bar.join(i, target));
+                }
+            }
+            Grab::Island(i) => {
+                if let Some(target) = self.metric_target(n, i, x, y) {
+                    self.set(|c| c.bar.join(i, target));
+                }
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
@@ -519,6 +545,10 @@ impl App {
                 if let Some(n) = self.index(win) {
                     self.drop_app(n, &id);
                 }
+            }
+            Grab::Metric(..) => {
+                self.st.metric_drag = None;
+                self.dirty |= topic::VIEW;
             }
             Grab::Island(..) => {
                 self.shown.held = None;
@@ -606,9 +636,18 @@ impl App {
             self.set(|c| c.bar.pins = Some(pins));
         }
     }
+    fn metric_target(&self, n: usize, i: Island, x: f32, y: f32) -> Option<Island> {
+        if !i.metric() {
+            return None;
+        }
+        self.screens[n].bar.iter().find(|(other, s)| *other != i && other.metric() && s.rect.inset(s.rect.w * 0.18, 0.).contains(x, y)).map(|b| b.0)
+    }
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
+        if self.screens[n].island(i).is_some_and(|r| self.metric_target(n, i, x, r.cy()).is_some()) {
+            return;
+        }
         // The first island to the right of the pointer comes after it.
         let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
         let mut order = self.st.cfg.bar.order.clone();

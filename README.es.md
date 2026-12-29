@@ -23,7 +23,7 @@
 - **Carpetas.** Un gestor de archivos propio con pestañas, búsqueda, archivos ZIP que se abren como carpetas y menús integrados. Los [diálogos de Abrir y Guardar como](docs/MODO-SHELL.md#abrir-y-guardar-archivos) usan los mismos iconos, también en las descargas compatibles del navegador.
 - **Repositorios.** Todos tus proyectos Git en un sitio: lector de README, grafo de ramas, Fetch/Pull/Push, filtro de referencias, staging y commits locales, visor de diferencias en dos columnas y comparación entre commits.
 
-La Configuración de Windows, la Microsoft Store y sus aplicaciones siguen funcionando. Los iconos se animan suavemente al pasar el puntero y los botones de cierre se iluminan en rojo con una cruz giratoria; *Configuración → Apariencia → Animar los iconos* desactiva el movimiento. Con [MiniMonitor](https://github.com/davidValades/minimonitor) también tienes una isla para temperaturas y ventiladores en *Configuración → Barra → Islas*.
+La Configuración de Windows, la Microsoft Store y sus aplicaciones siguen funcionando. Los iconos se animan suavemente al pasar el puntero y los botones de cierre se iluminan en rojo con una cruz giratoria; *Configuración → Apariencia → Animar los iconos* desactiva el movimiento. En *Configuración → Barra → Islas* puedes unir las métricas de rendimiento arrastrando una sobre otra. La temperatura del procesador y el uso de GPU aparecen si LibreHardwareMonitor publica esos sensores por WMI. El modo juego puede priorizar el rendimiento mientras juegas.
 
 ## De cerca
 

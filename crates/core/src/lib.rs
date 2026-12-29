@@ -5,7 +5,7 @@ pub mod bubble;
 pub mod calc;
 pub mod codes;
 pub mod config;
-pub mod cooling;
+
 pub mod date;
 pub mod desktops;
 pub mod edit;

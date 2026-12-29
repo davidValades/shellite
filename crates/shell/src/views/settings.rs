@@ -203,7 +203,8 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
-        Island::Cooling => tr("Cooling"),
+        Island::Temperature => tr("CPU temperature"),
+        Island::Graphics => tr("Graphics"),
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
@@ -272,6 +273,37 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Bar => {
+            l.section(tr("Islands"));
+            l.note(tr("Drop one performance island onto another to combine them."));
+            l.metric_preview();
+            let enabled = cfg.bar.order.iter().filter(|i| i.metric()).count();
+            let groups = cfg.bar.order.iter().filter(|i| i.metric() && cfg.bar.leader(**i) == **i).count();
+            l.choose(
+                tr("Performance"),
+                "",
+                &[
+                    (tr("Group").into(), groups == 1 && enabled > 1, Act::Set(Rc::new(|c| c.bar.groups = vec![vec![Island::Cpu, Island::Memory, Island::Temperature, Island::Graphics]]))),
+                    (tr("Separate").into(), groups == enabled, Act::Set(Rc::new(|c| c.bar.groups.clear()))),
+                ],
+            );
+            l.toggle(tr("Game mode"), "", cfg.games.detect, |c| c.games.detect ^= true);
+            l.toggle(tr("Prefer performance while playing"), tr("Restore the previous power mode when leaving the game."), cfg.games.boost, |c| c.games.boost ^= true);
+            l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
+                let on = cfg.bar.order.contains(&i);
+                l.switch(
+                    island_name(i),
+                    if !st.available(i) { tr("Not available") } else { "" },
+                    on,
+                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })),
+                );
+                if on && i.metric() && cfg.bar.members(i).len() > 1 {
+                    l.button(island_name(i), "", tr("Separate"), Act::Set(Rc::new(move |c| c.bar.separate(i))));
+                }
+            }
+            if cfg.bar.order.contains(&Island::Disk) {
+                l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
+            }
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
@@ -292,16 +324,6 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Never => l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
-            }
-            l.section(tr("Islands"));
-            l.note(tr("Drag islands along the bar to arrange them."));
-            l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
-                let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
-            }
-            if cfg.bar.order.contains(&Island::Disk) {
-                l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
@@ -569,4 +591,71 @@ fn accent(l: &mut List) {
 fn short_url(u: &str) -> String {
     let host = u.split("//").nth(1).unwrap_or(u).split('/').next().unwrap_or(u);
     format!("{host}/…")
+}
+
+impl List<'_, '_, '_> {
+    fn metric_preview(&mut self) {
+        let area = self.a.cut_top(66.);
+        if self.dry {
+            return;
+        }
+        let ui = &mut self.ui;
+        let bar = &ui.st.cfg.bar;
+        let held = ui.st.metric_drag;
+        let leaders: Vec<_> = bar.order.iter().copied().filter(|i| i.metric() && bar.leader(*i) == *i).collect();
+        let mut chips: Vec<_> = leaders.iter().zip(area.columns(leaders.len().max(1), 14.)).map(|(&i, r)| (i, r.inset(0., 13.))).collect();
+        for &(i, r) in &chips {
+            let spot = ui.spot(r, island_name(i), 20., Act::Set(Rc::new(move |cfg| cfg.bar.separate(i))));
+            spot.metric = Some(i);
+            spot.tip = Some(bar.members(i).iter().map(|m| island_name(*m)).collect::<Vec<_>>().join(" · "));
+        }
+        let mut target = None;
+        let mut fused = None;
+        if let Some((src, dx, dy)) = held {
+            if let Some(k) = chips.iter().position(|p| p.0 == src) {
+                let (_, r) = chips.remove(k);
+                let moving = r.offset(dx, dy.clamp(-12., 12.));
+                let paint = ui.c.accent;
+                for &(id, b) in &chips {
+                    let distance = (moving.cx() - b.cx()).abs();
+                    let gap = distance - (moving.w + b.w) * 0.5;
+                    if gap < 14. && dy.abs() < 28. {
+                        let strength = ((14. - gap) / 32.).clamp(0., 1.);
+                        target = Some(id);
+                        if b.contains(moving.cx(), moving.cy()) {
+                            fused = Some((src, id));
+                        }
+                        // A narrowing neck between the two round ends while they approach.
+                        if gap > -38. {
+                            let (left, right) = if moving.cx() < b.cx() { (moving, b) } else { (b, moving) };
+                            for step in 0..=32 {
+                                let t = step as f32 / 32.;
+                                let x = (left.right() - 20.) * (1. - t) + (right.x + 20.) * t;
+                                let radius = 19. * (strength + (1. - strength) * (2. * t - 1.).powi(2));
+                                ui.p.circle(x, left.cy() * (1. - t) + right.cy() * t, radius, paint);
+                            }
+                        }
+                    }
+                }
+                if fused.is_none() {
+                    chips.push((src, moving));
+                }
+            }
+        }
+        for (i, r) in chips {
+            let active = target == Some(i) || held.is_some_and(|h| h.0 == i);
+            ui.p.fill(r, 20., if active { ui.c.accent } else { ui.c.card });
+            let mut members = bar.members(i);
+            if let Some((src, dst)) = fused {
+                if i == dst {
+                    members.extend(bar.members(src));
+                }
+            }
+            let width = (r.w / members.len() as f32).min(42.);
+            for (m, cell) in members.iter().zip(r.center(width * members.len() as f32, r.h).columns(members.len(), 0.)) {
+                let (glyph, col) = super::bar::metric_style(*m, &ui.c);
+                ui.glyph(glyph, cell, 17., if active { ui.c.on_accent } else { col });
+            }
+        }
+    }
 }

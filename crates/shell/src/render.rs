@@ -155,6 +155,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "performance-bar" => {
+            st.game_title = Some("Silksong".into());
+            What::Island(Island::Cpu)
+        }
         "home" => What::Home,
         "month" => {
             st.month = true;
@@ -229,21 +233,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Widget(Island::Memory)
         }
-        "cooling-on" | "cooling-hot" | "cooling-none" => {
-            if let Some(k) = &mut st.cooling {
-                (k.turbo.active, k.turbo.enabled) = (name == "cooling-on", name == "cooling-on");
-                k.turbo.label = if name == "cooling-on" { "Cancelar · 4:12" } else { "REINICIO NECESARIO" }.into();
-                k.cpu = Some(if name == "cooling-hot" { 93.0 } else { 71.0 });
-                k.gpu = (name != "cooling-hot").then_some(60.0);
-                k.game = Some(match name {
-                    "cooling-on" => smooth_core::cooling::Game { on: true, playing: true, note: "Hollow Knight Silksong · prioridad alta · ventiladores al 75 %".into() },
-                    _ => smooth_core::cooling::Game { on: false, playing: false, note: "Apagado. Los juegos se quedan como los deja Windows.".into() },
-                });
-            }
-            if name == "cooling-none" {
-                st.cooling = None;
-            }
-            What::Widget(Island::Cooling)
+        "performance-merge" => {
+            st.cfg.bar.groups.clear();
+            st.metric_drag = Some((Island::Cpu, 12., 0.));
+            What::Settings(Page::Bar)
+        }
+        "performance" => {
+            st.game_title = Some("Hollow Knight: Silksong".into());
+            st.mode = Some(os::power::Mode::Performance);
+            st.cfg.games.boost = true;
+            What::Widget(Island::Temperature)
         }
         "about" => {
             st.update = new_version(true);
@@ -622,7 +621,8 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop, Island::Cooling];
+    cfg.bar.order =
+        vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop, Island::Temperature];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
@@ -753,15 +753,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         .iter()
         .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
         .collect();
-    st.heat = (0..60).map(|i| (58.0 + 9.0 * (i as f32 * 0.21).sin(), 1700.0 + 260.0 * (i as f32 * 0.17).cos())).collect();
-    st.cooling = Some(smooth_core::cooling::Cooling {
-        cpu: Some(62.0),
-        gpu: Some(55.0),
-        fan: Some(1850.0),
-        turbo: smooth_core::cooling::Turbo { label: "Turbo · 5 min".into(), note: "Refuerza la ventilación durante un máximo de cinco minutos.".into(), enabled: true, active: false },
-        game: Some(smooth_core::cooling::Game { on: true, playing: false, note: "Preparado. Se activa solo al detectar un juego.".into() }),
-        ..Default::default()
-    });
+    st.memory = (0..60).map(|i| 0.58 + 0.02 * (i as f32 * 0.4).sin()).collect();
+    st.temperatures = (0..60).map(|i| 0.62 + 0.07 * (i as f32 * 0.21).sin()).collect();
+    st.graphics = (0..60).map(|i| 0.8 + 0.1 * (i as f32 * 0.4).cos()).collect();
     let utc = os::util::now();
     let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
         id,
