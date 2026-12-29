@@ -750,6 +750,8 @@ dependencies = [
 name = "winrust-picker"
 version = "0.1.0"
 dependencies = [
+ "shellite-look",
+ "windows",
  "windows-sys",
  "winrust-common",
 ]

@@ -1,32 +1,40 @@
-# WinRust file picker
+# File picker
 
-Open files in a WinRust Explorer window with a folder list, quick locations and filename filtering. Press Ctrl+L for the path, Ctrl+F for search, Backspace in the list to go up, F5 to refresh, Enter to open or Esc to cancel. **Windows dialog** returns to the app's own picker for multiple selection, shell locations, cloud providers or app-specific controls. Save As and folder selection stay native.
+Our window for choosing files to open, in the look of the folders. It is a library and part of `shellite-files.exe`.
 
-## WinRust applications
+Ctrl+L goes to the path, Ctrl+F to the search, Backspace in the list goes up, F5 reads again, Enter opens and Esc cancels. A click on a head
+sorts by it. **Windows dialog** always brings back the one of Windows.
 
-The workspace links the picker directly into WinTools (Notepad, media, subtitles and registry imports), the Settings picture and video wallpaper choosers, Task Manager's empty Browse prompt and Explorer's program chooser. There is no background process on this path. The picker returns an existing file to its caller. Each application remains responsible for opening it. The last folder is kept in memory on the calling UI thread.
+## In our own programs
 
-## Optional desktop companion
+`choose` asks for one file. There is no other process, and the last folder is kept for the thread only.
 
-Build the companion with the commands below. Run `target\release\winrust-picker.exe` from a regular, non-elevated terminal to enable it for your desktop session. Use `target\release\winrust-picker.exe --stop` to stop listening after the active picker closes. It does not add a startup task.
+## In all other programs
 
-The companion is opt-in because it adds latency. Windows creates its own dialog first. An out-of-process [WinEvent listener](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook) looks for standard desktop Open controls, an empty filename, a local drive path and a recognizable file mask. After explicit selection it rechecks the same controls and folder, supplies the chosen path and invokes the application's Open button. The host keeps its validation and may reject the selection. Use **Windows dialog** to change an external app's file type.
+`shellite-files.exe --picker` (`src/companion.rs`), which Shellite starts and ends: it runs until the other end of its standard input is
+closed, so it never outlives Shellite. Settings → General → Windows switches it off.
 
-The listener hides the original Open dialog while you use the picker. A short flash is possible because Windows shows the dialog before notifying the listener. **Windows dialog** restores the same window. Cancellation goes back to the host. A busy application can keep its own dialog. Task Manager will show two companion processes. The second waits on a private pipe and can restore the marked window if the listener crashes. It receives only a window handle. Stop the companion with `--stop` so the recovery process can exit with it.
+Nothing is put into other programs, hooked or registered. Windows says [when a window opens](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwineventhook).
+When it is a dialog for opening files with everything in its place, it is hidden and ours is shown. The answer is written into the hidden one and
+its own button is pressed, so the program may still refuse it, and then its dialog comes back. A second process sleeps until the first one ends
+and brings back the dialog that was hidden, should something go wrong.
 
-Some browsers, including Vivaldi, display the user profile name in the folder address instead of a drive path. The listener recognizes the local profile name and the English labels Desktop, Documents, Downloads, Pictures, Music and Videos. Windows supplies the actual known folder paths, including local redirects. Network shares and unknown locations stay native.
+- Folders are recognised by the names Windows gives them, in any language, and the button by the text of Windows itself.
+- Whether several files may be chosen is asked through UI Automation once our window is open. Until the answer comes it is one.
+- Many programs, browsers too, name a kind of files without saying which endings it has. Then every file is shown.
+- These keep the dialog of Windows: saving, choosing a folder, a proposed name, buttons or boxes that the program has added, programs that run
+  as administrator or in a sandbox, network folders and places without a path.
+- Windows shows its dialog before it tells anybody, so it can be seen for about a tenth of a second.
 
-Custom, elevated, sandboxed, prefilled or unrecognized dialogs may stay native. If you need a virtual folder or multiple files, use the native fallback. The listener never patches applications or changes file associations.
+## Trying it
 
-## Development
-
-From the repository root, run the following in PowerShell.
+On a desktop nobody sees, never on the one in use: there it would answer the dialogs of whoever is working.
 
 ```powershell
-cargo build --release --locked -p winrust-picker
 cargo test --locked -p winrust-picker
-cargo test --locked -p winrust-picker --bin winrust-picker -- --ignored
-cargo test --locked --release -p winrust-picker --test desktop -- --ignored --nocapture
+cargo test --locked --release -p winrust-picker -- --ignored --nocapture
+cargo build --locked -p winrust-picker --example dialog
 ```
 
-The last test creates an isolated desktop and temporary fixtures. It measures time to a responsive window and to the complete filtered list, checks Open, cancel and fallback, then reports handles, graphics objects and peak working set. Set `PICKER_FILES`, `PICKER_RUNS` and `PICKER_FILTER` (text, images, programs, exe, video, registry, subtitles or media) to vary the workload.
+`examples/dialog.rs` opens dialogs of Windows and answers in our window; it says how long everything took. `crates/platform/examples/desk`
+runs it on such a desktop. `PICKER_FILES`, `PICKER_RUNS` and `PICKER_FILTER` change what the second line measures.

@@ -110,6 +110,13 @@ fn main() {
     if winrust_common::launch::args().nth(1).as_deref() == Some("--settings") {
         return winrust_common::settings::open_and_wait(&winrust_common::launch::args().nth(2).unwrap_or_default());
     }
+    // The windows for choosing a file: ours, and those that take the place of the dialogs of other programs.
+    if winrust_common::launch::args().nth(1).as_deref() == Some(winrust_picker::companion::FLAG) {
+        // Its colours, typeface and language may have changed since the last time.
+        winrust_picker::dress_with(|| { ownstyle::load(); ownstyle::ui_face() });
+        return winrust_picker::companion::run(winrust_common::launch::args().skip(2));
+    }
+    winrust_picker::dress_with(ownstyle::ui_face);
     let bin = bin_wanted();
     if let Some(t) = namespace_target().filter(|t| !bin && !is_this_pc_address(t) && !is_network_address(t)) {
         // control.exe opens its own window; explorer.exe given a namespace address opens it directly (no folder verb involved)

@@ -1,4 +1,5 @@
 //! A little drawing on top of GDI, which has no smooth corners.
+#![allow(clippy::missing_safety_doc)] // all of them want nothing but handles that are still there
 use windows::Win32::{Foundation::*, Graphics::Gdi::*, UI::Controls::{DRAWITEMSTRUCT, ODS_FLAGS}};
 
 pub fn has(d: &DRAWITEMSTRUCT, state: ODS_FLAGS) -> bool {

@@ -3,6 +3,10 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## Next
+
+- Shellite can show its own window when an app asks you to open one or more files. Choose *Windows dialog* to return to the original window. The switch is under *Settings → General → Windows*.
+
 ## 0.2.6
 
 ### File manager

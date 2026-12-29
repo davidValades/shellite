@@ -6,7 +6,11 @@ pub struct Row {
     pub name: String,
     pub dir: bool,
     pub size: u64,
+    /// When it was changed, as Windows counts.
+    pub time: u64,
 }
+/// By which column, 0 name, 1 date, 2 size, and whether the smallest comes first.
+pub type Order = (u8, bool);
 
 pub fn filters(input: &str) -> Vec<(&str, &str)> {
     let mut parts = input.split(['|', '\0']);
@@ -30,6 +34,17 @@ pub fn matches(name: &str, spec: &str) -> bool {
 fn sort_rows(rows: &mut [Row]) {
     rows.sort_by_cached_key(|r| (!r.dir, winrust_common::files::name_key(&r.name)));
 }
+/// Folders always stay in front, and what is equal is in the order of the names.
+pub fn sort(rows: &mut [Row], (col, up): Order) {
+    sort_rows(rows);
+    let by = |r: &Row| match col { 1 => r.time, 2 => r.size, _ => 0 };
+    match (col, up) {
+        (0, true) => {}
+        (0, false) => { let dirs = rows.partition_point(|r| r.dir); rows[..dirs].reverse(); rows[dirs..].reverse(); }
+        (_, true) => rows.sort_by_key(|r| (!r.dir, by(r))),
+        (_, false) => rows.sort_by_key(|r| (!r.dir, std::cmp::Reverse(by(r)))),
+    }
+}
 
 fn scan(path: &Path, stale: impl Fn() -> bool) -> io::Result<Vec<Row>> {
     let mut rows = Vec::new();
@@ -39,41 +54,43 @@ fn scan(path: &Path, stale: impl Fn() -> bool) -> io::Result<Vec<Row>> {
         let Ok(m) = entry.metadata() else { continue };
         if m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 { continue; }
         let Ok(name) = entry.file_name().into_string() else { continue };
-        rows.push(Row { name, dir: m.file_attributes() & 16 != 0, size: m.len() });
+        let dir = m.file_attributes() & 16 != 0;
+        rows.push(Row { name, dir, size: if dir { 0 } else { m.len() }, time: m.last_write_time() });
     }
-    sort_rows(&mut rows);
     Ok(rows)
 }
 
 pub enum Result {
     Folder(PathBuf, Vec<Row>),
-    File(PathBuf),
+    Files(Vec<PathBuf>),
     Failed,
 }
 
 pub struct Reader {
     generation: Arc<AtomicUsize>,
-    send: mpsc::Sender<(usize, PathBuf, bool)>,
+    send: mpsc::Sender<(usize, Vec<PathBuf>, bool)>,
     receive: mpsc::Receiver<(usize, Result)>,
 }
 
 impl Reader {
     pub fn new(window: isize) -> io::Result<Self> {
-        let (send, rx) = mpsc::channel::<(usize, PathBuf, bool)>();
+        let (send, rx) = mpsc::channel::<(usize, Vec<PathBuf>, bool)>();
         let (tx, receive) = mpsc::channel();
         let generation = Arc::new(AtomicUsize::new(0));
         let current = generation.clone();
         std::thread::Builder::new().spawn(move || {
-            while let Ok((id, path, accept)) = rx.recv() {
+            while let Ok((id, mut paths, accept)) = rx.recv() {
                 let stale = || current.load(Relaxed) != id;
                 if stale() { continue; }
-                let result = if accept && path.is_file() {
-                    Result::File(path)
-                } else {
+                let result = if accept && paths.iter().all(|p| p.is_file()) {
+                    Result::Files(paths)
+                } else if let (1, Some(path)) = (paths.len(), paths.pop()) {
                     match scan(&path, stale) {
                         Ok(rows) => Result::Folder(path, rows),
                         Err(_) => Result::Failed,
                     }
+                } else {
+                    Result::Failed
                 };
                 if !stale() {
                     if tx.send((id, result)).is_err() { break; }
@@ -84,11 +101,14 @@ impl Reader {
         Ok(Self { generation, send, receive })
     }
 
-    pub fn request(&self, path: PathBuf, accept: bool) -> bool {
+    /// Files are accepted when all of them are there. Anything else is a folder to show.
+    pub fn request(&self, paths: Vec<PathBuf>, accept: bool) -> bool {
         let id = self.generation.fetch_add(1, Relaxed)+1;
-        self.send.send((id, path, accept)).is_ok()
+        self.send.send((id, paths, accept)).is_ok()
     }
 
+    /// What the window can already show when it opens.
+    pub fn first(&self, limit: std::time::Duration) -> Option<Result> { self.receive.recv_timeout(limit).ok().map(|(_, r)| r) }
     pub fn next(&self) -> Option<Result> {
         self.receive.try_iter().find_map(|(id, r)| (id == self.generation.load(Relaxed)).then_some(r))
     }
@@ -115,8 +135,8 @@ mod tests {
     #[test]
     fn stale_and_failed_requests_do_not_publish_old_rows() {
         let r = Reader::new(0).unwrap();
-        for _ in 0..64 { assert!(r.request(std::env::temp_dir(), false)); }
-        assert!(r.request(PathBuf::new(), false));
+        for _ in 0..64 { assert!(r.request(vec![std::env::temp_dir()], false)); }
+        assert!(r.request(vec![PathBuf::new()], false));
         let deadline = std::time::Instant::now()+std::time::Duration::from_secs(5);
         loop {
             if let Some(item) = r.next() { assert!(matches!(item, Result::Failed)); return; }
@@ -127,7 +147,7 @@ mod tests {
 
     #[test]
     fn sort_handles_superscript_digits_deterministically() {
-        let row = |name: &str, dir: bool| Row { name: name.to_owned(), dir, size: 0 };
+        let row = |name: &str, dir: bool| Row { name: name.to_owned(), dir, size: 0, time: 0 };
         let mut entries: Vec<(String, bool)> = ["11", "²", "9", "1", "2", "10", "20", "a", "B", "³", "¹"]
             .into_iter().flat_map(|n| [(n.to_owned(), false), (format!("dir_{n}"), true)]).collect();
         for i in 0..40 {
@@ -165,7 +185,7 @@ mod tests {
 
     #[test]
     fn sort_preserves_natural_order_and_dirs_first() {
-        let row = |name: &str, dir: bool| Row { name: name.to_owned(), dir, size: 0 };
+        let row = |name: &str, dir: bool| Row { name: name.to_owned(), dir, size: 0, time: 0 };
         let mut rows = vec![
             row("file10.txt", false),
             row("dir10", true),
@@ -193,6 +213,14 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_and_the_largest_come_first_below_the_folders() {
+        let row = |name: &str, dir, size, time| Row { name: name.into(), dir, size, time };
+        let mut rows = vec![row("b", false, 1, 30), row("a", false, 9, 10), row("c", false, 1, 20), row("dir", true, 0, 5)];
+        let mut order = |o| { sort(&mut rows, o); rows.iter().map(|r| r.name.clone()).collect::<String>() };
+        assert_eq!([order((0, true)), order((0, false)), order((1, false)), order((1, true)), order((2, false))], ["dirabc", "dircba", "dirbca", "diracb", "dirabc"]);
+    }
+
+    #[test]
     fn scan_sorts_folder_with_superscript_names() {
         let dir = std::env::temp_dir().join(format!("winrust-picker-sort-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -208,7 +236,8 @@ mod tests {
         }
         let result = scan(&dir, || false);
         let _ = fs::remove_dir_all(&dir);
-        let rows = result.unwrap();
+        let mut rows = result.unwrap();
+        sort(&mut rows, (0, true));
         assert!(rows[..5].iter().all(|r| r.dir));
         assert!(rows[5..].iter().all(|r| !r.dir));
         let pos = |dir: bool, name: &str| rows.iter().position(|r| r.dir == dir && r.name == name).unwrap();
