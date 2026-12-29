@@ -80,7 +80,11 @@ fn run_strip(layer: &Layer, time: Duration) -> Result<()> {
 
 impl Glyph {
     fn same_slot(self, other: Self) -> bool {
-        self.r == other.r && self.size == other.size && self.artwork().is_some() == other.artwork().is_some() && gesture(self.ch) == gesture(other.ch)
+        (self.r.cx() - other.r.cx()).abs() <= 14.
+            && (self.r.cy() - other.r.cy()).abs() <= 6.
+            && self.size == other.size
+            && self.artwork().is_some() == other.artwork().is_some()
+            && gesture(self.ch) == gesture(other.ch)
     }
 
     pub fn draw(self, p: &Painter, pose: Pose) {
@@ -160,11 +164,14 @@ impl Moving {
     }
 }
 
+const HOVER_COOLDOWN: Duration = Duration::from_millis(1500);
+
 #[derive(Default)]
 pub struct Animations {
     // Keep the identity, not a visual, when the pointer rests on a button.
     hot: Option<Glyph>,
     moving: Vec<Moving>,
+    cooldown: Vec<(Glyph, Instant)>,
     calm: bool,
 }
 
@@ -182,10 +189,15 @@ impl Animations {
     }
 
     pub fn restart_hot(&mut self) {
-        self.hot = None;
+        if let Some(h) = self.hot.take() {
+            self.cooldown.retain(|(g, _)| !g.same_slot(h));
+        }
     }
 
     pub fn restart(&mut self, glyph: Option<Glyph>) {
+        if let Some(g) = glyph {
+            self.cooldown.retain(|(c, _)| !c.same_slot(g));
+        }
         if self.hot == glyph {
             self.hot = None;
         }
@@ -194,7 +206,7 @@ impl Animations {
     /// The same list at another height is built anew. A pointer that rests on a
     /// symbol of it has not entered again, so nothing plays a second time.
     pub fn resting(old: &Self) -> Self {
-        Animations { hot: old.hot, moving: vec![], calm: old.calm }
+        Animations { hot: old.hot, moving: vec![], cooldown: old.cooldown.clone(), calm: old.calm }
     }
 
     /// Return true only if a glyph must come out of the flat painting.
@@ -203,16 +215,23 @@ impl Animations {
             return Ok(false);
         }
         let now = Instant::now();
+        self.cooldown.retain(|(_, at)| now.saturating_duration_since(*at) < HOVER_COOLDOWN);
         let old = self.hot.take();
         self.calm = motion.style == Style::Calm;
         let mut repaint = false;
         for (glyph, returning) in [(old, true), (next, false)] {
             let Some(glyph) = glyph else { continue };
-            if let Some(m) = self.moving.iter_mut().find(|m| m.glyph == glyph) {
+            if let Some(m) = self.moving.iter_mut().find(|m| m.glyph.same_slot(glyph)) {
+                if !returning && glyph.artwork().is_some() {
+                    continue;
+                }
                 m.play(now, motion, returning)?;
                 continue;
             }
             if returning && glyph.artwork().is_some() {
+                continue;
+            }
+            if !returning && self.cooldown.iter().any(|(g, _)| g.same_slot(glyph)) {
                 continue;
             }
             let held = gesture(glyph.ch).held(self.calm);
@@ -229,6 +248,10 @@ impl Animations {
             m.play(now, motion, returning)?;
             host.Children()?.InsertAtTop(&m.layer.visual)?;
             self.moving.push(m);
+            if !returning {
+                self.cooldown.retain(|(g, _)| !g.same_slot(glyph));
+                self.cooldown.push((glyph, now));
+            }
             repaint = true;
         }
         self.hot = next;
@@ -252,6 +275,7 @@ impl Animations {
     pub fn reconcile(&mut self, host: &ContainerVisual, drawn: &[Glyph]) -> Result<()> {
         let find = |old: Glyph| drawn.iter().copied().find(|g| g.same_slot(old));
         self.hot = self.hot.and_then(find);
+        self.cooldown.retain(|(g, _)| find(*g).is_some());
         self.remove(host, |m| find(m.glyph).is_none());
         for m in &mut self.moving {
             if let Some(new) = find(m.glyph).filter(|g| *g != m.glyph) {

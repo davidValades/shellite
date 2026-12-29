@@ -230,21 +230,25 @@ const base = [
     },
   ],
   [
-    "Wi-Fi (5 niveles)",
-    "Sale del punto hasta el nivel",
+    "Wi-Fi (forma clásica)",
+    "Forma clásica de 3 arcos + punto aumentando hasta la señal",
     (t) => {
-      const el = [
-        () => fill(ring(12, 20.7, 1.3)),
-        () => p("M9.17 17.38a4.6 4.6 0 0 1 5.66 0"),
-        () => p("M6.64 14.14a8.7 8.7 0 0 1 10.72 0"),
-        () => p("M4.12 10.91a12.8 12.8 0 0 1 15.76 0"),
-        () => p("M1.59 7.68a16.9 16.9 0 0 1 20.82 0"),
-      ].slice(0, signal);
-      if (t === 0) return el.map((f) => f()).join("");
-      return el
+      const arcs = [
+        () => fill(ring(12, 19.0, 1.65)),
+        () => p("M8.39 15.39a5.1 5.1 0 0 1 7.22 0"),
+        () => p("M5.42 12.42a9.3 9.3 0 0 1 13.16 0"),
+        () => p("M2.45 9.45a13.5 13.5 0 0 1 19.1 0"),
+      ];
+      if (signal <= 0) {
+        return grp(arcs.map((f) => f()).join(""), "", 0.35);
+      }
+      const active = arcs.slice(0, Math.min(4, signal));
+      if (t === 0) return active.map((f) => f()).join("");
+      const step = 0.64 / Math.max(1, active.length);
+      return active
         .map((f, i) => {
-          const v = ramp(t, i * 0.144, Math.min(1, i * 0.144 + 0.36));
-          return v > 0 ? grp(scale(f(), 0.55 + 0.45 * v, 12, 20.7), "", v) : "";
+          const v = ramp(t, i * step, Math.min(1, i * step + 0.38));
+          return v > 0 ? grp(scale(f(), 0.62 + 0.38 * v, 12, 19.0), "", v) : "";
         })
         .join("");
     },
@@ -1138,7 +1142,7 @@ for (let i = 0; i < 4; i++)
   });
 for (let i = 0; i < 5; i++)
   add(109 + i, "Signal " + i, (t) => {
-    signal = i + 1;
+    signal = i;
     return base[16][2](t);
   });
 for (let i = 0; i <= 10; i++)

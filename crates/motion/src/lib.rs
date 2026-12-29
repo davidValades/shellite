@@ -181,12 +181,12 @@ impl Motion {
         }
         let calm = self.style == Style::Calm;
         let ms = match (calm, returning) {
-            (true, true) => 200.,
-            (true, false) => 240.,
-            (false, true) => 280.,
-            (false, false) => 300.,
+            (true, true) => 240.,
+            (true, false) => 360.,
+            (false, true) => 300.,
+            (false, false) => 460.,
         };
-        self.time(ms).clamp(Duration::from_millis(200), Duration::from_millis(500))
+        self.time(ms).clamp(Duration::from_millis(240), Duration::from_millis(700))
     }
 
     /// The pill growing into a panel, an island opening.
@@ -333,7 +333,7 @@ mod tests {
             let calm = Motion { style: Style::Calm, ..normal };
             assert!(Motion { reduced: true, ..normal }.glyph(false).is_zero());
             assert!(calm.glyph(false) < normal.glyph(false));
-            assert!(normal.glyph(false).as_millis() <= 500 && calm.glyph(false).as_millis() >= 200);
+            assert!(normal.glyph(false).as_millis() <= 700 && calm.glyph(false).as_millis() >= 240);
         }
     }
     #[test]

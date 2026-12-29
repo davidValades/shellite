@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.2.10
+
+### Icons
+
+- Slowed icon animations to 460 ms (360 ms in Calm style) across the bar, panels and file manager so each gesture reads clearly.
+- Restored the classic wide Wi-Fi icon shape while keeping the progressive signal animation up to the active level.
+- Added a short hover cooldown and layout-shift tolerance so icons do not repeatedly re-trigger while moving across or resting on the bar and file manager.
+
 ## 0.2.9
 
 ### Icons

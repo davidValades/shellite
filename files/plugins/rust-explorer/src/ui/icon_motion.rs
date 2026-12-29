@@ -113,14 +113,18 @@ unsafe fn picture(dc: HDC, r: RECT, size: i32, ink: u32, icon: Icon, frame: usiz
     })
 }
 
+const HOVER_COOLDOWN_MS: u64 = 1500;
+
 impl Frame {
     fn sample_icon(&mut self, id: Id, icon: Icon) -> usize {
         if self.hot != id.0 || self.state.motion.is_none() { return 0; }
         self.hovered = Some(id);
         let duration = self.state.motion.unwrap().enter.max(1);
+        self.state.cooldown.retain(|&(_, at)| self.time.saturating_sub(at) < HOVER_COOLDOWN_MS);
         let moving = &mut self.state.moving;
-        if self.state.hovered != Some(id) {
+        if self.state.hovered != Some(id) && !self.state.cooldown.iter().any(|&(c, _)| c == id) {
             moving.push(Flight { id, start: self.time, from: 0., leaving: false, seen: true });
+            self.state.cooldown.push((id, self.time));
         }
         if let Some(f) = moving.iter_mut().find(|f| f.id == id) {
             let elapsed = self.time.saturating_sub(f.start);
@@ -156,6 +160,7 @@ impl Flight {
 struct State {
     hovered: Option<Id>,
     moving: Vec<Flight>,
+    cooldown: Vec<(Id, u64)>,
     motion: Option<IconMotion>,
 }
 
@@ -187,7 +192,10 @@ impl Frame {
     }
 
     fn new(mut state: State, hot: i32, motion: Option<IconMotion>, time: u64) -> Self {
-        if state.motion != motion { state.moving.clear(); }
+        if state.motion != motion {
+            state.moving.clear();
+            state.cooldown.clear();
+        }
         state.motion = motion;
         for flight in &mut state.moving { flight.seen = false; }
         Self { state, hot, hovered: None, time }
@@ -374,17 +382,17 @@ mod tests {
             let icon = Icon::get(ch).unwrap();
             let id = (42, ch);
             let motion = IconMotion { enter: 300, ..NORMAL.unwrap() };
-            for (time, hot, expected) in [(0, 42, 1), (100, 42, 7), (300, 42, icon.resting(true)), (400, 42, icon.resting(true)), (405, NONE, 0), (410, 42, 1)] {
+            for (time, hot, expected) in [(0, 42, 1), (100, 42, 7), (300, 42, icon.resting(true)), (400, 42, icon.resting(true)), (405, NONE, 0), (410, 42, icon.resting(true)), (1505, NONE, 0), (1510, 42, 1)] {
                 let mut f = Frame::new(state, hot, Some(motion), time);
                 assert_eq!(f.sample_icon(id, icon), expected);
                 state = f.end();
-                if (300..410).contains(&time) { assert!(state.moving.is_empty()); }
+                if (300..1510).contains(&time) { assert!(state.moving.is_empty()); }
             }
             let panel = Panel(Cell::new(state));
             panel.restart();
-            let mut f = Frame::new(panel.0.take(), 42, Some(motion), 430);
+            let mut f = Frame::new(panel.0.take(), 42, Some(motion), 1530);
             assert_eq!(f.sample_icon(id, icon), 1);
-            let mut f = Frame::new(f.end(), 42, None, 450);
+            let mut f = Frame::new(f.end(), 42, None, 1550);
             assert_eq!(f.sample_icon(id, icon), 0);
             state = f.end();
             assert!(state.moving.is_empty());

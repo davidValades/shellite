@@ -13,14 +13,14 @@ fn saved() -> OwnStyle { OwnStyle::parse(&fs::read_to_string(file()).unwrap_or_d
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct IconMotion { pub calm: bool, pub enter: u64, pub leave: u64 }
-const NORMAL: IconMotion = IconMotion { calm: false, enter: 300, leave: 280 };
+const NORMAL: IconMotion = IconMotion { calm: false, enter: 460, leave: 300 };
 
 fn folder_icons(dir: Option<&Path>) -> Option<IconMotion> {
     let data = dir.and_then(|d| fs::read_to_string(d.join("folder-icons.txt")).ok()).unwrap_or_default();
     if data.trim() == "off" { return None; }
     let mut fields = data.split_whitespace();
     let calm = match fields.next() { Some("calm") => true, Some("normal") => false, _ => return Some(NORMAL) };
-    let ms = |s: Option<&str>| s.and_then(|s| s.parse().ok()).filter(|v| (200..=500).contains(v));
+    let ms = |s: Option<&str>| s.and_then(|s| s.parse().ok()).filter(|v| (200..=700).contains(v));
     match (ms(fields.next()), ms(fields.next()), fields.next()) {
         (Some(enter), Some(leave), None) => Some(IconMotion { calm, enter, leave }),
         _ => Some(NORMAL),
