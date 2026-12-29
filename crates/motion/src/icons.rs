@@ -172,8 +172,8 @@ impl Icon {
     }
 
     pub fn pixels(self, frame: usize, [b, g, r, a]: [u8; 4], dst: &mut [u8]) {
-        for (&pair, out) in self.mask(frame).iter().zip(dst.chunks_exact_mut(8)) {
-            for (alpha, pixel) in [pair >> 4, pair & 15].into_iter().zip(out.chunks_exact_mut(4)) {
+        for (&pair, out) in self.mask(frame).iter().zip(dst.as_chunks_mut::<8>().0) {
+            for (alpha, pixel) in [pair >> 4, pair & 15].into_iter().zip(out.as_chunks_mut::<4>().0) {
                 let v = (a as u16 * alpha as u16 + 7) / 15;
                 let premul = |c: u8| ((c as u16 * v + 127) / 255) as u8;
                 pixel.copy_from_slice(&[premul(b), premul(g), premul(r), v as u8]);
@@ -194,7 +194,7 @@ mod tests {
                 if frame == 0 {
                     assert!(pixels.iter().any(|&v| v > 0), "{id}");
                 }
-                assert!(pixels.chunks_exact(4).all(|p| p[2] == p[3] && p[3] <= 190));
+                assert!(pixels.as_chunks::<4>().0.iter().all(|p| p[2] == p[3] && p[3] <= 190));
             }
         }
     }
