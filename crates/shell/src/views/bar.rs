@@ -171,7 +171,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
-        Island::Memory | Island::Cpu | Island::Temperature | Island::Graphics | Island::GpuTemperature => Some((tr("Performance").into(), Act::Toggle(What::Widget(Island::Temperature)))),
+        Island::Memory | Island::Cpu | Island::Temperature | Island::Graphics | Island::GpuTemperature => Some((tr("Performance").into(), Act::Toggle(What::Performance(i)))),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
 
@@ -393,13 +393,24 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     f.gap(10.0);
     match i {
         m if m.metric() => {
+            let compact = ctx.w < 1400. && st.cfg.bar.order.iter().filter(|x| x.metric() && st.available(**x)).count() >= 4;
+            let gap = if compact { 3. } else { 7. };
             for (index, m) in st.cfg.bar.members(i).into_iter().filter(|x| st.available(*x)).enumerate() {
                 if index > 0 {
-                    f.gap(7.);
+                    f.gap(gap);
                     f.add(1., |ui, r| ui.p.fill(r.inset(0., 11.), 0., c.track));
-                    f.gap(7.)
+                    f.gap(gap)
                 }
                 let (glyph, col) = metric_style(m, &c);
+                if compact {
+                    f.add(46., |ui, r| {
+                        let mut label = rect(r.x, r.y + 4., r.w, 17.);
+                        ui.glyph(glyph, label.cut_left(15.), 13., col);
+                        ui.center(&metric_value(st, m).replace(" °C", "°"), label, 11., 600, c.text);
+                        ui.p.chart(rect(r.x + 2., r.y + 21., r.w - 4., 12.), &history(st, m, CHART), 1.3, col, true);
+                    });
+                    continue;
+                }
                 f.icon(glyph, 16., col);
                 f.gap(5.);
                 f.add(43., |ui, r| ui.p.chart(r.inset(0., 10.), &history(st, m, CHART), 1.5, col, true));
@@ -860,6 +871,9 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         st.cfg.bar.order = vec![Island::Cpu, Island::Memory, Island::Temperature];
         assert!(!st.available(Island::Temperature));
+        for i in [Island::Cpu, Island::Memory, Island::Temperature, Island::Graphics, Island::GpuTemperature] {
+            assert!(matches!(whole(&st,i),Some((_,Act::Toggle(What::Performance(owner)))) if owner==i));
+        }
         let initial = readings(&st);
         assert_eq!(initial.len(), 1);
         assert_eq!(initial[0].0, Island::Cpu);

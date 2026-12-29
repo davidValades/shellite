@@ -279,6 +279,38 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.DrawGeometry(&g, &b, width, None) }
         }
     }
+    /// One outline avoids seams from stacking translucent pills and a bridge.
+    /// The two Bézier curves flatten as the drops move into each other.
+    pub fn joined_pills(&self, left: Rect, right: Rect, waist: f32, col: Color) {
+        let r = left.h * 0.5;
+        let k = 0.5522848 * r;
+        let (x0, x1, x2, x3) = (left.x + r, left.right() - r, right.x + r, right.right() - r);
+        let (a, b) = (left.cy(), right.cy());
+        let mid = (x1 + x2) * 0.5;
+        let y = (a + b) * 0.5;
+        let d = (x2 - x1) * 0.23;
+        let w = waist.clamp(0., 1.) * r;
+        let shape = self.path(|s| unsafe {
+            let curve = |x, y, u, v, p, q| s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(x, y), point2: v2(u, v), point3: v2(p, q) });
+            s.BeginFigure(v2(x0, a - r), D2D1_FIGURE_BEGIN_FILLED);
+            s.AddLine(v2(x1, a - r));
+            curve(x1 + d, a - r, mid - d * 0.6, y - w, mid, y - w);
+            curve(mid + d * 0.6, y - w, x2 - d, b - r, x2, b - r);
+            s.AddLine(v2(x3, b - r));
+            curve(x3 + k, b - r, x3 + r, b - k, x3 + r, b);
+            curve(x3 + r, b + k, x3 + k, b + r, x3, b + r);
+            s.AddLine(v2(x2, b + r));
+            curve(x2 - d, b + r, mid + d * 0.6, y + w, mid, y + w);
+            curve(mid - d * 0.6, y + w, x1 + d, a + r, x1, a + r);
+            s.AddLine(v2(x0, a + r));
+            curve(x0 - k, a + r, x0 - r, a + k, x0 - r, a);
+            curve(x0 - r, a - k, x0 - k, a - r, x0, a - r);
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        if let (Some(shape), Some(brush)) = (shape, self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&shape, &brush, None) }
+        }
+    }
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }

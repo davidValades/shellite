@@ -136,7 +136,9 @@ impl App {
                         let (px, py, slot, place) = (*px, *py, *slot, *place);
                         self.feel(n, slot, place, None);
                         self.grab = Grab::Metric(i, px, py);
-                        self.st.metric_drag = Some((i, x - px, y - py));
+                        self.hide_tip();
+                        self.st.metric_merge = None;
+                        self.st.metric_drag = Some(MetricDrag { source: i, dx: x - px, dy: y - py, over: self.preview_target(n, i, x, y) });
                         self.dirty |= topic::VIEW;
                         return;
                     }
@@ -188,7 +190,8 @@ impl App {
                 self.drag_island(n, i, x);
             }
             Grab::Metric(i, px, py) => {
-                self.st.metric_drag = Some((*i, x - px, y - py));
+                let (source, dx, dy) = (*i, x - *px, y - *py);
+                self.st.metric_drag = Some(MetricDrag { source, dx, dy, over: self.preview_target(n, source, x, y) });
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => {}
@@ -510,8 +513,11 @@ impl App {
             Grab::Metric(i, ..) => {
                 self.st.metric_drag = None;
                 self.dirty |= topic::VIEW;
-                let dst = self.screens[n].hit(&self.st, x, y).and_then(|(s, p)| self.screens[n].spot(s, p?).and_then(|(spot, _)| spot.metric));
-                if let Some(target) = dst.filter(|t| *t != i) {
+                if let Some(target) = self.preview_target(n, i, x, y) {
+                    if !self.motion.reduced {
+                        self.st.metric_merge = Some(MetricMerge { target, start: Instant::now(), old: self.st.cfg.bar.metric_groups() });
+                        self.after(Tick::MetricMerge, 16);
+                    }
                     self.set(|c| c.bar.join(i, target));
                 }
             }
@@ -635,6 +641,10 @@ impl App {
         if pins != self.st.pins() {
             self.set(|c| c.bar.pins = Some(pins));
         }
+    }
+    fn preview_target(&self, n: usize, src: Island, x: f32, y: f32) -> Option<Island> {
+        let (slot, place) = self.screens[n].hit(&self.st, x, y)?;
+        self.screens[n].spot(slot, place?)?.0.metric.filter(|m| *m != src)
     }
     fn metric_target(&self, n: usize, i: Island, x: f32, y: f32) -> Option<Island> {
         if !i.metric() {

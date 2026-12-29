@@ -28,10 +28,14 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
+        What::Performance(i) => {
+            let count = metric_rows(st, *i).count();
+            let charts = if count == 1 { 114. } else { 54. * count as f32 };
+            (402., (220. + charts).min(max))
+        }
         What::Widget(i) => match i {
             Island::Memory => (386.0, 562.0f32.min(max)),
             Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
-            Island::Temperature | Island::Graphics | Island::GpuTemperature => (402., (232. + metric_rows(st).count() as f32 * 54.).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
@@ -66,6 +70,54 @@ pub fn draw(ui: &mut Ui, w: &What) {
             if let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) {
                 preview(ui, w, ui.p.area(), false, None);
             }
+            return;
+        }
+        What::Performance(i) => {
+            let single = metric_rows(st, *i).count() == 1;
+            let mut head = a.cut_top(30.);
+            ui.icon_button(head.cut_right(32.), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar)));
+            if !single {
+                ui.text(tr("Performance"), head, 18., 600, c.text);
+            }
+            for m in metric_rows(st, *i) {
+                if single {
+                    let (glyph, col) = metric_style(m, &c);
+                    ui.glyph(glyph, head.cut_left(26.), 18., col);
+                    head.cut_left(6.);
+                    if matches!(m, Island::Cpu | Island::Memory) {
+                        ui.spot(head, super::settings::island_name(m), 10., Act::Open(What::Widget(m)));
+                    }
+                    ui.right(&metric_value(st, m), head.cut_right(96.), 19., 600, c.text);
+                    ui.text(super::settings::island_name(m), head, 16., 600, c.text);
+                    ui.p.chart(a.cut_top(114.).inset(3., 12.), &history(st, m, 60), 2., col, true);
+                    break;
+                }
+                let mut r = a.cut_top(54.);
+                let (glyph, col) = metric_style(m, &c);
+                let name = super::settings::island_name(m);
+                if matches!(m, Island::Cpu | Island::Memory) {
+                    ui.spot(r, name, 10., Act::Open(What::Widget(m)));
+                }
+                ui.glyph(glyph, r.cut_left(26.), 17., col);
+                ui.text(name, r.cut_left(126.), 13., 500, c.text);
+                ui.right(&metric_value(st, m), r.cut_right(74.), 16., 600, c.text);
+                ui.p.chart(r.inset(3., 11.), &history(st, m, 60), 1.7, col, true);
+            }
+            a.cut_top(8.);
+            let game = a.cut_top(96.);
+            ui.card(game);
+            let mut r = game;
+            ui.glyph(g::GAME, r.cut_left(44.), 20., if st.game_title.is_some() { c.good } else { c.dim });
+            r.cut_right(64.);
+            r.cut_top(12.);
+            ui.text(tr("Game mode"), r.cut_top(22.), 14., 600, c.text);
+            ui.text(st.game_title.as_deref().unwrap_or_else(|| if st.cfg.games.detect { tr("Waiting for a game") } else { tr("Off") }), r.cut_top(23.), 12., 400, c.dim);
+            ui.text(&format!("{} · {}", tr("Power"), st.mode.map(super::quick::mode_name).unwrap_or_else(|| tr("Not available"))), r.cut_top(22.), 12., 400, c.dim);
+            ui.toggle(game, 14., 14., st.cfg.games.detect, tr("Game mode"), Act::Set(std::rc::Rc::new(|cfg| cfg.games.detect ^= true)));
+            let boost = a.cut_top(50.);
+            let label = tr("Prefer performance while playing");
+            ui.text(label, boost.inset(10., 0.), 13., 500, c.text);
+            ui.toggle(boost, 14., 12., st.cfg.games.boost, label, Act::Set(std::rc::Rc::new(|cfg| cfg.games.boost ^= true)));
             return;
         }
         What::Widget(i) => *i,
@@ -104,38 +156,6 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
             top(ui, a, false);
-        }
-        Island::Temperature | Island::Graphics | Island::GpuTemperature => {
-            let mut head = a.cut_top(30.);
-            ui.icon_button(head.cut_right(32.), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar)));
-            ui.text(tr("Performance"), head, 18., 600, c.text);
-            for m in metric_rows(st) {
-                let mut r = a.cut_top(54.);
-                let (glyph, col) = metric_style(m, &c);
-                let name = super::settings::island_name(m);
-                if matches!(m, Island::Cpu | Island::Memory) {
-                    ui.spot(r, name, 10., Act::Open(What::Widget(m)));
-                }
-                ui.glyph(glyph, r.cut_left(26.), 17., col);
-                ui.text(name, r.cut_left(126.), 13., 500, c.text);
-                ui.right(&metric_value(st, m), r.cut_right(74.), 16., 600, c.text);
-                ui.p.chart(r.inset(3., 11.), &history(st, m, 60), 1.7, col, true);
-            }
-            a.cut_top(8.);
-            let game = a.cut_top(96.);
-            ui.card(game);
-            let mut r = game;
-            ui.glyph(g::GAME, r.cut_left(44.), 20., if st.game_title.is_some() { c.good } else { c.dim });
-            r.cut_right(64.);
-            r.cut_top(12.);
-            ui.text(tr("Game mode"), r.cut_top(22.), 14., 600, c.text);
-            ui.text(st.game_title.as_deref().unwrap_or_else(|| if st.cfg.games.detect { tr("Waiting for a game") } else { tr("Off") }), r.cut_top(23.), 12., 400, c.dim);
-            ui.text(&format!("{} · {}", tr("Power"), st.mode.map(super::quick::mode_name).unwrap_or_else(|| tr("Not available"))), r.cut_top(22.), 12., 400, c.dim);
-            ui.toggle(game, 14., 14., st.cfg.games.detect, tr("Game mode"), Act::Set(std::rc::Rc::new(|cfg| cfg.games.detect ^= true)));
-            let boost = a.cut_top(50.);
-            let label = tr("Prefer performance while playing");
-            ui.text(label, boost.inset(10., 0.), 13., 500, c.text);
-            ui.toggle(boost, 14., 12., st.cfg.games.boost, label, Act::Set(std::rc::Rc::new(|cfg| cfg.games.boost ^= true)));
         }
         Island::Network => {
             title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
@@ -691,8 +711,8 @@ fn programs(ui: &mut Ui, mut a: Rect, b: &Basics) {
     }
 }
 
-fn metric_rows(st: &State) -> impl Iterator<Item = Island> + '_ {
-    [Island::Cpu, Island::Memory, Island::Temperature, Island::Graphics, Island::GpuTemperature].into_iter().filter(|i| st.available(*i))
+fn metric_rows(st: &State, owner: Island) -> impl Iterator<Item = Island> + '_ {
+    st.cfg.bar.members(owner).into_iter().filter(|i| st.available(*i))
 }
 
 #[cfg(test)]
@@ -707,6 +727,21 @@ mod tests {
             st.players.push(Player { key, app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
         }
         st
+    }
+
+    #[test]
+    fn performance_follows_only_the_clicked_group() {
+        use Island::*;
+        let mut st = example();
+        st.graphics.push_back(0.42);
+        st.temperatures.push_back(0.64);
+        st.cfg.bar.groups = vec![vec![Temperature, Cpu], vec![Graphics, GpuTemperature]];
+        assert_eq!(metric_rows(&st, Temperature).collect::<Vec<_>>(), [Temperature, Cpu]);
+        assert_eq!(metric_rows(&st, Graphics).collect::<Vec<_>>(), [Graphics]);
+        st.cfg.bar.groups.clear();
+        for i in [Memory, Cpu, Graphics, Temperature] {
+            assert_eq!(metric_rows(&st, i).collect::<Vec<_>>(), [i]);
+        }
     }
 
     #[test]

@@ -224,6 +224,9 @@ pub struct Bar {
 }
 
 impl Bar {
+    pub fn metric_groups(&self) -> Vec<(Island, usize)> {
+        self.order.iter().copied().filter(|i| i.metric() && self.leader(*i) == *i).map(|i| (i, self.members(i).len())).collect()
+    }
     pub fn leader(&self, i: Island) -> Island {
         self.groups.iter().find(|g| g.contains(&i)).and_then(|g| g.iter().find(|x| self.order.contains(x))).copied().unwrap_or(i)
     }
@@ -493,6 +496,13 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
         };
+        // Older bars stored the MiniMonitor entry but had no switches for either GPU sensor.
+        // Migrate only that layout. Never re-enable a metric the user has switched off.
+        if t.get("bar").is_some_and(|b| b.get("groups").is_none() && b.get("order").and_then(|o| o.as_array()).is_some_and(|items| items.iter().any(|i| i.as_str() == Some("cooling")))) {
+            if let Some(at) = c.bar.order.iter().position(|i| *i == Island::Temperature) {
+                c.bar.order.splice(at + 1..at + 1, [Island::Graphics, Island::GpuTemperature]);
+            }
+        }
         c.repair();
         c
     }
@@ -667,6 +677,13 @@ mod performance_tests {
         assert_eq!(b.leader(Graphics), Temperature);
         let saved = toml::to_string(&b).unwrap();
         assert_eq!(toml::from_str::<Bar>(&saved).unwrap(), b);
+    }
+    #[test]
+    fn migrate_gpu_only_on_pre_grouping_bars() {
+        let old = Config::parse("[bar]\norder=['cpu','cooling','memory']");
+        assert_eq!(old.bar.members(Cpu), [Cpu, Memory, Temperature, Graphics, GpuTemperature]);
+        let chosen = Config::parse("[bar]\norder=['cpu','temperature']\ngroups=[['cpu','graphics']]");
+        assert_eq!(chosen.bar.members(Cpu), [Cpu]);
     }
     #[test]
     fn legacy_cooling_is_read_as_temperature() {

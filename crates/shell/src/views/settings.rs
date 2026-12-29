@@ -626,60 +626,142 @@ impl List<'_, '_, '_> {
         let ui = &mut self.ui;
         let bar = &ui.st.cfg.bar;
         let held = ui.st.metric_drag;
-        let leaders: Vec<_> = bar.order.iter().copied().filter(|i| i.metric() && bar.leader(*i) == *i).collect();
-        let mut chips: Vec<_> = leaders.iter().zip(area.columns(leaders.len().max(1), 14.)).map(|(&i, r)| (i, r.inset(0., 13.))).collect();
+        let groups = bar.metric_groups();
+        let mut chips = preview_layout(area, &groups);
         for &(i, r) in &chips {
             let spot = ui.spot(r, island_name(i), 20., Act::Set(Rc::new(move |cfg| cfg.bar.separate(i))));
             spot.metric = Some(i);
             spot.tip = Some(bar.members(i).iter().map(|m| island_name(*m)).collect::<Vec<_>>().join(" · "));
         }
-        let mut target = None;
-        let mut fused = None;
-        if let Some((src, dx, dy)) = held {
-            if let Some(k) = chips.iter().position(|p| p.0 == src) {
-                let (_, r) = chips.remove(k);
-                let moving = r.offset(dx, dy.clamp(-12., 12.));
-                let paint = ui.c.accent;
-                for &(id, b) in &chips {
-                    let distance = (moving.cx() - b.cx()).abs();
-                    let gap = distance - (moving.w + b.w) * 0.5;
-                    if gap < 14. && dy.abs() < 28. {
-                        let strength = ((14. - gap) / 32.).clamp(0., 1.);
-                        target = Some(id);
-                        if b.contains(moving.cx(), moving.cy()) {
-                            fused = Some((src, id));
-                        }
-                        // A narrowing neck between the two round ends while they approach.
-                        if gap > -38. {
-                            let (left, right) = if moving.cx() < b.cx() { (moving, b) } else { (b, moving) };
-                            for step in 0..=32 {
-                                let t = step as f32 / 32.;
-                                let x = (left.right() - 20.) * (1. - t) + (right.x + 20.) * t;
-                                let radius = 19. * (strength + (1. - strength) * (2. * t - 1.).powi(2));
-                                ui.p.circle(x, left.cy() * (1. - t) + right.cy() * t, radius, paint);
-                            }
+        let mut joined = None;
+        let mut bridge = None;
+        let mut tint = None;
+        let mut amount = 0.;
+        if let Some(drag) = held {
+            if let Some(k) = chips.iter().position(|p| p.0 == drag.source) {
+                let (src, origin) = chips.remove(k);
+                let mut moving = origin.offset(drag.dx, drag.dy.clamp(-11., 11.));
+                moving.x = moving.x.clamp(area.x, (area.right() - moving.w).max(area.x));
+                ui.p.stroke(origin, 20., 1., ui.c.accent.alpha(0.35));
+                let gap = |r: Rect| (moving.cx() - r.cx()).abs() - (moving.w + r.w) * 0.5;
+                let near = chips.iter().filter(|(_, r)| gap(*r) < 20. && drag.dy.abs() < 32.).min_by(|a, b| gap(a.1).total_cmp(&gap(b.1)));
+                if let Some((dst, r)) = chips.iter().find(|p| Some(p.0) == drag.over) {
+                    joined = Some((src, *dst));
+                    tint = Some(*dst);
+                    amount = 1.;
+                    // Bulge toward the incoming drop, with space for both sets of glyphs.
+                    let width = (36. * (bar.members(src).len() + bar.members(*dst).len()) as f32 + 16.).max(r.w);
+                    let cx = r.cx() + (moving.cx() - r.cx()).clamp(-12., 12.) * 0.35;
+                    let dest = *dst;
+                    let dest_rect = rect(cx - width * 0.5, r.cy() - 23., width, 46.);
+                    chips.retain(|p| p.0 != dest);
+                    chips.push((dest, dest_rect));
+                } else {
+                    if let Some(&(dst, r)) = near {
+                        let t = ((20. - gap(r)) / 48.).clamp(0., 1.);
+                        let strength = t * t * (3. - 2. * t);
+                        let (left, right) = if moving.cx() < r.cx() { (moving, r) } else { (r, moving) };
+                        if right.x - left.right() > -40. {
+                            bridge = Some((src, dst, left, right, strength));
+                            tint = Some(dst);
+                            amount = (0.35 + strength).min(1.);
                         }
                     }
-                }
-                if fused.is_none() {
                     chips.push((src, moving));
                 }
             }
+        } else if let Some(merge) = &ui.st.metric_merge {
+            let dst = &merge.target;
+            let t = merge.progress();
+            let remaining = (1. - t).powi(3);
+            let wave = (t * std::f32::consts::TAU).cos() * (1. - t).powi(2);
+            let prev = preview_layout(area, &merge.old);
+            for (i, r) in &mut chips {
+                if let Some((_, before)) = prev.iter().find(|p| p.0 == *i) {
+                    *r = r.offset((before.cx() - r.cx()) * remaining, 0.);
+                }
+                if i == dst {
+                    *r = r.inset(7. * wave, -3. * wave);
+                }
+            }
+            tint = Some(*dst);
+            amount = 1. - t;
+        }
+        let accent = ui.c.card.mix(ui.c.accent, amount);
+        for &(i, r) in &chips {
+            if bridge.is_some_and(|(a, b, ..)| i == a || i == b) {
+                continue;
+            }
+            let fill = if tint == Some(i) {
+                accent
+            } else if held.is_some_and(|d| d.source == i) {
+                ui.c.accent
+            } else {
+                ui.c.card
+            };
+            ui.p.fill(r, r.h / 2., fill);
+            ui.p.stroke(r, r.h / 2., 1., ui.c.text.alpha(0.12));
+        }
+        if let Some((_, _, left, right, waist)) = bridge {
+            ui.p.joined_pills(left, right, waist, accent);
         }
         for (i, r) in chips {
-            let active = target == Some(i) || held.is_some_and(|h| h.0 == i);
-            ui.p.fill(r, 20., if active { ui.c.accent } else { ui.c.card });
             let mut members = bar.members(i);
-            if let Some((src, dst)) = fused {
+            if let Some((src, dst)) = joined {
                 if i == dst {
                     members.extend(bar.members(src));
                 }
             }
-            let width = (r.w / members.len() as f32).min(42.);
+            let width = (r.w / members.len() as f32).min(38.);
             for (m, cell) in members.iter().zip(r.center(width * members.len() as f32, r.h).columns(members.len(), 0.)) {
                 let (glyph, col) = super::bar::metric_style(*m, &ui.c);
-                ui.glyph(glyph, cell, 17., if active { ui.c.on_accent } else { col });
+                let fg = if tint == Some(i) {
+                    col.mix(ui.c.on_accent, amount)
+                } else if held.is_some_and(|d| d.source == i) {
+                    ui.c.on_accent
+                } else {
+                    col
+                };
+                ui.glyph(glyph, cell, 18., fg);
             }
         }
+    }
+}
+
+fn preview_layout(area: Rect, groups: &[(Island, usize)]) -> Vec<(Island, Rect)> {
+    let gap = 24.;
+    let width = |count: usize| 32. + 38. * count as f32;
+    let total = groups.iter().map(|(_, n)| width(*n)).sum::<f32>() + gap * groups.len().saturating_sub(1) as f32;
+    let scale = (area.w / total.max(1.)).min(1.);
+    let mut x = area.cx() - total * scale * 0.5;
+    groups
+        .iter()
+        .map(|&(i, n)| {
+            let r = rect(x, area.cy() - 20., width(n) * scale, 40.);
+            x = r.right() + gap * scale;
+            (i, r)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preview_has_a_single_target_per_enabled_group() {
+        use Island::*;
+        let area = rect(0., 0., 500., 66.);
+        let mut b = Bar::default();
+        b.groups.clear();
+        let initial = preview_layout(area, &b.metric_groups());
+        assert_eq!(initial.len(), 5);
+        assert!(initial.windows(2).all(|p| p[0].1.right() < p[1].1.x));
+        b.join(Cpu, Memory);
+        let joined = preview_layout(area, &b.metric_groups());
+        assert_eq!(joined.len(), 4);
+        assert!(joined.iter().all(|(m, _)| *m != Cpu));
+        assert!(joined.iter().find(|(m, _)| *m == Memory).unwrap().1.w > initial[0].1.w);
+        b.separate(Cpu);
+        assert_eq!(preview_layout(area, &b.metric_groups()), initial);
     }
 }

@@ -57,6 +57,7 @@ pub enum Tick {
     Land,
     /// What is being dragged hangs straight again.
     Level,
+    MetricMerge,
     Reveal,
     /// Is the window on the pointer still wanted there?
     Haul,
@@ -523,11 +524,11 @@ impl App {
 
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
-        let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+        let bar = self.visible && self.screens.iter().any(|s| s.side == Side::Here && !self.covered.contains(&s.m.id));
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
             // The empty list and the result only change on user or window events.
             Some(What::Widget(Island::Memory)) if self.st.basics.as_ref().is_some_and(|b| b.targets.is_none()) => None,
-            Some(What::Widget(i)) => Some(*i),
+            Some(What::Widget(i) | What::Performance(i)) => Some(*i),
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Temperature | Island::Graphics | Island::GpuTemperature);
@@ -601,7 +602,7 @@ impl App {
                     Some(What::Widget(i)) => Some(*i),
                     _ => None,
                 };
-                let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+                let bar = self.visible && self.screens.iter().any(|s| s.side == Side::Here && !self.covered.contains(&s.m.id));
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
                 let disk_activity = widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity;
                 // Free space changes slowly, and asking for it goes all the way to the file system.
@@ -609,7 +610,12 @@ impl App {
                 if disks {
                     self.disks_at = Some(Instant::now());
                 }
-                let temperature = widget == Some(Island::Temperature) || bar && self.st.cfg.bar.order.contains(&Island::Temperature);
+                let group = match self.panel() {
+                    Some(What::Performance(i)) => self.st.cfg.bar.members(*i),
+                    _ => Vec::new(),
+                };
+                let needs = |i| group.contains(&i) || bar && self.st.cfg.bar.order.contains(&i);
+                let temperature = needs(Island::Temperature);
                 if temperature && !self.st.pawn_busy {
                     if let Some(reader) = &self.st.pawn {
                         let _ = reader.try_send(());
@@ -619,8 +625,8 @@ impl App {
                     disks,
                     disk_activity,
                     cpu_temperature: temperature && self.st.pawn.is_none(),
-                    graphics: widget == Some(Island::Temperature) || bar && self.st.cfg.bar.order.contains(&Island::Graphics),
-                    gpu_temperature: widget == Some(Island::Temperature) || bar && self.st.cfg.bar.order.contains(&Island::GpuTemperature),
+                    graphics: needs(Island::Graphics),
+                    gpu_temperature: needs(Island::GpuTemperature),
                     processes: match widget {
                         Some(Island::Memory) => match &self.st.basics {
                             None => Some(jobs::Processes::Memory),
@@ -662,6 +668,16 @@ impl App {
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
+            Tick::MetricMerge => {
+                if let Some(merge) = &self.st.metric_merge {
+                    self.dirty |= topic::VIEW;
+                    if self.panel() == Some(&What::Settings(Page::Bar)) && merge.progress() < 1. {
+                        self.after(Tick::MetricMerge, 16);
+                    } else {
+                        self.st.metric_merge = None;
+                    }
+                }
+            }
             Tick::Programs => self.refresh_programs(true),
             Tick::Windows => {
                 self.windows();
@@ -1153,7 +1169,7 @@ impl App {
                         self.dirty |= topic::VIEW;
                     }
                 }
-                if matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Widget(_))) {
+                if matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Widget(_) | What::Performance(_))) {
                     self.dirty |= topic::STATS;
                 }
                 // Painting costs far more than looking, so only what reads differently is painted.
@@ -1732,29 +1748,27 @@ impl App {
             }
         }
         let focused = self.st.wins.iter().find(|w| w.hwnd == front);
-        let exe = focused.map(|w| w.exe.to_lowercase()).unwrap_or_default();
-        let known = !exe.is_empty()
-            && (exe.contains(r"\steamapps\common\")
-                || self.st.cfg.games.exes.iter().any(|e| !e.is_empty() && exe.ends_with(&e.to_lowercase()))
-                || self.st.known_games.contains(&exe)
-                || (!covered.is_empty() && wins::listed_game(&exe)));
-        let front_is_game = !covered.is_empty() && (wins::fullscreen(front).is_some() && known || wins::game_running());
-        let title = if self.screens.iter().any(|s| s.input == foreground) && self.panel().is_some() && self.st.cfg.games.detect && self.st.wins.iter().any(|w| w.hwnd == self.before) {
-            self.st.game_title.clone()
-        } else {
-            focused.filter(|_| self.st.cfg.games.detect && known).map(|w| w.title.clone())
-        };
+        let full = !covered.is_empty() && wins::fullscreen(front).is_some();
+        let known = focused.is_some_and(|w| game_exe(&self.st, &w.exe) || full && wins::listed_game(&w.exe.to_lowercase()));
+        let os_game = !covered.is_empty() && wins::game_running();
+        let front_is_game = full && known || os_game;
+        // The user may open the panel, switch monitors or minimise a running game.
+        // Keep its name while its window exists. Only boost active gameplay.
+        let running = self.st.cfg.games.detect.then(|| running_game(&self.st, front, known || full && os_game)).flatten();
+        let active = running.is_some_and(|w| !w.minimized && (w.hwnd == front || covered.contains(&w.monitor) && wins::fullscreen(w.hwnd).is_some()));
+        let title = running.map(|w| if w.title.is_empty() { util::file_stem(&w.exe) } else { w.title.clone() });
         if title != self.st.game_title {
             self.st.game_title = title;
             self.dirty |= topic::CPU | topic::MEMORY | topic::COOLING | topic::STATS;
         }
-        let boost = self.st.game_title.is_some() && self.st.cfg.games.boost && !self.run.trial;
+        let boost = active && self.st.cfg.games.boost && !self.run.trial;
         if boost != self.st.boosting {
             self.st.boosting = boost;
             let _ = self.to.power.send(power::Pick::Game(boost));
         }
         let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
         let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
+        let was_game = self.game;
         if game != self.game {
             self.game = game;
             if game {
@@ -1763,10 +1777,14 @@ impl App {
             } else {
                 self.take_over();
             }
-            for s in &self.screens {
-                s.vanish(game);
-            }
             self.dirty |= topic::CLOCK;
+        }
+        // Only the monitor occupied by the game should lose its input window.
+        for s in &self.screens {
+            let hide = game && covered.contains(&s.m.id);
+            if hide != (was_game && self.covered.contains(&s.m.id)) {
+                s.vanish(hide);
+            }
         }
         if let Some(m) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
@@ -1918,7 +1936,8 @@ impl App {
             None => self.here(),
         });
         let island = match &what {
-            What::Widget(i) => *i,
+            What::Performance(i) => *i,
+            What::Widget(i) => self.st.cfg.bar.leader(*i),
             What::Weather | What::Quick(_) => Island::Status,
             What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
             What::Windows(_) => Island::Apps,
@@ -2025,8 +2044,8 @@ impl App {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Temperature | Island::Graphics | Island::GpuTemperature) => {
-                if matches!(w, What::Widget(Island::Temperature)) {
+            What::Performance(_) | What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
+                if matches!(w, What::Performance(_)) {
                     let _ = self.to.power.send(power::Pick::Refresh);
                 }
                 self.st.top.clear();
@@ -2077,7 +2096,7 @@ impl App {
             }
         }
         self.before = 0;
-        if self.game {
+        if self.game && self.covered.contains(&p.monitor) {
             if let Some(screen) = self.screen(p.monitor) {
                 screen.vanish(true);
             }
@@ -2561,6 +2580,22 @@ impl App {
     }
 }
 
+fn game_exe(st: &State, path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let exe = path.to_lowercase();
+    exe.contains(r"\steamapps\common\") || st.known_games.contains(&exe) || st.cfg.games.exes.iter().any(|e| !e.is_empty() && exe.ends_with(&e.to_lowercase()))
+}
+
+fn running_game(st: &State, front: isize, recognized: bool) -> Option<&wins::Win> {
+    let focused = st.wins.iter().find(|w| w.hwnd == front);
+    if recognized && focused.is_some() {
+        return focused;
+    }
+    st.wins.iter().filter(|w| game_exe(st, &w.exe)).min_by_key(|w| (w.minimized, w.hwnd != front))
+}
+
 /// Whether Smooth should step aside for a game.
 /// While already stepped aside, keep hands off as long as a native Windows shell overlay (Start
 /// menu, Search, Task View) holds foreground focus so a second `Win` press closes the native menu
@@ -2610,6 +2645,20 @@ fn look_again(code: u32, known: bool, open: bool) -> u64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn running_game_survives_focus_changes_but_not_exit() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let window = |hwnd, exe: &str| wins::Win { hwnd, exe: exe.into(), title: String::new(), aumid: String::new(), pid: 1, minimized: false, monitor: 1 };
+        st.wins = vec![window(1, r"C:\Apps\Browser.exe"), window(2, r"D:\Steam\SteamApps\Common\Example\Game.exe")];
+        assert_eq!(running_game(&st, 1, false).unwrap().hwnd, 2);
+        st.wins[1].minimized = true;
+        assert_eq!(running_game(&st, 99, false).unwrap().hwnd, 2);
+        st.wins.pop();
+        assert!(running_game(&st, 1, false).is_none());
+        st.known_games.insert(r"c:\apps\browser.exe".into());
+        assert_eq!(running_game(&st, 99, false).unwrap().hwnd, 1);
+    }
     #[test]
     fn a_title_that_moves_does_not_keep_us_busy() {
         assert_eq!(look_again(6, true, false), 1000);

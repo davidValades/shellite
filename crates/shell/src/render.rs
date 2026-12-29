@@ -242,15 +242,22 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Settings(Page::Bar)
         }
         "performance-merge" => {
+            st.cfg.bar.order.extend([Island::Graphics, Island::GpuTemperature]);
             st.cfg.bar.groups.clear();
-            st.metric_drag = Some((Island::Cpu, 12., 0.));
+            st.metric_drag = Some(MetricDrag { source: Island::Cpu, dx: 22., dy: -3., over: None });
             What::Settings(Page::Bar)
         }
+        "performance-single" => {
+            st.cfg.bar.groups.clear();
+            What::Performance(Island::Graphics)
+        }
         "performance" => {
+            st.cfg.bar.order.extend([Island::Graphics, Island::GpuTemperature]);
+            st.gpu_temperatures = (0..60).map(|i| 0.68 + 0.03 * (i as f32 * 0.4).cos()).collect();
             st.game_title = Some("Hollow Knight: Silksong".into());
             st.mode = Some(os::power::Mode::Performance);
             st.cfg.games.boost = true;
-            What::Widget(Island::Temperature)
+            What::Performance(Island::Cpu)
         }
         "about" => {
             st.update = new_version(true);

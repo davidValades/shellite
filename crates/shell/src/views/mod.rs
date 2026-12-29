@@ -54,7 +54,6 @@ pub mod topic {
 
 /// What a surface is called, for those who cannot see it.
 pub fn title(st: &State, w: &What) -> String {
-    use smooth_core::config::Island;
     use smooth_core::i18n::tr;
     match w {
         What::Home => tr("Home").into(),
@@ -73,7 +72,8 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
-        What::Widget(Island::Temperature | Island::Graphics | Island::GpuTemperature) => tr("Performance").into(),
+        What::Performance(i) if st.cfg.bar.members(*i).len() == 1 => settings::island_name(*i).into(),
+        What::Performance(_) => tr("Performance").into(),
         What::Island(i) if i.metric() && st.cfg.bar.members(*i).len() > 1 => tr("Performance").into(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
         What::Toast => tr("Notifications").into(),
@@ -96,7 +96,7 @@ pub fn topics(st: &State, w: &What) -> u32 {
         What::Island(I::Network) => NETWORK,
         What::Island(I::Temperature | I::Graphics | I::GpuTemperature) => COOLING,
         What::Widget(I::Memory) if st.basics.is_some() => PROGRAMS | ICONS,
-        What::Widget(I::Memory | I::Cpu | I::Disk | I::Network | I::Temperature | I::Graphics | I::GpuTemperature) => STATS | ICONS | POWER,
+        What::Performance(_) | What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS | POWER,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
@@ -184,7 +184,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Update => update::size(st, sh, ctx),
         What::Switcher => switcher::size(st, ctx),
         What::Quick(q) => quick::size(st, ctx, *q),
-        What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
+        What::Performance(_) | What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, ctx, m),
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
@@ -210,7 +210,7 @@ pub fn radius(w: &What, h: f32) -> f32 {
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
-        What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
+        What::Performance(_) | What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
         _ => 28.0,
     }
 }
@@ -227,7 +227,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Update => update::draw(ui),
         What::Switcher => switcher::draw(ui),
         What::Quick(q) => quick::draw(ui, *q),
-        What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
+        What::Performance(_) | What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),
         What::Tip(t) => {
             let mut a = ui.p.area();
@@ -251,7 +251,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),
-        What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
+        What::Performance(_) | What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
         _ => {}
     }
 }

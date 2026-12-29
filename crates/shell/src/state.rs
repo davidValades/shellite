@@ -21,6 +21,25 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy)]
+pub struct MetricDrag {
+    pub source: Island,
+    pub dx: f32,
+    pub dy: f32,
+    pub over: Option<Island>,
+}
+
+pub struct MetricMerge {
+    pub target: Island,
+    pub start: Instant,
+    pub old: Vec<(Island, usize)>,
+}
+impl MetricMerge {
+    pub fn progress(&self) -> f32 {
+        (self.start.elapsed().as_secs_f32() / 0.26).min(1.)
+    }
+}
+
 /// Something that can be shown in a piece of glass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
@@ -38,6 +57,7 @@ pub enum What {
     Switcher,
     Quick(Quick),
     Widget(Island),
+    Performance(Island),
     Weather,
     /// The windows of one app.
     Windows(String),
@@ -413,7 +433,8 @@ pub struct State {
     pub pawn_value: Option<f32>,
     pub game_title: Option<String>,
     pub boosting: bool,
-    pub metric_drag: Option<(Island, f32, f32)>,
+    pub metric_drag: Option<MetricDrag>,
+    pub metric_merge: Option<MetricMerge>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -519,6 +540,7 @@ impl State {
             game_title: None,
             boosting: false,
             metric_drag: None,
+            metric_merge: None,
             notes: vec![],
             notes_denied: false,
             toast: None,

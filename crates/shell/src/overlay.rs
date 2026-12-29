@@ -426,6 +426,11 @@ impl Overlay {
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
+                What::Performance(i) | What::Widget(i) if i.metric() => {
+                    let owner = st.cfg.bar.leader(*i);
+                    let from = places.iter().find(|(kind, _)| *kind == owner).map_or(p.from, |(_, r)| *r);
+                    layout::above(st, cx.ctx, from, s, 10.)
+                }
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
