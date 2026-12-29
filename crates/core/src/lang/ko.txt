@@ -365,6 +365,7 @@ Refreshes every half hour = 30분마다 새로 고칩니다.
 Add a calendar = 캘린더 추가
 Private .ics address from Google, Outlook or Apple = Google, Outlook 또는 Apple의 비공개 .ics 주소
 Accounts = 계정
+Account order = 계정 순서
 Shows public contributions of this user = 이 사용자의 공개 기여 내역을 표시합니다.
 User name = 사용자 이름
 Connected: limits update while you use it = 연결됨. 사용 중에 한도가 업데이트됩니다.

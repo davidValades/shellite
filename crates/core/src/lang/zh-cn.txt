@@ -366,6 +366,7 @@ Refreshes every half hour = 每半小时刷新一次
 Add a calendar = 添加日历
 Private .ics address from Google, Outlook or Apple = Google、Outlook 或 Apple 的私密 .ics 地址
 Accounts = 账户
+Account order = 账户顺序
 Shows public contributions of this user = 显示该用户的公开贡献记录
 User name = 用户名
 Connected: limits update while you use it = 已连接，使用时自动更新额度

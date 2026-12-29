@@ -364,6 +364,7 @@ Refreshes every half hour = Félóránként frissül
 Add a calendar = Naptár hozzáadása
 Private .ics address from Google, Outlook or Apple = Privát .ics-cím a Google-től, az Outlooktól vagy az Apple-től
 Accounts = Fiókok
+Account order = Fiókok sorrendje
 Shows public contributions of this user = Ennek a felhasználónak a nyilvános hozzájárulásait mutatja
 User name = Felhasználónév
 Connected: limits update while you use it = Csatlakozva: a korlátok használat közben frissülnek

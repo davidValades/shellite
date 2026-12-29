@@ -366,6 +366,7 @@ Refreshes every half hour = 每半小時更新一次
 Add a calendar = 新增行事曆
 Private .ics address from Google, Outlook or Apple = Google、Outlook 或 Apple 提供的私人 .ics 網址
 Accounts = 帳號
+Account order = 帳號順序
 Shows public contributions of this user = 顯示這位使用者的公開貢獻
 User name = 使用者名稱
 Connected: limits update while you use it = 已連線：使用時會更新額度

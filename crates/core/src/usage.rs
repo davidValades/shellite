@@ -85,20 +85,41 @@ impl Plan {
     }
 }
 
+/// Indices of plans in saved order; accounts without an entry follow in discovery order.
+pub fn ordered(cfg: &Ai, plans: &[Plan]) -> Vec<usize> {
+    let mut order: Vec<_> = (0..plans.len()).collect();
+    order.sort_by_key(|&i| (cfg.account_order.iter().position(|id| id == &plans[i].id).unwrap_or(cfg.account_order.len()), i));
+    order
+}
+
+/// Swap visible neighbours while retaining the slots of temporarily unavailable accounts.
+pub fn swap_accounts(cfg: &mut Ai, ids: &[String], a: usize, b: usize) {
+    let mut order = Vec::new();
+    for id in cfg.account_order.iter().chain(ids) {
+        if !order.contains(id) {
+            order.push(id.clone());
+        }
+    }
+    let slot = |i: usize| order.iter().position(|id| id == &ids[i]).unwrap();
+    let (a, b) = (slot(a), slot(b));
+    order.swap(a, b);
+    cfg.account_order = order;
+}
+
 /// Where each account is shown. Unless told otherwise, the first account of each of the first three
 /// services is on the bar.
 pub fn seats(cfg: &Ai, plans: &[Plan]) -> Vec<Seat> {
     let mut makers: Vec<&str> = vec![];
-    plans
-        .iter()
-        .map(|p| {
-            let first = !makers.contains(&p.maker.as_str());
-            if first {
-                makers.push(&p.maker);
-            }
-            cfg.accounts.get(&p.id).copied().unwrap_or(if first && makers.len() <= 3 { Seat::Bar } else { Seat::Panel })
-        })
-        .collect()
+    let mut result = vec![Seat::Panel; plans.len()];
+    for i in ordered(cfg, plans) {
+        let p = &plans[i];
+        let first = makers.len() < 3 && !makers.contains(&p.maker.as_str());
+        if first {
+            makers.push(&p.maker);
+        }
+        result[i] = cfg.accounts.get(&p.id).copied().unwrap_or(if first { Seat::Bar } else { Seat::Panel });
+    }
+    result
 }
 
 /// The same account can be read in more than one way: keep the newest numbers, in the order of first sight. When a limit starts over is
@@ -423,6 +444,18 @@ mod tests {
         assert_eq!(seats(&cfg, &all), [Seat::Bar, Seat::Panel, Seat::Bar, Seat::Bar, Seat::Panel]);
         cfg.accounts = [("a".to_string(), Seat::Hidden), ("a2".to_string(), Seat::Bar)].into();
         assert_eq!(seats(&cfg, &all)[..2], [Seat::Hidden, Seat::Bar]);
+    }
+    #[test]
+    fn account_order_moves_accounts_and_controls_default_bar_seats() {
+        let p = |id: &str, maker: &str| Plan { id: id.into(), maker: maker.into(), ..Default::default() };
+        let all = [p("a", "A"), p("b", "B"), p("c", "C"), p("d", "D")];
+        let mut cfg = Ai { account_order: vec!["d".into(), "b".into(), "missing".into(), "d".into()], ..Default::default() };
+        assert_eq!(ordered(&cfg, &all), [3, 1, 0, 2]);
+        assert_eq!(seats(&cfg, &all), [Seat::Bar, Seat::Bar, Seat::Panel, Seat::Bar]);
+        let ids: Vec<_> = ordered(&cfg, &all).iter().map(|&i| all[i].id.clone()).collect();
+        swap_accounts(&mut cfg, &ids, 1, 2);
+        assert_eq!(cfg.account_order, ["d", "a", "missing", "b", "c"]);
+        assert_eq!(ordered(&cfg, &all), [3, 0, 1, 2]);
     }
     #[test]
     fn predicts() {

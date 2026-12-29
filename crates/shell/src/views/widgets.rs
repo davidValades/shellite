@@ -335,7 +335,8 @@ pub fn window_name(w: &Window) -> String {
 }
 /// The accounts of the panel.
 fn plans(st: &State) -> impl Iterator<Item = &Plan> {
-    st.accounts.iter().zip(seats(&st.cfg.ai, &st.accounts)).filter(|x| x.1 != Seat::Hidden).map(|x| x.0)
+    let seats = seats(&st.cfg.ai, &st.accounts);
+    smooth_core::usage::ordered(&st.cfg.ai, &st.accounts).into_iter().filter(move |&i| seats[i] != Seat::Hidden).map(move |i| &st.accounts[i])
 }
 const HEAD: f32 = 30.0;
 const LIMIT: f32 = 44.0;

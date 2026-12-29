@@ -363,6 +363,7 @@ Refreshes every half hour = Обновляется каждые полчаса
 Add a calendar = Добавить календарь
 Private .ics address from Google, Outlook or Apple = Закрытая ссылка .ics из Google, Outlook или Apple
 Accounts = Аккаунты
+Account order = Порядок аккаунтов
 Shows public contributions of this user = Показывает публичную активность этого пользователя
 User name = Имя пользователя
 Connected: limits update while you use it = Подключено: лимиты обновляются во время работы

@@ -366,6 +366,7 @@ Refreshes every half hour = Yarım saatte bir yenilenir
 Add a calendar = Takvim ekle
 Private .ics address from Google, Outlook or Apple = Google, Outlook veya Apple’dan özel .ics adresi
 Accounts = Hesaplar
+Account order = Hesap sırası
 Shows public contributions of this user = Bu kullanıcının herkese açık katkılarını gösterir
 User name = Kullanıcı adı
 Connected: limits update while you use it = Bağlı: kullandıkça limitler güncellenir

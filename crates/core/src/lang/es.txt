@@ -366,6 +366,7 @@ Refreshes every half hour = Se actualiza cada media hora
 Add a calendar = Añadir un calendario
 Private .ics address from Google, Outlook or Apple = Dirección .ics privada de Google, Outlook o Apple
 Accounts = Cuentas
+Account order = Orden de las cuentas
 Shows public contributions of this user = Muestra las contribuciones públicas de este usuario
 User name = Nombre de usuario
 Connected: limits update while you use it = Conectado: los límites se actualizan mientras lo usas

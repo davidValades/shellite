@@ -366,6 +366,7 @@ Refreshes every half hour = 30分ごとに更新
 Add a calendar = カレンダーを追加
 Private .ics address from Google, Outlook or Apple = Google、Outlook、Appleの非公開.icsアドレス
 Accounts = アカウント
+Account order = アカウントの順序
 Shows public contributions of this user = このユーザーの公開コントリビューションを表示します
 User name = ユーザー名
 Connected: limits update while you use it = 接続済み: 使用中に残量が更新されます

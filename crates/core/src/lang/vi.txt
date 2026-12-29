@@ -367,6 +367,7 @@ Refreshes every half hour = Cập nhật mỗi nửa giờ
 Add a calendar = Thêm lịch
 Private .ics address from Google, Outlook or Apple = Địa chỉ .ics riêng tư từ Google, Outlook hoặc Apple
 Accounts = Tài khoản
+Account order = Thứ tự tài khoản
 Shows public contributions of this user = Hiển thị đóng góp công khai của người dùng này
 User name = Tên người dùng
 Connected: limits update while you use it = Đã kết nối: giới hạn được cập nhật khi bạn sử dụng

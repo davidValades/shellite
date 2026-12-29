@@ -7,7 +7,7 @@ use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
-use smooth_core::usage::seats;
+use smooth_core::usage::{ordered, seats};
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
@@ -128,14 +128,18 @@ impl List<'_, '_, '_> {
         self.choose(title, sub, &items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect::<Vec<_>>());
     }
     fn choose(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)]) {
+        self.choice_row(title, sub, items, 0.0);
+    }
+    fn choice_row(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)], extra: f32) -> Option<Rect> {
         let w = items.iter().map(|i| self.ui.p.measure(&i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
         let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
-        let Some(q) = self.row(title, sub, w) else { return };
+        let q = self.row(title, sub, w + extra)?;
         let r = rect(q.right() - w, q.cy() - 17.0, w, 34.0);
         let from = self.ui.out.spots.len();
         self.ui.segments(r, items);
         // Whoever cannot see the row hears which one it is.
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
+        Some(rect(q.x, q.y, q.w - w - 6.0, q.h))
     }
     /// A choice among many, which opens as a menu under the pointer.
     fn select(&mut self, title: &str, sub: &str, label: &str, widest: f32, menu: Menu) {
@@ -150,6 +154,18 @@ impl List<'_, '_, '_> {
         if let Some(q) = self.row(title, sub, w) {
             self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail =
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
+        }
+    }
+    fn account_order(&mut self, q: Rect, title: &str, index: usize, ids: &Rc<Vec<String>>) {
+        let action = |to: usize| {
+            let ids = ids.clone();
+            Act::Set(Rc::new(move |c: &mut Config| smooth_core::usage::swap_accounts(&mut c.ai, &ids, index, to)))
+        };
+        if index > 0 {
+            self.ui.icon_button(rect(q.right() - 56.0, q.cy() - 13.0, 24.0, 26.0), g::UP, &format!("{}: {title}", tr("Earlier")), action(index - 1));
+        }
+        if index + 1 < ids.len() {
+            self.ui.icon_button(rect(q.right() - 26.0, q.cy() - 13.0, 24.0, 26.0), g::DOWN, &format!("{}: {title}", tr("Later")), action(index + 1));
         }
     }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
@@ -420,8 +436,13 @@ fn rows(l: &mut List, p: Page) {
             l.field(tr("Something else"), tr("A JSON file or an https:// address"), Field::Limits, "C:\\…\\limits.json");
             l.button(tr("Example of such a file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into()));
             if !st.accounts.is_empty() {
-                l.section(tr("Accounts"));
-                for (p, seat) in st.accounts.iter().zip(seats(&cfg.ai, &st.accounts)) {
+                l.section(tr("Account order"));
+                let account_order = ordered(&cfg.ai, &st.accounts);
+                let account_ids = Rc::new(account_order.iter().map(|&i| st.accounts[i].id.clone()).collect::<Vec<_>>());
+                let account_seats = seats(&cfg.ai, &st.accounts);
+                for (index, &i) in account_order.iter().enumerate() {
+                    let p = &st.accounts[i];
+                    let seat = account_seats[i];
                     let used = p.main(cfg.ai.number, utc(st)).map_or(String::new(), |w| limit(&cfg.ai, w.used));
                     let sub = if p.maker == p.name { used } else { format!("{}, {used}", p.maker) };
                     let to = |s: Seat| -> Change {
@@ -430,7 +451,11 @@ fn rows(l: &mut List, p: Page) {
                             c.ai.accounts.insert(id.clone(), s);
                         })
                     };
-                    l.pick(&p.name, &sub, &[(tr("On the bar"), Seat::Bar), (tr("In the panel"), Seat::Panel), (tr("Hidden"), Seat::Hidden)].map(|(n, s)| (n, seat == s, to(s))));
+                    let items = [(tr("On the bar"), Seat::Bar), (tr("In the panel"), Seat::Panel), (tr("Hidden"), Seat::Hidden)].map(|(n, s)| (n.to_string(), seat == s, Act::Set(to(s))));
+                    let extra = if account_ids.len() > 1 { 62.0 } else { 0.0 };
+                    if let Some(q) = l.choice_row(&p.name, &sub, &items, extra) {
+                        l.account_order(q, &p.name, index, &account_ids);
+                    }
                 }
             }
             l.section(tr("On the bar"));

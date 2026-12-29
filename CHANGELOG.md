@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.2.8
+
+### AI limits
+
+- Use the arrows next to each account in Settings → AI limits to change the order on the bar and in the panel. Shellite remembers the order when you restart.
+
 ## 0.2.7
 
 ### Open and Save As
