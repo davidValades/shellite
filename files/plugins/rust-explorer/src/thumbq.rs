@@ -17,7 +17,7 @@ pub(crate) struct Queue { waiting: Mutex<Waiting>, more: Condvar }
 pub(crate) static THUMBS: Queue = Queue::new();
 
 /// How many rows it is from the screen to `row`.
-fn away(row: usize, (first, last): (usize, usize)) -> usize { first.saturating_sub(row).max(row.saturating_sub(last)) }
+pub(crate) fn away(row: usize, (first, last): (usize, usize)) -> usize { first.saturating_sub(row).max(row.saturating_sub(last)) }
 
 /// Rows on one screen; `neighbours` reach as far.
 fn page((first, last): (usize, usize)) -> usize { last.saturating_sub(first) + 1 }
@@ -40,8 +40,8 @@ impl Queue {
         self.more.notify_all(); // rows that were too far away may be near now
     }
 
-    /// How far row `row` is from those on screen.
-    pub fn away(&self, row: usize) -> usize { away(row, self.waiting.lock().unwrap_or_else(|e| e.into_inner()).view) }
+    /// Copy the visible range once, leaving the queue free while looking for an eviction candidate.
+    pub fn view(&self) -> (usize, usize) { self.waiting.lock().unwrap_or_else(|e| e.into_inner()).view }
 
     /// It is not known which rows are on screen now: every picture asked for is made.
     pub fn look_anywhere(&self) {
@@ -98,7 +98,7 @@ mod tests {
         });
         q.look_at(10, 11, true);
         assert_eq!(order(&q, 93)[0].0, 11, "all of them, still the ones on screen first");
-        assert_eq!(q.away(20), 9);
+        assert_eq!(away(20, q.view()), 9);
     }
 
     #[test]

@@ -1,9 +1,15 @@
 //! Shared by both workspaces. The offline generator in tools/icons emits
-//! a little-endian frame index followed by deduplicated 4-bit alpha masks.
+//! a little-endian block index followed by losslessly compressed 4-bit masks.
+use std::cell::RefCell;
+use std::sync::OnceLock;
+
+// A path relative to this file, so the file manager can include it too.
+#[path = "inflate.rs"]
+mod inflate;
+
 const DATA: &[u8] = include_bytes!("icons.bin");
 pub const SIDE: usize = 40;
 pub const STEPS: usize = 18;
-#[cfg(test)]
 const COUNT: usize = 125;
 const MASK: usize = SIDE * SIDE / 2;
 
@@ -151,25 +157,24 @@ impl Icon {
         }
     }
 
-    /// Unpack only this frame. Each record skips transparent bytes and
-    /// copies a run of packed alpha pairs. All input is built into the binary.
+    /// The bar only needs block zero until the first hover. Keep just the
+    /// most recent gesture per drawing thread, even after visiting every icon.
     pub fn mask(self, frame: usize) -> [u8; MASK] {
-        assert!(frame <= STEPS);
-        let entry = ((self.0 - 1) * (STEPS + 1) + frame) * 4;
-        let mut src = u32::from_le_bytes(DATA[entry..entry + 4].try_into().unwrap()) as usize;
-        let mut dst = [0; MASK];
-        let mut pos = 0;
-        while pos < MASK {
-            let skip = DATA[src] as usize;
-            let len = DATA[src + 1] as usize;
-            debug_assert!(skip + len > 0);
-            src += 2;
-            pos += skip;
-            dst[pos..pos + len].copy_from_slice(&DATA[src..src + len]);
-            src += len;
-            pos += len;
+        static REST: OnceLock<Vec<u8>> = OnceLock::new();
+        thread_local! {
+            static LAST: RefCell<(usize, Vec<u8>)> = const { RefCell::new((0, Vec::new())) };
         }
-        dst
+        let extract = |bytes: &[u8], i: usize| bytes[i * MASK..(i + 1) * MASK].try_into().unwrap();
+        if frame == 0 {
+            return extract(REST.get_or_init(|| unpack(0, COUNT)), self.0 - 1);
+        }
+        LAST.with_borrow_mut(|(id, masks)| {
+            if *id != self.0 {
+                *masks = unpack(self.0, STEPS);
+                *id = self.0;
+            }
+            extract(masks, frame - 1)
+        })
     }
 
     pub fn pixels(self, frame: usize, [b, g, r, a]: [u8; 4], dst: &mut [u8]) {
@@ -181,6 +186,11 @@ impl Icon {
             }
         }
     }
+}
+
+fn unpack(block: usize, frames: usize) -> Vec<u8> {
+    let offset = |i: usize| u32::from_le_bytes(DATA[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
+    inflate::inflate(&DATA[offset(block)..offset(block + 1)], frames * MASK).unwrap()
 }
 
 #[cfg(test)]

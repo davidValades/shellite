@@ -1,7 +1,7 @@
 //! Notifications that other apps show.
 use crate::sqlite::Db;
 use crate::Post;
-use smooth_core::looks::Looks;
+use smooth_core::looks::{Looks, NotificationPoll};
 use smooth_core::toast::{face, lines, link, Face};
 use std::collections::HashSet;
 use std::ffi::CStr;
@@ -137,10 +137,16 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         // Still to be done, if the look right after it fails.
         let (mut cleared, mut forced) = (false, false);
         let mut looks = Looks::default();
+        let mut fallback = NotificationPoll::default();
+        let mut listener_only = false;
         loop {
             // The change event only works for packaged apps, so look every now and then. Every notification
             // there is costs several calls into another process, so ask first whether anything was written.
-            match rx.recv_timeout(Duration::from_millis(1500)) {
+            let command = rx.recv_timeout(Duration::from_millis(1500));
+            if command.is_ok() {
+                fallback.reset();
+            }
+            match command {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);
                     gone.insert(id);
@@ -157,8 +163,14 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 Err(_) => break,
             }
             // Before the look: what is written during it counts for the next one.
-            if !looks.due(stamp()) {
+            let mark = stamp();
+            if !fallback.due(mark.is_some()) || !looks.due(mark) {
                 continue;
+            }
+            if listener_only && mark.is_some() {
+                // Refresh even with the same IDs: the database supplies faces and links.
+                listener_only = false;
+                forced = true;
             }
             if !allowed(l.GetAccessStatus()) {
                 looks.again();
@@ -172,16 +184,25 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
             still_gone(&mut gone, &ids, cleared);
             cleared = false;
             if !forced && seen.is_some() && ids.len() == looked.len() && ids.iter().all(|i| looked.contains(i)) {
+                if mark.is_none() {
+                    fallback.unchanged();
+                }
                 continue;
             }
+            fallback.reset();
             let mut now = match read(&ids, &last) {
                 Some(v) => v,
-                None if late < 5 => {
+                None if !listener_only && late < 5 => {
                     late += 1;
                     looks.again();
                     continue;
                 }
-                None => list.into_iter().filter_map(|n| ask(&n).ok()).collect(),
+                None => {
+                    // Once the database is known to be absent, don't add five more
+                    // retries to every new notification. Keep retrying transient failures.
+                    listener_only = mark.is_none();
+                    list.into_iter().filter_map(|n| ask(&n).ok()).collect()
+                }
             };
             // One that is not written down yet is there the next time. If it never is, that is that.
             late = if now.len() < ids.len() && late < 5 { late + 1 } else { 0 };

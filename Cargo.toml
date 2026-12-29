@@ -58,7 +58,7 @@ features = [
 [profile.release]
 lto = "fat"
 codegen-units = 1
-opt-level = "s"
+opt-level = "z"
 panic = "unwind"
 strip = true
 

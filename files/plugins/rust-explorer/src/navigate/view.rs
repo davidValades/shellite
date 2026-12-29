@@ -24,7 +24,7 @@ pub(crate) fn apply_folder_view(size: i32, thumbs: bool) {
         THUMB_PX.store(px, Relaxed);
         unsafe {
             // Fresh handles force SysListView32 to drop its cached icon size (#1111), and resizing empties both lists.
-            let new_himl = replace_normal_imagelist(main_list, himl, px, px);
+            let new_himl = if himl != 0 { replace_normal_imagelist(main_list, himl, px, px) } else { 0 };
             let new_ghiml = if ghiml != 0 { replace_normal_imagelist(glist, ghiml, px, px + ui::sc(GROUP_HEAD_PAD)) } else { 0 };
             ST.with_borrow_mut(|st| { st.himl = new_himl; st.ghiml = new_ghiml; });
         }
@@ -114,7 +114,7 @@ fn repitch_details(list: HWND) {
 /// `LVM_SETIMAGELIST` can leave `SysListView32`'s cached icon size stale, clipping zoomed icons (#1111).
 pub(crate) unsafe fn replace_normal_imagelist(list: HWND, old: isize, w: i32, h: i32) -> isize {
     unsafe {
-        let new = ImageList_Create(w, h, ILC_COLOR32, 64, 64) as isize;
+        let new = ImageList_Create(w, h, ILC_COLOR32, 4, 32) as isize;
         if new == 0 {
             if old != 0 {
                 ImageList_SetIconSize(old as _, w, h);
@@ -141,7 +141,7 @@ pub(crate) fn set_thumb_size(h: HWND, size: i32) {
         THUMB_PX.store(px, Relaxed);
         unsafe {
             // Fresh handles force SysListView32 to drop its cached icon size (#1111), and resizing empties both lists.
-            let new_himl = replace_normal_imagelist(main_list, himl, px, px);
+            let new_himl = if himl != 0 { replace_normal_imagelist(main_list, himl, px, px) } else { 0 };
             let new_ghiml = if ghiml != 0 { replace_normal_imagelist(glist, ghiml, px, px + ui::sc(GROUP_HEAD_PAD)) } else { 0 };
             ST.with_borrow_mut(|st| { st.himl = new_himl; st.ghiml = new_ghiml; });
         }

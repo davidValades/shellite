@@ -37,12 +37,75 @@ impl<M: PartialEq> Looks<M> {
     }
 }
 
+/// Only the notification listener can confirm that a missing mark still
+/// yielded the same list. Keep checking for the mark on every 1.5 s turn.
+#[derive(Default)]
+pub struct NotificationPoll {
+    interval: u8,
+    remaining: u8,
+}
+
+impl NotificationPoll {
+    pub fn due(&mut self, has_mark: bool) -> bool {
+        if has_mark {
+            self.reset();
+        } else if self.remaining > 0 {
+            self.remaining -= 1;
+            return false;
+        }
+        true
+    }
+
+    /// After matching the previous list, wait two turns, then at most four.
+    pub fn unchanged(&mut self) {
+        self.interval = (self.interval.max(1) * 2).min(4);
+        self.remaining = self.interval - 1;
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn turns(l: &mut Looks<u32>, mark: Option<u32>, n: usize) -> usize {
         (0..n).filter(|_| l.due(mark)).count()
     }
+    #[test]
+    fn notification_fallback_only_slows_after_confirming_an_unchanged_list() {
+        let mut poll = NotificationPoll::default();
+        assert!(poll.due(false));
+        assert!(poll.due(false));
+        for turns in [2, 4, 4, 4] {
+            poll.unchanged();
+            for _ in 1..turns {
+                assert!(!poll.due(false));
+            }
+            assert!(poll.due(false));
+        }
+    }
+
+    #[test]
+    fn notification_commands_changes_and_recovery_interrupt_the_wait() {
+        for recovered in [false, true] {
+            let mut poll = NotificationPoll::default();
+            poll.unchanged();
+            poll.unchanged();
+            assert!(!poll.due(false));
+            if recovered {
+                assert!(poll.due(true));
+            } else {
+                poll.reset();
+            }
+            assert!(poll.due(false));
+            poll.unchanged();
+            assert!(!poll.due(false));
+            assert!(poll.due(false));
+        }
+    }
+
     #[test]
     fn nothing_new_is_not_looked_at() {
         let mut l = Looks::default();

@@ -60,7 +60,7 @@ fn use_console() {
 }
 
 #[cfg(temperature_package)]
-const READER: &[u8] = include_bytes!(env!("SHELLITE_TEMPERATURE_EXE"));
+const READER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reader.z"));
 #[cfg(not(temperature_package))]
 const READER: &[u8] = &[];
 
@@ -69,7 +69,12 @@ fn main() {
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
     if matches!(first, "--install-temperature" | "--remove-temperature") {
-        let result = if first == "--install-temperature" { smooth_platform::thermal_setup::install(READER) } else { smooth_platform::thermal_setup::remove() };
+        let result = if first == "--install-temperature" {
+            // Validate the packaged reader before touching the service directory.
+            smooth_core::pack::inflate(READER).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData)).and_then(|bytes| smooth_platform::thermal_setup::install(&bytes))
+        } else {
+            smooth_platform::thermal_setup::remove()
+        };
         std::process::exit(result.err().map_or(0, |e| e.raw_os_error().unwrap_or(1)))
     }
     if first == "--probe-temperature" {
@@ -186,6 +191,10 @@ fn run(trial: bool) {
         let text = format!("{} {}\n{p}\n{}\n", smooth_core::APP, env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
         let _ = std::fs::write(util::data_dir().join("crash.txt"), text);
         before(p);
+        if cfg!(panic = "abort") {
+            taskbar::give_back(PATIENCE);
+            std::process::exit(guard::PANIC as i32);
+        }
     }));
     match std::panic::catch_unwind(|| app::start(how)) {
         Ok(Ok(())) => {}

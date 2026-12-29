@@ -122,8 +122,12 @@ pub(crate) fn keep(fresh: &mut [Row]) {
 pub(crate) fn release(places: Vec<i32>) { FREE.with_borrow_mut(|f| f.extend(places)); }
 
 /// Which row gives its picture up for that of `row`: the one furthest from the screen, if it is further than `row`.
-fn victim(rows: &[Row], row: usize, away: impl Fn(usize) -> usize) -> Option<usize> {
-    let far = (0..rows.len()).filter(|&i| rows[i].thumb >= 0).max_by_key(|&i| away(i))?;
+fn victim(rows: &[Row], row: usize, view: (usize, usize)) -> Option<usize> {
+    // Distance from the visible interval can only increase towards either end.
+    let first = rows.iter().position(|r| r.thumb >= 0)?;
+    let last = rows.iter().rposition(|r| r.thumb >= 0)?;
+    let away = |i| thumbq::away(i, view);
+    let far = if away(first) > away(last) { first } else { last };
     (away(far) > away(row)).then_some(far)
 }
 
@@ -173,8 +177,9 @@ unsafe fn arrived_one(era: u32, row: usize, bmp: isize) -> Option<usize> { unsaf
     let most = MOST / (bm.bmWidth as usize * bm.bmWidth as usize * 4).max(1);
     let place = FREE.with_borrow_mut(Vec::pop).or_else(|| {
         if (ImageList_GetImageCount(images as _) as usize) < most { return None; }
+        let view = thumbq::THUMBS.view();
         ST.with_borrow_mut(|st| {
-            let i = victim(&st.rows, row, |i| thumbq::THUMBS.away(i))?;
+            let i = victim(&st.rows, row, view)?;
             Some(std::mem::replace(&mut st.rows[i].thumb, -2)) // asked for again when it comes near the screen
         })
     });
@@ -283,9 +288,25 @@ mod tests {
     #[test]
     fn the_picture_furthest_from_the_screen_makes_way() {
         let rows = [row("a", 1, 5), row("b", 1, -2), row("c", 1, 6), row("d", 1, 7), row("e", 1, -1)];
-        let away = |i: usize| i.abs_diff(3);
-        assert_eq!(victim(&rows, 4, away), Some(0));
-        assert_eq!(victim(&rows, 0, away), None, "nothing further away than the new one");
+        assert_eq!(victim(&rows, 4, (3, 3)), Some(0));
+        assert_eq!(victim(&rows, 0, (3, 3)), None, "nothing further away than the new one");
+    }
+
+    #[test]
+    fn endpoints_match_a_full_scan_for_sparse_and_tied_pictures() {
+        for mask in 0..32 {
+            let rows: Vec<_> = (0..5).map(|i| row("a", 1, if mask & (1 << i) != 0 { i } else { -2 })).collect();
+            for first in 0..5 {
+                for last in first..5 {
+                    let view = (first, last);
+                    let away = |i| thumbq::away(i, view);
+                    let far = (0..5).filter(|&i| rows[i].thumb >= 0).max_by_key(|&i| away(i));
+                    for incoming in 0..5 {
+                        assert_eq!(victim(&rows, incoming, view), far.filter(|&i| away(i) > away(incoming)));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

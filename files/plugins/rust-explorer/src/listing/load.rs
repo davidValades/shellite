@@ -113,7 +113,7 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
     if !desk() { unsafe { SetWindowTextW(h, w(&address_text(&dir)).as_ptr()) }; }
     // before the rows change: anything below may repaint the list, and a picture asked for then under the old
     // listing's number was dropped on arrival while its row stayed "asked", blank until Refresh
-    if same && thumbs && !desk() && old_active == ST.with_borrow(|st| if grouped_icons { st.glist } else { st.main_list }) {
+    if same && thumbs && !viewmode::compact_icon() && !this_pc(&dir) && !desk() && old_active == ST.with_borrow(|st| if grouped_icons { st.glist } else { st.main_list }) {
         pictures::keep(&mut rows);
     } else {
         reset_thumbs();

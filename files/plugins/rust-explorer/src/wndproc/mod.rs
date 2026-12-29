@@ -137,10 +137,13 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                     ui::layout_children(cw, ch);
                     InvalidateRect(h, ptr::null(), 0);
                     if wp == SIZE_MINIMIZED as usize {
+                        KillTimer(h, 11);
                         WAS_MINIMIZED.store(true, Relaxed);
-                    } else if WAS_MINIMIZED.swap(false, Relaxed) && ST.with_borrow(|st| !st.dir.as_os_str().is_empty()) {
+                    } else if WAS_MINIMIZED.swap(false, Relaxed) {
+                        SetTimer(h, 11, 1500, None);
+                        PostMessageW(h, WM_TIMER, 11, 0);
                         let dir = cur_dir();
-                        maybe_auto_calc_folder_sizes(h, &dir);
+                        if !dir.as_os_str().is_empty() { maybe_auto_calc_folder_sizes(h, &dir); }
                     }
                 }
                 0

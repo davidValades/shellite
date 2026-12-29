@@ -2,19 +2,64 @@
 
 use crate::*;
 
+fn uses_images(thumbs: bool, drives: bool, view: u32) -> bool {
+    thumbs && !drives && view == LV_VIEW_ICON
+}
+
+#[test]
+fn only_large_folder_icons_use_thumbnail_lists() {
+    assert!(uses_images(true, false, LV_VIEW_ICON));
+    assert!(!uses_images(false, false, LV_VIEW_ICON));
+    assert!(!uses_images(true, true, LV_VIEW_ICON));
+    for mode in [LV_VIEW_LIST, LV_VIEW_SMALLICON, LV_VIEW_DETAILS] {
+        assert!(!uses_images(true, false, mode));
+    }
+}
+
+// The controls share image lists. Only destroy our own normal list, never the
+// system's small icons or the temporary tile list installed by This PC.
+fn drop_images(list: HWND, images: isize) {
+    if images == 0 { return; }
+    if put(list, LVM_GETIMAGELIST, LVSIL_NORMAL as usize, 0) == images {
+        put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, 0);
+    }
+    unsafe { ImageList_Destroy(images as _); }
+}
+
+// load_rows and prepare_search_list have invalidated old requests and slot numbers.
+// Take the handles before sending messages: a list notification can re-enter us.
+fn release_images() {
+    let (main, plain, groups, padded) = ST.with_borrow_mut(|st| {
+        (st.main_list, std::mem::take(&mut st.himl), st.glist, std::mem::take(&mut st.ghiml))
+    });
+    if plain == 0 && padded == 0 { return; }
+    drop_images(main, plain);
+    drop_images(groups, padded);
+    thumbicons::clear_cache();
+}
+
 pub(crate) fn list_view(list: HWND, drives: bool) {
     unsafe { ui::margin_dirty(list) };
     let list_mode = viewmode::list() && !drives;
     let icons = if list_mode { LV_VIEW_LIST } else if viewmode::small() && !drives { LV_VIEW_SMALLICON } else { LV_VIEW_ICON };
-    if ST.with_borrow(|st| st.grouped_icons) {
+    let (thumbs, grouped, images) = ST.with_borrow(|st| (st.thumbs, st.grouped_icons, if st.grouped_icons { st.ghiml } else { st.himl }));
+    if !(grouped || thumbs && drives) { unsafe { ui::drive_tiles::leave(list) }; }
+    // Details, List and Small icons share the system list. Drive tiles supply their own.
+    if !uses_images(thumbs, drives, icons) {
+        release_images();
+    } else if images == 0 {
+        let px = thumb();
+        let height = if grouped { px + ui::sc(GROUP_HEAD_PAD) } else { px };
+        let new = unsafe { replace_normal_imagelist(list, 0, px, height) };
+        ST.with_borrow_mut(|st| if grouped { st.ghiml = new; } else { st.himl = new; });
+    }
+    if grouped {
         if put(list, LVM_GETVIEW, 0, 0) != icons as isize { put(list, LVM_SETVIEW, icons as usize, 0); }
         small_columns(list);
         unsafe { ui::thumb_spacing(list); }
         return;
     }
     ui::drive_columns(list, drives);
-    let thumbs = ST.with_borrow(|st| st.thumbs);
-    if !(thumbs && drives) { unsafe { ui::drive_tiles::leave(list) }; }
     let mode = if thumbs { icons } else { LV_VIEW_DETAILS };
     if put(list, LVM_GETVIEW, 0, 0) != mode as isize {
         ui::row_height(list, !thumbs);
@@ -22,6 +67,27 @@ pub(crate) fn list_view(list: HWND, drives: bool) {
     }
     if thumbs { small_columns(list); }
     if thumbs && !list_mode { unsafe { ui::thumb_spacing(list) }; } // labels and cell height follow this folder's names
+}
+
+#[test]
+fn releasing_thumbnails_detaches_only_the_owned_list() {
+    unsafe {
+        InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
+        let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), LVS_ICON | LVS_SHAREIMAGELISTS, 0, 0, 100, 100, ptr::null_mut(), ptr::null_mut(), GetModuleHandleW(ptr::null()), ptr::null());
+        assert!(!list.is_null());
+        let images = replace_normal_imagelist(list, 0, 64, 64);
+        assert_ne!(images, 0);
+        drop_images(list, images);
+        assert_eq!(put(list, LVM_GETIMAGELIST, LVSIL_NORMAL as usize, 0), 0);
+        let again = replace_normal_imagelist(list, 0, 64, 64);
+        let tiles = replace_normal_imagelist(list, 0, 120, 80);
+        assert_ne!(again, 0);
+        assert_ne!(tiles, 0);
+        drop_images(list, again);
+        assert_eq!(put(list, LVM_GETIMAGELIST, LVSIL_NORMAL as usize, 0), tiles);
+        DestroyWindow(list);
+        ImageList_Destroy(tiles as _);
+    }
 }
 
 /// "Small icons" and "List" stand in columns as wide as Explorer's. The list view goes back to its own guess, which cuts every name after a

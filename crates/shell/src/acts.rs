@@ -181,6 +181,9 @@ impl App {
             Act::Tab(t) => {
                 self.set_field(None);
                 self.st.tab = t;
+                if t == Tab::Notes {
+                    self.to.notes(notify::Cmd::Look);
+                }
                 self.dirty |= topic::VIEW;
             }
             Act::Paste(id) => self.paste(id),

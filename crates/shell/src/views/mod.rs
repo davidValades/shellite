@@ -48,7 +48,10 @@ pub mod topic {
     pub const CPU: u32 = 1 << 27;
     pub const DISK: u32 = 1 << 28;
     pub const NETWORK: u32 = 1 << 29;
-    pub const COOLING: u32 = 1 << 30;
+    pub const TEMPERATURES: u32 = 1 << 30;
+    pub const GRAPHICS: u32 = 1 << 31;
+    // A thermometer can belong to a group led by the GPU load indicator.
+    pub const COOLING: u32 = TEMPERATURES | GRAPHICS;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -90,12 +93,13 @@ pub fn topics(st: &State, w: &What) -> u32 {
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
-        What::Island(I::Game) | What::Widget(I::Game) => COOLING | POWER | VIEW,
+        What::Island(I::Game) | What::Widget(I::Game) => POWER | VIEW,
         What::Island(I::Memory) => MEMORY,
         What::Island(I::Cpu) => CPU,
         What::Island(I::Disk) => DISK,
         What::Island(I::Network) => NETWORK,
-        What::Island(I::Temperature | I::Graphics | I::GpuTemperature) => COOLING,
+        What::Island(I::Temperature | I::GpuTemperature) => TEMPERATURES,
+        What::Island(I::Graphics) => GRAPHICS,
         What::Widget(I::Memory) if st.basics.is_some() => PROGRAMS | ICONS,
         What::Performance(_) | What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
@@ -260,6 +264,23 @@ pub fn body(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gpu_load_does_not_repaint_separate_thermometers_or_game_controls() {
+        use smooth_core::config::Island as I;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let st = State::new(Default::default(), look);
+        let gpu = topics(&st, &What::Island(I::Graphics));
+        assert_ne!(gpu & topic::COOLING, 0);
+        for i in [I::Temperature, I::GpuTemperature] {
+            let heat = topics(&st, &What::Island(i));
+            assert_ne!(heat & topic::COOLING, 0);
+            assert_eq!(gpu & heat, 0);
+        }
+        for view in [What::Island(I::Game), What::Widget(I::Game)] {
+            assert_eq!(topics(&st, &view) & topic::COOLING, 0);
+        }
+    }
+
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };

@@ -926,6 +926,23 @@ mod tests {
     }
 
     #[test]
+    fn a_grouped_thermometer_updates_the_graphics_island() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.order = vec![Island::Graphics, Island::GpuTemperature];
+        st.cfg.bar.groups = vec![st.cfg.bar.order.clone()];
+        st.graphics.push_back(0.25);
+        st.gpu_temperatures.push_back(0.52);
+        let before = readings(&st);
+        st.gpu_temperatures.push_back(0.53);
+        let after = readings(&st);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].0, Island::Graphics);
+        assert_ne!(before, after);
+    }
+
+    #[test]
     fn grouped_reading_tracks_members_and_missing_sensors() {
         use super::*;
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };

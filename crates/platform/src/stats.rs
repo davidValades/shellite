@@ -77,6 +77,10 @@ pub fn available() -> Option<u64> {
 
 impl Sampler {
     pub fn sample(&mut self, disks: bool, disk_activity: bool) -> Stats {
+        self.sample_visible(disks, disk_activity, true)
+    }
+
+    pub fn sample_visible(&mut self, disks: bool, disk_activity: bool, network: bool) -> Stats {
         let (idle, total) = cpu_times();
         let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
         let first = self.cpu.1 == 0;
@@ -85,14 +89,7 @@ impl Sampler {
         unsafe {
             let _ = GlobalMemoryStatusEx(&mut m);
         }
-        let (rx, tx) = traffic();
-        let now = Instant::now();
-        let (mut down, mut up) = (0.0, 0.0);
-        if let Some((r0, t0, at)) = self.net {
-            let s = (now - at).as_secs_f64().max(0.001);
-            (down, up) = (rx.saturating_sub(r0) as f64 / s, tx.saturating_sub(t0) as f64 / s);
-        }
-        self.net = Some((rx, tx, now));
+        let (down, up) = self.rates(network.then(traffic));
         let mut list = if disks { self::disks() } else { vec![] };
         if disk_activity && !list.is_empty() {
             self.activity(&mut list);
@@ -100,6 +97,16 @@ impl Sampler {
             self.drives.clear();
         }
         Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, down, up }
+    }
+
+    fn rates(&mut self, counters: Option<(u64, u64)>) -> (f64, f64) {
+        let previous = self.net.take();
+        let Some((rx, tx)) = counters else { return (0.0, 0.0) };
+        let now = Instant::now();
+        self.net = Some((rx, tx, now));
+        let Some((r0, t0, at)) = previous else { return (0.0, 0.0) };
+        let s = (now - at).as_secs_f64().max(0.001);
+        (rx.saturating_sub(r0) as f64 / s, tx.saturating_sub(t0) as f64 / s)
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
@@ -323,6 +330,16 @@ mod tests {
         assert!(s.per_process.is_empty());
         assert_eq!(s.process_total, 0);
         assert!(s.top_at.is_none());
+    }
+    #[test]
+    fn network_rates_restart_after_hidden_samples() {
+        let mut s = Sampler::default();
+        assert_eq!(s.rates(Some((10, 20))), (0.0, 0.0));
+        assert!(s.rates(Some((20, 40))).0 > 0.0);
+        let hidden = s.sample_visible(false, false, false);
+        assert_eq!((hidden.down, hidden.up), (0.0, 0.0));
+        assert!(s.net.is_none());
+        assert_eq!(s.rates(Some((900, 800))), (0.0, 0.0));
     }
     #[test]
     fn sample_skips_disks_and_clears_drive_history_when_unused() {

@@ -381,6 +381,7 @@ impl App {
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
+        a.later(Tick::Trim, 4000);
         Ok(a)
     }
     fn sync_desktop_widgets(&self) {
@@ -624,8 +625,10 @@ impl App {
                 let ask = StatsAsk {
                     disks,
                     disk_activity,
+                    network: widget == Some(Island::Network) || needs(Island::Network),
                     cpu_temperature: temperature && self.st.pawn.is_none(),
                     graphics: needs(Island::Graphics),
+                    gpu_panel: group.contains(&Island::Graphics),
                     gpu_temperature: needs(Island::GpuTemperature),
                     processes: match widget {
                         Some(Island::Memory) => match &self.st.basics {
@@ -1133,7 +1136,7 @@ impl App {
                     }
                 }
             }
-            Msg::Stats(mut s, top, sample) => {
+            Msg::Stats(mut s, top, sample, network) => {
                 if s.mem_total > 0 {
                     st.memory.push_back(s.mem_used as f32 / s.mem_total as f32);
                     if st.memory.len() > 60 {
@@ -1143,7 +1146,11 @@ impl App {
                     st.memory.clear()
                 }
                 st.cpu.push_back(s.cpu);
-                st.traffic.push_back((s.down as f32, s.up as f32));
+                if network {
+                    st.traffic.push_back((s.down as f32, s.up as f32));
+                } else {
+                    st.traffic.clear();
+                }
                 while st.cpu.len() > 60 {
                     st.cpu.pop_front();
                 }
@@ -1171,7 +1178,10 @@ impl App {
                 }
                 if let Some(sample) = sample {
                     let graphics_missing = st.graphics.is_empty();
-                    for (hist, value) in [(&mut st.temperatures, st.pawn_value.or(sample.cpu_temperature)), (&mut st.graphics, sample.gpu), (&mut st.gpu_temperatures, sample.gpu_temperature)] {
+                    for (hist, value) in [(&mut st.temperatures, st.pawn_value.or(sample.cpu_temperature)), (&mut st.gpu_temperatures, sample.gpu_temperature)]
+                        .into_iter()
+                        .chain((!sample.gpu_deferred).then_some((&mut st.graphics, sample.gpu)))
+                    {
                         if let Some(v) = value {
                             hist.push_back(v);
                             if hist.len() > 60 {
@@ -1778,7 +1788,8 @@ impl App {
         let title = running.map(|w| if w.title.is_empty() { util::file_stem(&w.exe) } else { w.title.clone() });
         if title != self.st.game_title {
             self.st.game_title = title;
-            self.dirty |= topic::CPU | topic::MEMORY | topic::COOLING | topic::STATS;
+            let leader = self.st.cfg.bar.leader(Island::Game);
+            self.dirty |= topic::VIEW | topic::STATS | crate::views::topics(&self.st, &What::Island(leader));
         }
         let boost = active && self.st.cfg.games.boost && !self.run.trial;
         if boost != self.st.boosting {
@@ -1991,6 +2002,10 @@ impl App {
         self.set_field(None);
         if fresh {
             self.switch_cursor = matches!(what, What::Switcher).then(|| self.pointer());
+        }
+        // Win+N can switch tabs inside an already open Home panel.
+        if what == What::Home && self.st.cfg.home.notifications {
+            self.to.notes(notify::Cmd::Look);
         }
         if fresh || was {
             self.prepare(&what);

@@ -63,7 +63,6 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
         }
         let view = if desk() { desk::LIST_VIEW } else { LVS_REPORT };
         let mut glist: HWND = ptr::null_mut();
-        let mut ghiml: isize = 0;
         let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | view | if desk() { 0 } else { LVS_OWNERDATA } | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
         put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
         put(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, ui::small_icons());
@@ -86,19 +85,15 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             slideshow::start();
             SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
         } else {
-            SetTimer(h, 11, 1500, None); // refresh_if_changed
             let (thumbs, size) = folders::default_view();
             VIEW_SIZE.store(size, Relaxed);
             THUMB_PX.store(ui::sc(size), Relaxed);
             viewmode::size_set(size);
-            let himl = ImageList_Create(thumb(), thumb(), ILC_COLOR32, 64, 64);
-            put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl as isize);
-            sh::start_thumbs(h as isize);
             THUMBS.store(thumbs, Relaxed);
             compact::set(compact_marker().exists());
             ui::checks::load();
             load_show_hidden();
-            ST.with_borrow_mut(|st| { st.himl = himl as isize; st.thumbs = thumbs; });
+            ST.with_borrow_mut(|st| st.thumbs = thumbs);
             // the same columns, in the same order, as Explorer's details view
             col(list, 0, ui::name_label(), ui::sc(360));
             col(list, 1, t!("Дата изменения", "Date modified", ar: "تاريخ التعديل", ja: "更新日時", pt: "Data de modificação", zh: "修改日期", es: "Fecha de modificación", de: "Änderungsdatum", fr: "Date de modification", tr: "Değiştirilme tarihi", tw: "修改日期", uk: "Дата змінення", pl: "Data modyfikacji"), ui::sc(160));
@@ -111,19 +106,14 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             // system's own groups; it is shown instead of `list` while the folder is grouped by date in the icon view
             glist = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
             put(glist, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
-            // own image list with `GROUP_HEAD_PAD` blank pixels above each picture (see pad_group)
-            let gl = ImageList_Create(thumb(), thumb() + ui::sc(GROUP_HEAD_PAD), ILC_COLOR32, 64, 64);
-            ghiml = gl as isize;
-            put(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, gl as isize);
             put(glist, LVM_SETIMAGELIST, LVSIL_SMALL as usize, ui::small_icons()); // the system's own list, for "Small icons"
             ui::style_browser_list(glist, edit);
             if single_click() { put(glist, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_ONECLICKACTIVATE as usize, LVS_EX_ONECLICKACTIVATE as isize); }
             preview::attach(glist);
         }
-        ST.with_borrow_mut(|st| { st.list = list; st.main_list = list; st.glist = glist; st.ghiml = ghiml; st.tab = tab; st.edit = edit; st.tabs = vec![Tab::new(PathBuf::new())]; });
+        ST.with_borrow_mut(|st| { st.list = list; st.main_list = list; st.glist = glist; st.tab = tab; st.edit = edit; st.tabs = vec![Tab::new(PathBuf::new())]; });
         if !desk() { details::init(h); }
         if !desk() { ui::place_edit(tab); }
-        clipcue::listen(h); // cut / copied files wait with a cue (#681)
         let _ = sh::register_drop(list as _, h as isize);
         if !glist.is_null() { let _ = sh::register_drop(glist as _, h as isize); }
         if !desk() { let _ = sh::register_drop(ui::nav_window() as _, h as isize); } // drops onto the left pane's folders
@@ -132,6 +122,11 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
         // live wallpaper: the list is see-through (colour key), so over empty desktop OLE finds the wallpaper window under it,
         // and walks up from there to the desktop window: it must accept the drop too
         if desk() { let _ = sh::register_drop(h as _, h as isize); }
+        if !desk() && ahead::running() {
+            rowicons::prepare_placeholders();
+            ahead::wait();
+        }
+        clipcue::listen(h); // read the current clipboard only once the window is needed
         if desk() {
             load(h, sh::desktop_dirs().into_iter().next().unwrap_or_default());
             use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
@@ -140,10 +135,7 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             shellwin::register_resident(&dirs);
             classic::start(h);
         } else {
-            if ahead::running() {
-                rowicons::prepare_placeholders();
-                ahead::wait();
-            }
+            SetTimer(h, 11, 1500, None); // refresh_if_changed
             listing::start(h);
         }
         0

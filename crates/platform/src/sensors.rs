@@ -4,9 +4,13 @@ use windows::core::w;
 use windows::Wdk::Graphics::Direct3D::*;
 use windows::Win32::{Foundation::LUID, System::Performance::*};
 
+const DORMANT: u8 = 3;
+
 #[derive(Default, Debug)]
 pub struct Reading {
     pub gpu: Option<f32>,
+    /// No new point this tick. Preserve the graph instead of inventing a sample.
+    pub gpu_deferred: bool,
     pub cpu_temperature: Option<f32>,
     /// Degrees Celsius divided by 100 for the graph.
     pub gpu_temperature: Option<f32>,
@@ -15,14 +19,28 @@ pub struct Reading {
 pub struct Sensors {
     adapters: Vec<Adapter>,
     refresh: Option<Instant>,
+    gpu_due: Option<Instant>,
     thermal: Option<Thermal>,
     checked: bool,
+}
+#[derive(Clone, Copy, Default)]
+struct Node {
+    last: Option<(i64, Instant)>,
+    idle: u8,
 }
 struct Adapter {
     handle: u32,
     luid: LUID,
-    last: Vec<Option<i64>>,
-    at: Option<Instant>,
+    nodes: Vec<Node>,
+    primary: usize,
+    probe: usize,
+    seeded: bool,
+}
+fn hardware_adapter(handle: u32) -> bool {
+    let mut flags = 0u32;
+    let mut info = D3DKMT_QUERYADAPTERINFO { hAdapter: handle, Type: KMTQAITYPE_ADAPTERTYPE, pPrivateDriverData: (&raw mut flags).cast(), PrivateDriverDataSize: size_of::<u32>() as u32 };
+    // D3DKMT_ADAPTERTYPE: bit 0 = RenderSupported, bit 2 = SoftwareDevice.
+    unsafe { D3DKMTQueryAdapterInfo(&mut info).ok().is_err() || (flags & 1 != 0 && flags & 4 == 0) }
 }
 fn statistics(luid: LUID, node: Option<u32>) -> Option<D3DKMT_QUERYSTATISTICS_RESULT> {
     let mut q = D3DKMT_QUERYSTATISTICS { Type: D3DKMT_QUERYSTATISTICS_ADAPTER, AdapterLuid: luid, ..Default::default() };
@@ -54,6 +72,46 @@ impl Drop for Adapter {
             let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: self.handle });
         }
     }
+}
+
+fn nodes_to_poll(nodes: &[Node], primary: usize, probe: &mut usize, max_dormant: usize) -> Vec<usize> {
+    let len = nodes.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut indices = Vec::with_capacity(len);
+    for (idx, node) in nodes.iter().enumerate() {
+        if idx == primary || node.idle < DORMANT {
+            indices.push(idx);
+        }
+    }
+    let mut checked = 0;
+    let mut added = 0;
+    let mut cursor = *probe % len;
+    while checked < len && added < max_dormant {
+        let idx = cursor;
+        cursor = (cursor + 1) % len;
+        checked += 1;
+        if idx != primary && nodes[idx].idle >= DORMANT {
+            indices.push(idx);
+            added += 1;
+        }
+    }
+    *probe = cursor;
+    indices
+}
+
+fn update_node(node: &mut Node, primary: &mut usize, idx: usize, current: Option<i64>, now: Instant) -> Option<f32> {
+    let prev = node.last;
+    node.last = current.map(|v| (v, now));
+    let (Some((p, at)), Some(v)) = (prev, current) else { return None };
+    if v > p {
+        node.idle = 0;
+        *primary = idx;
+    } else {
+        node.idle = node.idle.saturating_add(1).min(DORMANT);
+    }
+    load(p, v, now.duration_since(at))
 }
 
 // Only accept firmware zone IDs explicitly identifying a CPU. TZ01, for
@@ -120,6 +178,7 @@ impl Sensors {
     pub fn release(&mut self) {
         self.adapters.clear();
         self.refresh = None;
+        self.gpu_due = None;
     }
     fn discover(&mut self, now: Instant) {
         let old = std::mem::take(&mut self.adapters);
@@ -130,21 +189,30 @@ impl Sensors {
             return;
         }
         for d in list.iter().take(args.NumAdapters as usize) {
-            let mut a = Adapter { handle: d.hAdapter, luid: d.AdapterLuid, last: Vec::new(), at: None };
+            let mut a = Adapter { handle: d.hAdapter, luid: d.AdapterLuid, nodes: Vec::new(), primary: 0, probe: 0, seeded: false };
+            if !hardware_adapter(a.handle) {
+                continue;
+            }
             let Some(result) = statistics(a.luid, None) else { continue };
             let count = unsafe { result.AdapterInformation.NodeCount };
             if !(1..=128).contains(&count) {
                 continue;
             }
             if let Some(previous) = old.iter().find(|p| p.luid == a.luid) {
-                a.at = previous.at;
-                a.last.clone_from(&previous.last)
+                a.nodes.clone_from(&previous.nodes);
+                a.primary = previous.primary.min(count as usize - 1);
+                a.probe = previous.probe % count as usize;
+                a.seeded = previous.seeded && previous.nodes.len() == count as usize;
             }
-            a.last.resize(count as usize, None);
+            a.nodes.resize(count as usize, Node::default());
             self.adapters.push(a);
         }
     }
     pub fn sample(&mut self, cpu: bool, gpu: bool, heat: bool) -> Reading {
+        self.sample_visible(cpu, gpu, heat, true)
+    }
+
+    pub fn sample_visible(&mut self, cpu: bool, gpu: bool, heat: bool, gpu_panel: bool) -> Reading {
         let mut out = Reading::default();
         if cpu {
             out.cpu_temperature = crate::thermal_service::sample().map(|t| t / 100.);
@@ -160,14 +228,21 @@ impl Sensors {
             }
         }
         if !gpu && !heat {
-            self.adapters.clear();
-            self.refresh = None;
+            self.release();
             return out;
         }
         let now = Instant::now();
+        if !gpu {
+            self.gpu_due = None;
+        }
+        out.gpu_deferred = !gpu_panel && self.gpu_due.is_some_and(|due| now < due);
+        if out.gpu_deferred && !heat {
+            return out;
+        }
         if self.refresh.is_none_or(|t| t <= now) {
             self.discover(now)
         }
+        let dormant_probes = if gpu_panel { 2 } else { 1 };
         for a in &mut self.adapters {
             if heat {
                 if let Some(t) = temperature(a.handle) {
@@ -175,26 +250,79 @@ impl Sensors {
                 }
             }
             if !gpu {
-                a.at = None;
+                a.seeded = false;
+                for n in &mut a.nodes {
+                    n.last = None;
+                }
                 continue;
             }
-            let dt = a.at.replace(now).map(|t| now.duration_since(t));
-            for (idx, prev) in a.last.iter_mut().enumerate() {
-                let current = statistics(a.luid, Some(idx as u32)).map(|r| unsafe { r.NodeInformation.GlobalInformation.RunningTime });
-                if let (Some(p), Some(v), Some(elapsed)) = (*prev, current, dt) {
-                    if let Some(busy) = load(p, v, elapsed) {
-                        out.gpu = Some(busy.max(out.gpu.unwrap_or_default()))
-                    }
-                }
-                *prev = current;
+            if out.gpu_deferred {
+                continue;
             }
+            if !a.seeded {
+                let mut first_active = None;
+                for (idx, node) in a.nodes.iter_mut().enumerate() {
+                    let current = statistics(a.luid, Some(idx as u32)).map(|r| unsafe { r.NodeInformation.GlobalInformation.RunningTime });
+                    node.idle = if current.is_some_and(|v| v > 0) { 0 } else { DORMANT };
+                    if node.idle == 0 && first_active.is_none() {
+                        first_active = Some(idx);
+                    }
+                    node.last = current.map(|v| (v, now));
+                }
+                if let Some(idx) = first_active {
+                    a.primary = idx;
+                }
+                a.seeded = true;
+                continue;
+            }
+            for idx in nodes_to_poll(&a.nodes, a.primary, &mut a.probe, dormant_probes) {
+                let current = statistics(a.luid, Some(idx as u32)).map(|r| unsafe { r.NodeInformation.GlobalInformation.RunningTime });
+                if let Some(busy) = update_node(&mut a.nodes[idx], &mut a.primary, idx, current, now) {
+                    out.gpu = Some(busy.max(out.gpu.unwrap_or_default()));
+                }
+            }
+        }
+        if !out.gpu_deferred {
+            // The tiny bar sparkline does not need 2-second WDDM engine polls;
+            // keep full rate whenever the live performance panel is open.
+            self.gpu_due = (!gpu_panel && out.gpu.is_some()).then_some(now + Duration::from_secs(6));
         }
         out
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bar_defers_gpu_node_walks_while_open_panel_stays_live() {
+        let now = Instant::now();
+        let mut sensors = Sensors { gpu_due: Some(now + Duration::from_secs(6)), refresh: Some(now + Duration::from_secs(60)), ..Default::default() };
+        assert!(sensors.sample_visible(false, true, false, false).gpu_deferred);
+        assert!(sensors.sample_visible(false, true, true, false).gpu_deferred);
+        assert!(!sensors.sample_visible(false, true, false, true).gpu_deferred);
+        assert!(sensors.gpu_due.is_none());
+        sensors.gpu_due = Some(now + Duration::from_secs(6));
+        sensors.release();
+        assert!(sensors.gpu_due.is_none());
+    }
+    #[test]
+    fn active_nodes_stay_hot_and_dormant_nodes_rotate_and_wake() {
+        let t0 = Instant::now();
+        let mut nodes =
+            vec![Node { last: Some((100, t0)), idle: 0 }, Node { last: Some((0, t0)), idle: DORMANT }, Node { last: Some((0, t0)), idle: DORMANT }, Node { last: Some((0, t0)), idle: DORMANT }];
+        let mut primary = 0;
+        let mut probe = 0;
+        assert_eq!(nodes_to_poll(&nodes, primary, &mut probe, 1), vec![0, 1]);
+        assert_eq!(nodes_to_poll(&nodes, primary, &mut probe, 1), vec![0, 2]);
+        assert_eq!(nodes_to_poll(&nodes, primary, &mut probe, 1), vec![0, 3]);
+        // Waking a dormant node promotes it to active immediately.
+        let t1 = t0 + Duration::from_secs(1);
+        assert_eq!(update_node(&mut nodes[2], &mut primary, 2, Some(5_000_000), t1), Some(0.5));
+        assert_eq!(nodes[2].idle, 0);
+        assert_eq!(primary, 2);
+        assert_eq!(nodes_to_poll(&nodes, primary, &mut probe, 1), vec![0, 2, 1]);
+    }
     #[test]
     fn zone_must_refer_to_cpu() {
         assert!(cpu_zone(r"\_TZ.CPU0"));
