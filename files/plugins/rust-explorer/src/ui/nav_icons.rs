@@ -69,6 +69,9 @@ fn source(path: &Path, home: &Path, onedrive: Option<&Path>) -> Source {
     }
 }
 
+/// The companion outlives a file manager window. Pick up its latest choice on each new dialog.
+pub(crate) fn picker() -> Option<fn(&Path) -> i32> { load_in(&dir()).then_some(read) }
+
 fn read(path: &Path) -> i32 {
     let home = PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default());
     let on_disk = || Some(own_icon(&w(&path.to_string_lossy()))).filter(|&i| i >= 0).unwrap_or_else(|| stock_icon(SIID_FOLDER)); // a pinned folder that is gone still shows a folder

@@ -1,5 +1,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
+use winrust_common::file_icons as art;
 use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{GetFocus}};
 
 // ---------- painting ----------
@@ -177,7 +178,7 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
     }
     if l.plus.right > l.plus.left {
         glow(dc, PLUS, l.plus, pal().bg, pal().hover, sc(6), hot == PLUS);
-        icons.draw(dc, Some(PLUS), "\u{E710}", l.plus, pal().dim, 12);
+        icons.draw(dc, Some(PLUS), art::NEW, l.plus, pal().dim, 12);
     }
 
     // toolbar buttons
@@ -195,7 +196,7 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
         SelectObject(dc, f_txt);
         text(dc, new_label(), rc(r.left + sc(30), r.top, r.right - sc(20), r.bottom), pal().text, DT_LEFT);
         SelectObject(dc, f_small);
-        text(dc, "\u{E70D}", rc(r.right - sc(20), r.top, r.right - sc(6), r.bottom), pal().dim, DT_CENTER);
+        text(dc, art::DOWN, rc(r.right - sc(20), r.top, r.right - sc(6), r.bottom), pal().dim, DT_CENTER);
         SelectObject(dc, f_glyph);
     }
 
@@ -208,7 +209,7 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
     fill(dc, rc(l.pill.left + 1, l.pill.top + 1, l.pill.right - 1, l.pill.bottom - 1), pill(), sc(17));
     SelectObject(dc, f_glyph);
     let searching = SEARCHING.with_borrow(|s| s.clone());
-    text(dc, if recent() && !asking() { "\u{E823}" } else if searching.is_some() || asking() { "\u{E721}" } else { "\u{E838}" }, rc(l.pill.left + sc(10), l.pill.top, l.pill.left + sc(38), l.pill.bottom), mix(pal().dim, pal().accent, f), DT_CENTER);
+    text(dc, if recent() && !asking() { "\u{E823}" } else if searching.is_some() || asking() { art::SEARCH } else { art::FOLDER }, rc(l.pill.left + sc(10), l.pill.top, l.pill.left + sc(38), l.pill.bottom), mix(pal().dim, pal().accent, f), DT_CENTER);
     let sr = if let Some((chip_label, chip_w)) = scope_chip_metrics(hwnd, &dir) {
         let sr = rc((l.pill.right - sc(6) - chip_w).max(l.pill.left + sc(44)), l.pill.top + sc(5), l.pill.right - sc(6), l.pill.bottom - sc(5));
         SCOPE_RECT.set(sr);

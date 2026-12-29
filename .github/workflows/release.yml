@@ -29,7 +29,7 @@ jobs:
           grep -q '[^[:space:]]' notes.md
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --workspace --locked
-      - run: cargo test --locked --manifest-path files/Cargo.toml -p rust-explorer
+      - run: cargo test --locked --manifest-path files/Cargo.toml -p rust-explorer -p winrust-picker
       - run: cargo build --release --locked --manifest-path files/Cargo.toml -p rust-explorer
       - name: The program knows the file manager that belongs to it
         run: |

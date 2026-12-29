@@ -5,6 +5,7 @@ use windows_sys::Win32::{Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRI
 pub struct Row {
     pub name: String,
     pub dir: bool,
+    pub custom: bool,
     pub size: u64,
     /// When it was changed, as Windows counts.
     pub time: u64,
@@ -55,7 +56,8 @@ fn scan(path: &Path, stale: impl Fn() -> bool) -> io::Result<Vec<Row>> {
         if m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 { continue; }
         let Ok(name) = entry.file_name().into_string() else { continue };
         let dir = m.file_attributes() & 16 != 0;
-        rows.push(Row { name, dir, size: if dir { 0 } else { m.len() }, time: m.last_write_time() });
+        let custom = dir && m.file_attributes() & 0x5 != 0; // READONLY | SYSTEM, as in file_icons::item_icon
+        rows.push(Row { name, dir, custom, size: if dir { 0 } else { m.len() }, time: m.last_write_time() });
     }
     Ok(rows)
 }
@@ -187,7 +189,7 @@ mod tests {
 
     #[test]
     fn sort_handles_superscript_digits_deterministically() {
-        let row = |name: &str, dir: bool| Row { name: name.to_owned(), dir, size: 0, time: 0 };
+        let row = |name: &str, dir: bool| Row { name: name.to_owned(), dir, custom: false, size: 0, time: 0 };
         let mut entries: Vec<(String, bool)> = ["11", "²", "9", "1", "2", "10", "20", "a", "B", "³", "¹"]
             .into_iter().flat_map(|n| [(n.to_owned(), false), (format!("dir_{n}"), true)]).collect();
         for i in 0..40 {
@@ -225,7 +227,7 @@ mod tests {
 
     #[test]
     fn sort_preserves_natural_order_and_dirs_first() {
-        let row = |name: &str, dir: bool| Row { name: name.to_owned(), dir, size: 0, time: 0 };
+        let row = |name: &str, dir: bool| Row { name: name.to_owned(), dir, custom: false, size: 0, time: 0 };
         let mut rows = vec![
             row("file10.txt", false),
             row("dir10", true),
@@ -254,7 +256,7 @@ mod tests {
 
     #[test]
     fn the_newest_and_the_largest_come_first_below_the_folders() {
-        let row = |name: &str, dir, size, time| Row { name: name.into(), dir, size, time };
+        let row = |name: &str, dir, size, time| Row { name: name.into(), dir, custom: false, size, time };
         let mut rows = vec![row("b", false, 1, 30), row("a", false, 9, 10), row("c", false, 1, 20), row("dir", true, 0, 5)];
         let mut order = |o| { sort(&mut rows, o); rows.iter().map(|r| r.name.clone()).collect::<String>() };
         assert_eq!([order((0, true)), order((0, false)), order((1, false)), order((1, true)), order((2, false))], ["dirabc", "dircba", "dirbca", "diracb", "dirabc"]);

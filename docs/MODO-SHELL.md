@@ -16,7 +16,9 @@ Conviene mantener `explorer.exe` instalado para la recuperación. El objetivo de
 
 ## Abrir y guardar archivos
 
-En esta rama, **Ajustes → General → Windows → Abrir y guardar con Shellite** controla el selector tanto junto a Explorer como en modo completo. En una descarga se puede editar el nombre, cambiar el tipo, navegar o crear una carpeta con **Ctrl+Mayús+N**. **Diálogo de Windows** devuelve la ventana original. El navegador conserva la descarga, la extensión predeterminada y las confirmaciones de sobrescritura.
+Desde la versión 0.2.7, **Ajustes → General → Windows → Abrir y guardar con Shellite** controla el selector tanto junto a Explorer como en modo completo. En una descarga se puede editar el nombre, cambiar el tipo, navegar o crear una carpeta con **Ctrl+Mayús+N**. **Diálogo de Windows** devuelve la ventana original. El navegador conserva la descarga, la extensión predeterminada y las confirmaciones de sobrescritura.
+
+El selector comparte con Archivos los iconos de la barra lateral, la ruta, la búsqueda y la lista. Si activas los iconos en color en el menú **Ver** de Archivos, se aplican al siguiente diálogo. Tras actualizar, Shellite espera a tener la versión correspondiente de Archivos antes de activar el selector. Mientras tanto se puede seguir usando la ventana de Windows.
 
 [Captura en español, tema oscuro](images/guardar-como.png) · [Captura en alemán, tema claro](images/guardar-como-de.png)
 

@@ -3,6 +3,8 @@
 //! `choose` is for the programs of this workspace. `companion` answers for all others: it waits for their dialogs, see there.
 #![allow(unsafe_op_in_unsafe_fn)]
 pub mod companion;
+mod icons;
+pub use icons::sidebar_icons;
 mod listing;
 mod names;
 mod paint;
@@ -84,6 +86,8 @@ pub(crate) struct View {
     pub(crate) kinds: Vec<(String, String)>,
     pub(crate) kind: Cell<usize>,
     pub(crate) order: Cell<listing::Order>,
+    pub(crate) icons: icons::Cache,
+    pub(crate) active_place: Cell<Option<usize>>,
     pub(crate) places: Vec<(PathBuf, String, &'static str)>,
     pub(crate) current: RefCell<PathBuf>,
     pub(crate) rows: RefCell<Vec<listing::Row>>,
@@ -153,6 +157,8 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
                 listing::Result::Files(p) => return Choice::Files(p),
                 listing::Result::Folder(p, rows) => {
                     if let Some(name) = before_create.take() { finish_folder(h, v, name); }
+                    v.icons.reset();
+                    v.active_place.set(names::active_place(&v.places, &p));
                     let was = v.current.replace(p);
                     if back { history.pop(); } else if !was.as_os_str().is_empty() && was != *v.current.borrow() { history.push(was); }
                     set(LOCATION, &v.current.borrow().to_string_lossy());
@@ -384,8 +390,10 @@ fn show(ask: &Ask, save_as: Option<&str>, begun: impl FnOnce(HWND)) -> Choice {
         let h = CreateWindowExW(WS_EX_CONTROLPARENT, class.as_ptr(), w(&title).as_ptr(),
             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN, (r.left + r.right - width) / 2, (r.top + r.bottom - height) / 2, width, height, parent, null_mut(), instance, null());
         if h.is_null() { return Choice::Windows; }
+        winrust_common::icons::apply_explorer(h);
         let font = |face: &str, size: i32, weight: i32| CreateFontW(-size * dpi / 96, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, CLEARTYPE_QUALITY as _, 0, w(face).as_ptr());
         let view = View {
+            icons: icons::Cache::new(h), active_place: Cell::new(None),
             dpi, face, font: font(face, 14, 400), bold: font(face, 14, 600), glyphs: font(icon_face(), 16, 400),
             surface: CreateSolidBrush(paint::list()), sunk: CreateSolidBrush(paint::pill()),
             saving: save_as.is_some(), many: Cell::new(false), kind: Cell::new(ask.kind.get().min(kinds.len() - 1)), kinds, order: Cell::new((0, true)), places: names::places(),

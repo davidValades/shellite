@@ -147,9 +147,6 @@ fn run(trial: bool) {
         taskbar::give_back(PATIENCE);
         guard::start();
     }
-    if !how.hands_off {
-        companion::start();
-    }
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
         let text = format!("{} {}\n{p}\n{}\n", smooth_core::APP, env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());

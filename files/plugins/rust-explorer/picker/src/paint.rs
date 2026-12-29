@@ -1,8 +1,8 @@
 //! How the window looks: the colours and shapes of the folders, drawn with the brushes of `shellite_look`.
 use super::*;
+use winrust_common::file_icons as art;
 use shellite_look::{Look, paint as brush};
 use windows::Win32::{Foundation::RECT as Rect, Graphics::Gdi as gdi};
-use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW};
 use winrust_common::{files::{date_text, size_text}, style::{card, mix}};
 
 pub(crate) const HEAD: i32 = 30;
@@ -54,23 +54,21 @@ pub(crate) unsafe fn window(h: HWND, v: &View, dc: HDC) {
             let on = !focus.is_null() && GetDlgItem(h, id) == focus;
             round(v, dc, r, RADIUS, pill(), p.bg, on.then_some((p.accent, 1.5)));
         }
+        let folder = RECT { left: l.address.left + v.px(10), right: l.address.left + v.px(38), ..l.address };
+        text(dc, art::FOLDER, &folder, v.glyphs, if GetDlgItem(h, LOCATION) == focus { p.accent } else { p.dim }, DT_CENTER);
         let glass = RECT { right: l.search.left + v.px(38), ..l.search };
-        text(dc, "\u{E721}", &glass, v.glyphs, p.dim, DT_CENTER);
+        text(dc, art::SEARCH, &glass, v.glyphs, p.dim, DT_CENTER);
         let line = RECT { left: l.list.left, top: l.list.top + v.px(HEAD), right: l.list.right, bottom: l.list.top + v.px(HEAD) + 1 };
         fill(dc, &line, p.line);
     });
 }
 
-/// The picture Windows has for files like this one, by the end of the name.
-fn icon(name: &str, dir: bool) -> (isize, i32) {
-    thread_local! { static KNOWN: RefCell<std::collections::HashMap<String, (isize, i32)>> = RefCell::default(); }
-    let ext = if dir { "\\".into() } else { name.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_lowercase()) };
-    if let Some(i) = KNOWN.with_borrow(|k| k.get(&ext).copied()) { return i; }
-    let mut i = SHFILEINFOW::default();
-    let like = w(&if dir { "folder".into() } else { format!("file.{ext}") });
-    let all = unsafe { SHGetFileInfoW(like.as_ptr(), if dir { 0x10 } else { 0x80 }, &mut i, size_of::<SHFILEINFOW>() as u32, SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX | SHGFI_SMALLICON) } as isize;
-    KNOWN.with_borrow_mut(|k| k.insert(ext, (all, i.iIcon)));
-    (all, i.iIcon)
+/// System image lists belong to the shell. Centre their native size in the same slot as the glyph.
+unsafe fn picture(dc: HDC, icon: Option<(isize, i32)>, slot: &RECT) -> bool {
+    let Some((list, at)) = icon.filter(|&(list, at)| list != 0 && at >= 0) else { return false };
+    let (mut width, mut height) = (0, 0);
+    ImageList_GetIconSize(list as _, &mut width, &mut height) != 0
+        && ImageList_Draw(list as _, at, dc, (slot.left + slot.right - width) / 2, (slot.top + slot.bottom - height) / 2, ILD_TRANSPARENT) != 0
 }
 
 /// Where the date and the size begin and end in a line of this width.
@@ -97,15 +95,15 @@ unsafe fn row(v: &View, item: &DRAWITEMSTRUCT, dc: HDC, r: RECT) {
         round(v, dc, &inner, 6.0, if chosen { mix(list(), p.accent, 0.2) } else { mix(list(), p.text, 0.05) }, list(), None);
         if chosen { round(v, dc, &RECT { left: v.px(4), top: v.px(9), right: v.px(7), bottom: r.bottom - v.px(9) }, 1.5, p.accent, list(), None); }
     }
-    let (all, at) = icon(&one.name, one.dir);
-    let (mut iw, mut ih) = (0, 0);
-    ImageList_GetIconSize(all as _, &mut iw, &mut ih);
-    ImageList_Draw(all as _, at, dc, v.px(16), (r.bottom - ih) / 2, ILD_TRANSPARENT);
+    let slot = RECT { left: v.px(12), right: v.px(36), ..r };
+    if !picture(dc, v.icons.row(&v.current.borrow(), one), &slot) {
+        text(dc, if one.dir { art::FOLDER } else { art::DOCUMENT }, &slot, v.glyphs, p.dim, DT_CENTER);
+    }
     // Below their heads, whether there is a bar to scroll with or not.
     let mut whole = RECT::default();
     GetWindowRect(item.hwndItem, &mut whole);
     let [name, date, size] = columns(v, whole.right - whole.left - v.px(16));
-    text(dc, &one.name, &RECT { left: v.px(24) + iw, right: name.1 - v.px(8), ..r }, v.font, p.text, DT_LEFT);
+    text(dc, &one.name, &RECT { left: v.px(44), right: name.1 - v.px(8), ..r }, v.font, p.text, DT_LEFT);
     text(dc, &date_text(one.time), &RECT { left: date.0, right: date.1, ..r }, v.font, p.dim, DT_LEFT);
     if !one.dir { text(dc, &size_text(one.size), &RECT { left: size.0, right: size.1 - v.px(14), ..r }, v.font, p.dim, DT_RIGHT); }
 }
@@ -129,17 +127,21 @@ unsafe fn button(v: &View, item: &DRAWITEMSTRUCT, dc: HDC, r: RECT) {
         }
         PLACE..PLACES => {
             fill(dc, &r, p.bg);
-            let Some(place) = v.places.get((id - PLACE) as usize) else { return };
-            let here = place.0 == *v.current.borrow();
+            let index = (id - PLACE) as usize;
+            let Some(place) = v.places.get(index) else { return };
+            let here = v.active_place.get() == Some(index);
             if here || over || ring(0).is_some() { round(v, dc, &r, 8.0, if here { p.active } else if over { p.hover } else { p.bg }, p.bg, ring(p.accent)); }
             if here { round(v, dc, &RECT { left: 0, top: v.px(8), right: v.px(3), bottom: r.bottom - v.px(8) }, 1.5, p.accent, p.active, None); }
-            text(dc, place.2, &RECT { left: v.px(12), right: v.px(34), ..r }, v.glyphs, if here { p.accent } else { p.dim }, DT_LEFT);
-            text(dc, &label, &RECT { left: v.px(42), right: r.right - v.px(6), ..r }, v.font, p.text, DT_LEFT);
+            let slot = RECT { left: v.px(10), right: v.px(40), ..r };
+            if !picture(dc, v.icons.place(index, &place.0), &slot) {
+                text(dc, place.2, &slot, v.glyphs, if here { p.accent } else { p.dim }, DT_CENTER);
+            }
+            text(dc, &label, &RECT { left: v.px(48), right: r.right - v.px(8), ..r }, v.font, if here || over { p.text } else { p.dim }, DT_LEFT);
         }
         BACK | UP => {
             fill(dc, &r, p.bg);
             if !off { round(v, dc, &r, 8.0, if over || down { p.hover } else { p.bg }, p.bg, ring(p.accent)); }
-            text(dc, if id == BACK { "\u{E72B}" } else { "\u{E74A}" }, &r, v.glyphs, if off { mix(p.dim, p.bg, 0.45) } else { p.text }, DT_CENTER);
+            text(dc, if id == BACK { art::BACK } else { art::UP }, &r, v.glyphs, if off { mix(p.dim, p.bg, 0.45) } else { p.text }, DT_CENTER);
         }
         _ => {
             fill(dc, &r, p.bg);
@@ -148,9 +150,12 @@ unsafe fn button(v: &View, item: &DRAWITEMSTRUCT, dc: HDC, r: RECT) {
             let c = step(c);
             let front = if main { brush::ink(c) } else if id == NATIVE && !over { p.dim } else { p.text };
             round(v, dc, &r, RADIUS, c, p.bg, ring(if main { p.text } else { p.accent }));
-            if id == TYPES {
+            if id == NEW_FOLDER {
+                text(dc, art::NEW, &RECT { left: v.px(10), right: v.px(34), ..r }, v.glyphs, front, DT_CENTER);
+                text(dc, &label, &RECT { left: v.px(40), right: r.right - v.px(8), ..r }, v.font, front, DT_LEFT);
+            } else if id == TYPES {
                 text(dc, &label, &RECT { left: v.px(14), right: r.right - v.px(36), ..r }, v.font, front, DT_LEFT);
-                text(dc, "\u{E70D}", &RECT { left: r.right - v.px(34), right: r.right - v.px(8), ..r }, v.glyphs, p.dim, DT_CENTER);
+                text(dc, art::DOWN, &RECT { left: r.right - v.px(34), right: r.right - v.px(8), ..r }, v.glyphs, p.dim, DT_CENTER);
             } else {
                 text(dc, &label, &RECT { left: v.px(8), right: r.right - v.px(8), ..r }, if id == NATIVE { v.font } else { v.bold }, front, DT_CENTER);
             }

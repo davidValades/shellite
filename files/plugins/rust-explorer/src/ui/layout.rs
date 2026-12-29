@@ -1,5 +1,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
+use winrust_common::file_icons as art;
 use std::path::Path;
 use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{GetFocus}};
 
@@ -18,8 +19,8 @@ pub(crate) fn buttons(&self) -> [(i32, RECT); 8] {
 
 pub(crate) fn toolbar_glyph(key: i32, thumbs: bool) -> &'static str {
     match key {
-        BACK => "\u{E72B}", FWD => "\u{E72A}", UP => "\u{E74A}", RELOAD => "\u{E72C}",
-        NEW => "\u{E710}", SEARCH => "\u{E721}", MORE => "\u{E712}", SIDE => "\u{E946}",
+        BACK => art::BACK, FWD => "\u{E72A}", UP => art::UP, RELOAD => "\u{E72C}",
+        NEW => art::NEW, SEARCH => art::SEARCH, MORE => "\u{E712}", SIDE => "\u{E946}",
         VIEW if thumbs => "\u{E80A}", VIEW => "\u{E8FD}",
         CMD..CMD_END => CMD_GLYPHS[(key - CMD) as usize],
         _ => "",

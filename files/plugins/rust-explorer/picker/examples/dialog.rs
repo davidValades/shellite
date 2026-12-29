@@ -1,10 +1,11 @@
 //! The dialog of Windows as other programs open it, to try the picker with.
 //!
-//!     dialog <kind> <folder> [--dump] [--name x] [--times n] [--answer text] [--with shellite-files.exe [--say what] [--wait ms] [--into folder] [--expect path]]
+//!     dialog <kind> <folder> [--dump] [--name x] [--busy] [--times n] [--answer text] [--with shellite-files.exe [--say what] [--wait ms] [--into folder] [--expect path]]
 //!
 //! `kind`: watch (none; answers those of other programs for `--times` seconds), open, many, save, download, folder, link (a filter whose name has no mask) or old (`GetOpenFileNameW`). `folder` may be `shell:Downloads`.
 //! `--with` starts the picker for as long as this runs, answers in its window and tells how long everything took. What to
 //! say: `accept` for the proposed name, names as in the box for the name (`'a.txt' 'b.txt'`), `cancel`, `windows` or `die` (the picker is ended at once), or `lines 3 5` to choose those and cancel after `--wait`.
+//! --busy holds the test application for 600 ms when it shows the first dialog.
 //! Run it on a desktop nobody sees (`crates/platform/examples/desk`, `on`).
 use std::time::{Duration, Instant};
 use windows::Win32::{Foundation::*, System::{Com::*, Threading::GetCurrentThreadId}, UI::{Controls::Dialogs::*, Shell::{Common::COMDLG_FILTERSPEC, *}, WindowsAndMessaging::*}};
@@ -179,6 +180,20 @@ fn main() -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let me = GetCurrentThreadId();
+        if args.iter().any(|a| a == "--busy") {
+            // Simulate a browser that is still busy setting up the dialog when it first appears.
+            use windows_sys::Win32::UI::{Accessibility::*, WindowsAndMessaging::*};
+            unsafe extern "system" fn delay(_: HWINEVENTHOOK, _: u32, h: windows_sys::Win32::Foundation::HWND, obj: i32, id: i32, _: u32, _: u32) {
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static HELD: AtomicBool = AtomicBool::new(false);
+                if obj == OBJID_WINDOW && id == 0 && class(HWND(h)) == "#32770" && !HELD.swap(true, Ordering::Relaxed) {
+                    println!("Holding the test dialog for 600 ms");
+                    std::thread::sleep(Duration::from_millis(600));
+                }
+            }
+            let hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, std::ptr::null_mut(), Some(delay), std::process::id(), me, WINEVENT_OUTOFCONTEXT);
+            assert!(!hook.is_null());
+        }
         if dump {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(2500));

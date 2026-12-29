@@ -110,6 +110,7 @@ fn main() {
     if winrust_common::launch::args().nth(1).as_deref() == Some("--settings") {
         return winrust_common::settings::open_and_wait(&winrust_common::launch::args().nth(2).unwrap_or_default());
     }
+    winrust_picker::sidebar_icons(ui::nav_icons::picker);
     // The windows for choosing a file: ours, and those that take the place of the dialogs of other programs.
     if winrust_common::launch::args().nth(1).as_deref() == Some(winrust_picker::companion::FLAG) {
         // Its colours, typeface and language may have changed since the last time.

@@ -27,6 +27,7 @@ pub(crate) unsafe extern "system" fn wnd(h: HWND, msg: u32, wp: usize, lp: isize
     // First: the lines of the menu ask with the same messages as the buttons.
     if let Some(r) = menu::message(msg, WPARAM(wp), LPARAM(lp)) { return r.0; }
     match msg {
+        icons::LOADED => { v.icons.loaded(h); return 0; }
         WM_NCDESTROY => { SetWindowLongPtrW(h, GWLP_USERDATA, 0); }
         SEVERAL if !v.saving && !v.many.get() => { several(h, v); return 0; }
         WM_ACTIVATE => {
@@ -126,7 +127,7 @@ pub(crate) unsafe fn layout(h: HWND, v: &View) {
     let inside = |id, r: &RECT, left: i32| put(id, r.left + v.px(left), (r.top + r.bottom - line) / 2, r.right - r.left - v.px(left + 12), line);
     place(BACK, 16, 10, 36, 36);
     place(UP, 56, 10, 36, 36);
-    inside(LOCATION, &l.address, 14);
+    inside(LOCATION, &l.address, 42);
     inside(QUERY, &l.search, 38);
     inside(NAME, &l.name, 14);
     // The drives keep a little distance. What finds no room is left out; the address leads there, too.

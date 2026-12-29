@@ -49,20 +49,40 @@ pub fn clean(dir: &Path) {
     }
 }
 
-/// Only the installed copy looks after its neighbour. Without a network the next start tries again; until then the one before
-/// does its work.
-pub fn start() {
-    let Some(sum) = SUM else { return };
-    let Some(file) = std::env::current_exe().ok().filter(|e| crate::install::installed(e)).map(|e| e.with_file_name(FILE)) else { return };
+/// The previous version may still handle folder windows, but must never receive a new --picker
+/// command. Signal the UI only after verifying the local file or installing its replacement.
+fn prepare(file: &Path, sum: &str, fetch: impl FnOnce() -> Option<Vec<u8>>, ready: impl FnOnce()) -> bool {
+    if !needed(file, sum) {
+        ready();
+        return false;
+    }
+    let Some(bytes) = fetch() else { return false };
+    if put(file, &bytes, sum).is_err() {
+        return false;
+    }
+    ready();
+    true
+}
+
+pub fn start(ready: impl FnOnce() + Send + 'static) {
+    let Some(sum) = SUM else { return ready() };
+    let Ok(exe) = std::env::current_exe() else { return };
+    let installed = crate::install::installed(&exe);
+    let file = exe.with_file_name(FILE);
     thread("companion", move || {
-        std::thread::sleep(Duration::from_secs(10));
-        file.parent().inspect(|d| clean(d));
-        if !needed(&file, sum) {
-            return;
-        }
-        let Ok(b) = web::fetch(&companion_url(Version::own()), LARGEST as usize, |_| {}) else { return };
-        if put(&file, &b, sum).is_ok() {
+        let fetch = || {
+            // Only the installed copy may replace its neighbour.
+            if !installed {
+                return None;
+            }
+            std::thread::sleep(Duration::from_secs(10));
+            web::fetch(&companion_url(Version::own()), LARGEST as usize, |_| {}).ok()
+        };
+        if prepare(&file, sum, fetch, ready) {
             folders::renew_ahead(&file);
+        }
+        if installed {
+            file.parent().inspect(|d| clean(d));
         }
     });
 }
@@ -78,6 +98,27 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(FILE);
         (dir, file)
+    }
+    #[test]
+    fn the_picker_waits_for_the_matching_file_manager_after_an_update() {
+        let (dir, file) = folder("picker");
+        std::fs::write(&file, b"old").unwrap();
+        let sum = sha256(b"new");
+        let starts = std::cell::Cell::new(0);
+        let ready = || {
+            assert_eq!(std::fs::read(&file).unwrap(), b"new");
+            starts.set(starts.get() + 1);
+        };
+        for unavailable in [None, Some(b"wrong".to_vec())] {
+            assert!(!prepare(&file, &sum, || unavailable, ready));
+            assert_eq!(starts.get(), 0);
+            assert_eq!(std::fs::read(&file).unwrap(), b"old");
+        }
+        assert!(prepare(&file, &sum, || Some(b"new".to_vec()), ready));
+        assert_eq!(starts.get(), 1);
+        assert!(!prepare(&file, &sum, || panic!("already installed"), ready));
+        assert_eq!(starts.get(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn a_missing_or_different_file_is_needed() {

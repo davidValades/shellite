@@ -20,7 +20,7 @@
 - **The bar.** Floating islands instead of the taskbar: apps with live previews, music, timers, clipboard, quick settings, search, memory cleanup (*Clean…*) and a *Show desktop* button that peeks on hover without hiding the bar.
 - **Desktop widgets.** Optional icon-sized widgets on the desktop for Mail, GitHub and Calendar, working both alongside Explorer and in shell mode.
 - **Task Manager.** Its own window for open applications, live process search and 60-second CPU, memory, disk and network graphs, while `Ctrl`+`Shift`+`Esc` keeps opening Windows Task Manager.
-- **Folders.** A small file manager of its own, with tabs, search, ZIP files that open like folders, and menus and dialogs styled like the rest of Shellite.
+- **Folders.** A small file manager of its own, with tabs, search, ZIP files that open like folders, and menus styled like the rest of Shellite. [Open and Save As](files/plugins/rust-explorer/picker/README.md) use the same icons, including for supported browser downloads.
 - **Repositories.** All your Git projects in one place: README reader, branch graph, Fetch/Pull/Push, reference filter, local staging and commits, side-by-side diffs and commit comparison.
 
 Settings, the Microsoft Store and its apps keep working. Icons animate subtly on hover and close buttons turn red with a rotating cross; *Settings → Appearance → Animate icons* turns the motion off. With [MiniMonitor](https://github.com/davidValades/minimonitor) there is also an island for temperatures and fans; turn it on under *Settings → Bar → Islands*.

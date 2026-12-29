@@ -166,15 +166,7 @@ pub(crate) fn stock_icon(id: SHSTOCKICONID) -> i32 {
 /// The icon a drive row shows: its own, else the stock icon of its kind (both looked up once, in drive_inventory).
 pub(crate) fn drive_icon(d: &Drive) -> i32 { d.sys }
 
-/// The system image list's small icons (the same list the file list draws from).
-pub(crate) fn small_icons() -> isize {
-    thread_local! { static IL: Cell<isize> = const { Cell::new(0) }; }
-    if IL.get() == 0 {
-        let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
-        IL.set(unsafe { SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) } as isize);
-    }
-    IL.get()
-}
+pub(crate) use winrust_common::file_icons::small_icons;
 
 pub fn drive_rows() -> Vec<Row> {
     DRIVES.with_borrow(|drives| drives.iter().map(|d| {

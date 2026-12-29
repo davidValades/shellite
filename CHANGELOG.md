@@ -3,10 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
-## Next
+## 0.2.7
+
+### Open and Save As
 
 - Shellite can now show its own Open and Save As windows for standard file dialogs, including browser downloads. Change the name, folder or file type, or create a folder with Ctrl+Shift+N. The app still handles the download and any overwrite prompt.
-- Choose *Windows dialog* to return to the app's original window. Turn this off under *Settings → General → Windows → Open and save with Shellite*.
+- The sidebar, toolbar and file list use the same icons as the file manager, including the option for coloured sidebar icons.
+- Choose *Windows dialog* to return to the app's original window. Turn the selector off under *Settings → General → Windows → Open and save with Shellite*.
 
 ## 0.2.6
 

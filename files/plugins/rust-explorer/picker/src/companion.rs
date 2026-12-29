@@ -345,16 +345,25 @@ unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, sever
     let token = GetCurrentProcessId() as usize as HANDLE;
     if !GetPropW(h, MARK).is_null() || pipe.write_all(&(h as usize).to_ne_bytes()).is_err() || SetPropW(h, MARK, token) == 0 { return; }
     let _hidden = Hidden::new(h, token, restored);
-    // First of all, so that it goes with the first thing its program does. The questions wait for the same moment.
-    // Some programs show it once more when they have nothing else to do. One that is busy for long keeps its own.
+    // Some hosts show the dialog again during initialisation, before our event loop can
+    // receive the second SHOW. Space out retries while the host is busy handling the first.
     let start = Instant::now();
+    let mut retry = Duration::ZERO;
     while IsWindowVisible(h) != 0 {
-        if start.elapsed().as_millis() >= 350 || GetPropW(h, MARK) != token || ShowWindowAsync(h, SW_HIDE) == 0 { return; }
-        std::thread::sleep(Duration::from_millis(2));
+        let elapsed = start.elapsed();
+        if elapsed >= Duration::from_millis(1200) || GetPropW(h, MARK) != token { return; }
+        if elapsed >= retry {
+            if ShowWindowAsync(h, SW_HIDE) == 0 { return; }
+            retry = elapsed + Duration::from_millis(40);
+        }
+        std::thread::sleep(Duration::from_millis(3));
     }
+    // Give the controls their own deadline, independent of how long the host took to hide.
+    let hidden = Instant::now();
     let dialog = loop {
+        if GetPropW(h, MARK) != token { return; }
         if let Some(d) = identify(h) { break d; }
-        if start.elapsed().as_millis() >= 400 || parts(h, false).is_none() { return; }
+        if hidden.elapsed() >= Duration::from_millis(400) || !built(h) { return; }
         std::thread::sleep(Duration::from_millis(5));
     };
     let Some(spec) = spec(&dialog.labels) else { return };

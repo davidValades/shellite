@@ -1,5 +1,6 @@
 //! Folders that Windows calls by a name instead of a path.
 use super::*;
+use winrust_common::file_icons as art;
 use windows_sys::{Win32::{Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives}, System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize}, UI::Shell::*}, core::{GUID, PWSTR}};
 
 /// Where a dialog may begin with nothing but the name in its address. The ones of the user come first: some of the public ones
@@ -53,11 +54,7 @@ pub fn named_folder(label: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
-    unsafe {
-        let mut path = null_mut();
-        if SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, null_mut(), &mut path) < 0 || path.is_null() { return None; }
-        Some(PathBuf::from(taken(path)))
-    }
+    art::known_folder(id, KF_FLAG_DONT_VERIFY as u32)
 }
 
 pub(crate) fn home() -> PathBuf {
@@ -66,23 +63,22 @@ pub(crate) fn home() -> PathBuf {
 
 /// The left side: the folders of the user, then the drives of this computer. Not those of the network, which may be asleep.
 pub(crate) fn places() -> Vec<(PathBuf, String, &'static str)> {
-    let mut all: Vec<(PathBuf, String, &'static str)> = vec![(home(), t!("Главная", "Home", ar: "الرئيسية", ja: "ホーム", pt: "Início", zh: "主页", es: "Inicio", fr: "Accueil", tw: "首頁", uk: "Головна", de: "Start", pl: "Strona główna").into(), "\u{E80F}")];
-    let names = [
-        (FOLDERID_Desktop, t!("Рабочий стол", "Desktop", ar: "سطح المكتب", ja: "デスクトップ", pt: "Área de trabalho", zh: "桌面", es: "Escritorio", fr: "Bureau", tw: "桌面", uk: "Робочий стіл", de: "Desktop", pl: "Pulpit"), "\u{E7F4}"),
-        (FOLDERID_Downloads, t!("Загрузки", "Downloads", ar: "التنزيلات", ja: "ダウンロード", pt: "Downloads", zh: "下载", es: "Descargas", fr: "Téléchargements", tw: "下載", uk: "Завантаження", de: "Downloads", pl: "Pobrane"), "\u{E896}"),
-        (FOLDERID_Documents, t!("Документы", "Documents", ar: "المستندات", ja: "ドキュメント", pt: "Documentos", zh: "文档", es: "Documentos", fr: "Documents", tw: "文件", uk: "Документи", de: "Dokumente", pl: "Dokumenty"), "\u{E8A5}"),
-        (FOLDERID_Pictures, t!("Изображения", "Pictures", ar: "الصور", ja: "画像", pt: "Imagens", zh: "图片", es: "Imágenes", fr: "Images", tw: "圖片", uk: "Зображення", de: "Bilder", pl: "Obrazy"), "\u{E8B9}"),
-        (FOLDERID_Music, t!("Музыка", "Music", ar: "الموسيقى", ja: "ミュージック", pt: "Música", zh: "音乐", es: "Música", de: "Musik", fr: "Musique", tr: "Müzik", tw: "音樂", ko: "음악", uk: "Музика", pl: "Muzyka"), "\u{E8D6}"),
-        (FOLDERID_Videos, t!("Видео", "Videos", ar: "مقاطع الفيديو", ja: "ビデオ", pt: "Vídeos", zh: "视频", es: "Vídeos", fr: "Vidéos", tr: "Videolar", tw: "影片", ko: "동영상", uk: "Відео", de: "Videos", pl: "Wideo"), "\u{E714}"),
-    ];
-    all.extend(names.into_iter().filter_map(|(id, name, glyph)| Some((known_folder(&id)?, name.into(), glyph))));
+    let mut all = vec![(home(), art::home_label().into(), art::HOME)];
+    all.extend(art::folders(KF_FLAG_DONT_VERIFY as u32).map(|(path, name, glyph)| (path, name.into(), glyph)));
     let drives = unsafe { GetLogicalDrives() };
     for c in (0..26).filter(|i| drives >> i & 1 != 0).map(|i| (b'A' + i as u8) as char) {
         let root = format!("{c}:\\");
-        if matches!(unsafe { GetDriveTypeW(w(&root).as_ptr()) }, 2 | 3) { all.push((root.into(), format!("{c}:"), "\u{EDA2}")); }
+        if matches!(unsafe { GetDriveTypeW(w(&root).as_ptr()) }, 2 | 3) { all.push((root.into(), format!("{c}:"), art::DRIVE)); }
     }
     all.truncate((PLACES - PLACE) as usize);
     all
+}
+
+/// As in the file manager, highlight the closest parent, e.g. Downloads inside a user's home.
+pub(crate) fn active_place(places: &[(PathBuf, String, &'static str)], folder: &Path) -> Option<usize> {
+    let path = folder.to_string_lossy().to_lowercase();
+    places.iter().enumerate().filter(|(_, p)| art::is_inside(&path, &p.0.to_string_lossy().to_lowercase()))
+        .max_by_key(|(_, p)| p.0.as_os_str().len()).map(|(i, _)| i)
 }
 
 #[cfg(test)]
@@ -98,6 +94,20 @@ mod tests {
             assert_eq!(named_folder(&name.to_uppercase()), Some(path));
         }
         for none in ["", "..", r"Desktop\child", "D:foo", "no folder is called this"] { assert_eq!(named_folder(none), None); }
+    }
+    #[test]
+    fn same_shortcuts_and_longest_parent_as_the_file_manager() {
+        let items = places();
+        assert_eq!(items[0].2, art::HOME);
+        for (path, label, glyph) in art::folders(KF_FLAG_DONT_VERIFY as u32) {
+            assert!(items.contains(&(path, label.into(), glyph)));
+        }
+        let nav = vec![(r"C:\Users\Name".into(), String::new(), art::HOME),
+            (r"C:\Users\Name\Downloads".into(), String::new(), ""), (r"C:\".into(), String::new(), art::DRIVE)];
+        assert_eq!(active_place(&nav, Path::new(r"c:\users\name\DOWNLOADS\pdf")), Some(1));
+        assert_eq!(active_place(&nav, Path::new(r"C:\Users\Name\DownloadsOld")), Some(0));
+        assert_eq!(active_place(&nav, Path::new(r"C:\Users\Other")), Some(2));
+        assert_eq!(active_place(&nav, Path::new(r"D:\Users\Other")), None);
     }
     #[test]
     fn the_places_exist_and_have_names() {

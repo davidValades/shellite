@@ -26,6 +26,7 @@ pub mod dwrite;
 pub mod eco;
 pub mod edits;
 pub mod fg;
+pub mod file_icons;
 pub mod files;
 pub mod icons;
 pub mod install;

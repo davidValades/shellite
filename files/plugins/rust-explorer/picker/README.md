@@ -2,6 +2,8 @@
 
 The picker is part of `shellite-files.exe`. Shellite starts it for supported Open and Save As dialogs when **Settings → General → Windows → Open and save with Shellite** is on. Trial and hands-off sessions leave other programs alone.
 
+The file manager and picker share shortcut labels, Fluent icons and file type icons. Turning on *Colored icons in the left pane* in the file manager also changes the next dialog. Only the visible items request pictures, on a worker that ends with the dialog.
+
 ## Using it
 
 - Ctrl+L focuses the address, Ctrl+F searches, Backspace in the list goes up, and F5 refreshes.
@@ -22,7 +24,7 @@ The picker receives [out-of-process window events](https://learn.microsoft.com/w
 
 ## Regression check on Windows
 
-Run these commands from the repository root in PowerShell. Use a private desktop for any command that answers dialogs. The test asks for an HTML download, navigates into an empty subfolder and checks the path returned by the host. It does not write a download.
+Run these commands from the repository root in PowerShell. Use a private desktop for any command that answers dialogs. The test asks for an HTML download, keeps the application busy for 600 ms, navigates into an empty subfolder and checks the path returned by the host. It does not write a download.
 
 ```powershell
 cargo test --locked --manifest-path files/Cargo.toml -p winrust-picker
@@ -32,7 +34,7 @@ cargo build --locked -p smooth-platform --example desk
 $dialog = (Resolve-Path .\files\target\debug\examples\dialog.exe).Path
 $base = Join-Path (Resolve-Path .\target).Path ([guid]::NewGuid().ToString())
 $dest = (New-Item -ItemType Directory -Path (Join-Path $base 'destino') -Force).FullName
-.\target\debug\examples\desk.exe on - $dialog download $base --name v1.html --with $dialog --into $dest --say informe --expect (Join-Path $dest 'informe.html')
+.\target\debug\examples\desk.exe on - $dialog download $base --name v1.html --busy --with $dialog --into $dest --say informe --expect (Join-Path $dest 'informe.html')
 ```
 
 The example can act as its own picker. To check the packaged executable, pass the path to `shellite-files.exe` after `--with`. Use `--say cancel`, `--say windows` or `--say die` without `--into` and `--expect` to check cancellation and recovery.

@@ -2,6 +2,7 @@
 //! The three sections of the left pane — Quick access, Drives and Network: each heading folds its rows on a click.
 //! The folded state lasts while the window is open (no file is written).
 use super::*;
+use winrust_common::file_icons as art;
 use super::nav_pins::NAV;
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -31,7 +32,7 @@ fn head(sec: Section, title: &str) -> NavItem {
 
 fn drive_item(d: &Drive) -> NavItem {
     NavItem {
-        title: d.title.clone(), path: PathBuf::from(&d.root), glyph: if d.icon == SIID_DRIVENET { "\u{E8CE}" } else { "\u{EDA2}" },
+        title: d.title.clone(), path: PathBuf::from(&d.root), glyph: if d.icon == SIID_DRIVENET { "\u{E8CE}" } else { art::DRIVE },
         cap: d.cap, sec: None,
     }
 }
@@ -47,7 +48,7 @@ pub(crate) unsafe fn paint_heading(dc: HDC, it: &NavItem, i: usize, y: i32, righ
     text(dc, &it.title, rc(sc(18), y + sc(6), right - sc(22), y + sc(compact::cur().nav_head)), ink, DT_LEFT);
     // a chevron at the right: a click on the heading folds or unfolds its section
     SelectObject(dc, f_glyph);
-    let chevron = if it.sec.is_some_and(section_folded) { "\u{E76C}" } else { "\u{E70D}" };
+    let chevron = if it.sec.is_some_and(section_folded) { "\u{E76C}" } else { art::DOWN };
     text(dc, chevron, rc(right - sc(22), y + sc(6), right - sc(2), y + sc(compact::cur().nav_head)), ink, DT_CENTER);
 }
 
@@ -58,7 +59,7 @@ pub fn nav_init(h: HWND) {
     let mut v = vec![head(Section::Quick, pins::heading())];
     let mut pin_count = 0;
     if !section_folded(Section::Quick) {
-        v.push(NavItem { title: t!("Главная", "Home", ar: "الرئيسية", ja: "ホーム", pt: "Início", zh: "主页", es: "Inicio", de: "Start", fr: "Accueil", tr: "Ana sayfa", tw: "首頁", ko: "홈", uk: "Головна", pl: "Strona główna").into(), path: home, glyph: "\u{E80F}", cap: None, sec: None });
+        v.push(NavItem { title: art::home_label().into(), path: home, glyph: art::HOME, cap: None, sec: None });
         v.push(NavItem { title: crate::repos::title().into(), path: REPOS.into(), glyph: REPO_GLYPH, cap: None, sec: None });
         let rows = pin_rows();
         pin_count = rows.len();
@@ -70,7 +71,7 @@ pub fn nav_init(h: HWND) {
         let favorites = labels::folders();
         if !favorites.is_empty() {
             let folded = labels::folded();
-            v.push(NavItem { title: labels::favorites_label().into(), path: FAVORITES.into(), glyph: if folded { "\u{E76C}" } else { "\u{E70D}" }, cap: None, sec: None });
+            v.push(NavItem { title: labels::favorites_label().into(), path: FAVORITES.into(), glyph: if folded { "\u{E76C}" } else { art::DOWN }, cap: None, sec: None });
             if !folded { v.extend(favorites.into_iter().map(|p| NavItem { title: label(&p), path: p, glyph: FAVORITE_GLYPH, cap: None, sec: None })); }
         }
         v.push(NavItem { title: t!("Корзина", "Recycle Bin", ar: "سلة المحذوفات", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик", pl: "Kosz").into(), path: PathBuf::from(crate::BIN), glyph: "\u{E74D}", cap: None, sec: None });

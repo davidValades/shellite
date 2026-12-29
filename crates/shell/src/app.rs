@@ -161,6 +161,7 @@ pub struct App {
     rx: Receiver<Msg>,
     host: isize,
     pub to: Services,
+    files_ready: bool,
     dialogs: Option<desktop::FileDialogs>,
     pub screens: Vec<Overlay>,
     pub shown: Shown,
@@ -292,6 +293,7 @@ impl App {
             rx,
             host,
             to,
+            files_ready: false,
             dialogs: None,
             screens: vec![],
             shown: Shown::default(),
@@ -358,6 +360,10 @@ impl App {
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
+        if !run.hands_off {
+            let link = a.link.clone();
+            crate::companion::start(move || link.send(Msg::FilesReady));
+        }
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
@@ -1243,6 +1249,10 @@ impl App {
                 }
                 self.limits();
             }
+            Msg::FilesReady => {
+                self.files_ready = true;
+                self.take_dialogs();
+            }
             Msg::Release(a) => self.newest(a),
             Msg::Fetched(v) => {
                 if st.update.busy() {
@@ -1477,7 +1487,7 @@ impl App {
     }
     /// Our window where other programs ask for a file.
     fn take_dialogs(&mut self) {
-        if !self.st.cfg.general.file_dialogs || self.run.trial || self.run.hands_off {
+        if !self.files_ready || !self.st.cfg.general.file_dialogs || self.run.trial || self.run.hands_off {
             self.dialogs = None;
         } else if !self.dialogs.as_mut().is_some_and(|d| d.running()) {
             self.dialogs = desktop::FileDialogs::start();

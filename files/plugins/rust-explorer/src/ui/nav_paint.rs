@@ -293,7 +293,4 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
     0
 }
 
-/// `dir` is `root` or a folder below it (both in lower case): `c:\work2` is not inside `c:\work`.
-pub(crate) fn is_inside(dir: &str, root: &str) -> bool {
-    dir.strip_prefix(root).is_some_and(|rest| rest.is_empty() || root.ends_with('\\') || rest.starts_with('\\'))
-}
+pub(crate) use winrust_common::file_icons::is_inside;
