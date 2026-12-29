@@ -1158,6 +1158,9 @@ impl App {
                 if let Some(t) = top {
                     st.top = t;
                 }
+                let preview = matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Settings(Page::Bar)));
+                let levels = |st: &State| [Island::Temperature, Island::GpuTemperature].map(|i| st.samples(i).back().filter(|_| st.cfg.bar.order.contains(&i)).map(|v| (v * 100.).round() as i32));
+                let before = preview.then(|| levels(st));
                 if sample.is_none() {
                     if let Some(value) = st.pawn_value {
                         st.temperatures.push_back(value);
@@ -1167,7 +1170,7 @@ impl App {
                     }
                 }
                 if let Some(sample) = sample {
-                    let previous = [st.temperatures.is_empty(), st.graphics.is_empty(), st.gpu_temperatures.is_empty()];
+                    let graphics_missing = st.graphics.is_empty();
                     for (hist, value) in [(&mut st.temperatures, st.pawn_value.or(sample.cpu_temperature)), (&mut st.graphics, sample.gpu), (&mut st.gpu_temperatures, sample.gpu_temperature)] {
                         if let Some(v) = value {
                             hist.push_back(v);
@@ -1178,11 +1181,12 @@ impl App {
                             hist.clear()
                         }
                     }
-                    if previous != [st.temperatures.is_empty(), st.graphics.is_empty(), st.gpu_temperatures.is_empty()]
-                        && matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Settings(Page::Bar)))
-                    {
+                    if preview && graphics_missing != st.graphics.is_empty() {
                         self.dirty |= topic::VIEW;
                     }
+                }
+                if before.is_some_and(|old| old != levels(st)) {
+                    self.dirty |= topic::VIEW;
                 }
                 if matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Widget(_) | What::Performance(_))) {
                     self.dirty |= topic::STATS;

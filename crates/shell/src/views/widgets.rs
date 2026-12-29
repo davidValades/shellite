@@ -82,8 +82,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             for m in metric_rows(st, *i) {
                 if single {
-                    let (glyph, col) = metric_style(m, &c);
-                    ui.glyph(glyph, head.cut_left(26.), 18., col);
+                    let col = metric_icon(ui, m, head.cut_left(26.), 18., 0.);
                     head.cut_left(6.);
                     if matches!(m, Island::Cpu | Island::Memory) {
                         ui.spot(head, super::settings::island_name(m), 10., Act::Open(What::Widget(m)));
@@ -94,12 +93,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
                     break;
                 }
                 let mut r = a.cut_top(54.);
-                let (glyph, col) = metric_style(m, &c);
                 let name = super::settings::island_name(m);
                 if matches!(m, Island::Cpu | Island::Memory) {
                     ui.spot(r, name, 10., Act::Open(What::Widget(m)));
                 }
-                ui.glyph(glyph, r.cut_left(26.), 17., col);
+                let col = metric_icon(ui, m, r.cut_left(26.), 17., 0.);
                 ui.text(name, r.cut_left(126.), 13., 500, c.text);
                 ui.right(&metric_value(st, m), r.cut_right(74.), 16., 600, c.text);
                 ui.p.chart(r.inset(3., 11.), &history(st, m, 60), 1.7, col, true);

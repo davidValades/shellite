@@ -685,8 +685,7 @@ impl List<'_, '_, '_> {
             ui.p.fill(r, r.h / 2., fill);
             ui.p.stroke(r, r.h / 2., 1., ui.c.text.alpha(0.12));
             for (m, cell) in cells(bar, i, r) {
-                let (glyph, col) = super::bar::metric_style(m, &ui.c);
-                ui.glyph(glyph, cell, 18., col);
+                super::bar::metric_icon(ui, m, cell, 18., 0.);
             }
         }
         if let Some((src, dst, a, b, end, waist, cross)) = pair {
@@ -704,8 +703,7 @@ impl List<'_, '_, '_> {
                     if let Some((_, to)) = final_cells.iter().find(|p| p.0 == m) {
                         cell = cell.offset((to.cx() - cell.cx()) * settle, (to.cy() - cell.cy()) * settle + arc * (1. - cross) * (phase * std::f32::consts::PI).sin());
                     }
-                    let (glyph, col) = super::bar::metric_style(m, &ui.c);
-                    ui.glyph(glyph, cell, 18., col.mix(ui.c.on_accent, tint));
+                    super::bar::metric_icon(ui, m, cell, 18., tint);
                 }
             }
         }

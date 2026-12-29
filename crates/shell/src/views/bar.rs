@@ -235,7 +235,31 @@ pub fn metric_value(st: &State, i: Island) -> String {
         percent(*v)
     }
 }
-pub fn metric_style(i: Island, c: &Palette) -> (char, Color) {
+fn temperature_level(st: &State, m: Island) -> Option<f32> {
+    if !matches!(m, Island::Temperature | Island::GpuTemperature) {
+        return None;
+    }
+    st.samples(m).back().copied().filter(|v| v.is_finite()).map(|v| v.clamp(0., 1.))
+}
+
+pub fn metric_icon(ui: &mut Ui, m: Island, r: Rect, size: f32, tint: f32) -> Color {
+    let (glyph, base) = metric_style(m, &ui.c);
+    let col = base.mix(ui.c.on_accent, tint);
+    ui.glyph(glyph, r, size, col);
+    if let Some(level) = temperature_level(ui.st, m) {
+        // Match the glass in tools/icons/generate.mjs (24-unit viewBox).
+        // The bulb is zero and the highest graduation is 100 °C.
+        let k = size / 24.;
+        let x = r.cx() - 1.7 * k;
+        let y = r.cy() + 5.2 * k;
+        let height = (2.25 + 9.55 * level) * k;
+        ui.p.fill(rect(x - 1.05 * k, y - height, 2.1 * k, height), 1.05 * k, col);
+        ui.p.circle(x, y, 2.25 * k, col);
+    }
+    col
+}
+
+fn metric_style(i: Island, c: &Palette) -> (char, Color) {
     let (glyph, tint) = match i {
         Island::Game => (g::GAME, 0x68e8ad),
         Island::Cpu => (g::CPU, 0x73caff),
@@ -408,18 +432,20 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.add(1., |ui, r| ui.p.fill(r.inset(0., 11.), 0., c.track));
                     f.gap(gap)
                 }
-                let (glyph, col) = metric_style(m, &c);
+                let (_, col) = metric_style(m, &c);
                 let thermal = matches!(m, Island::Temperature | Island::GpuTemperature);
                 if compact {
                     f.add(46., |ui, r| {
                         let mut label = rect(r.x, r.y + 4., r.w, 17.);
-                        ui.glyph(glyph, label.cut_left(15.), if thermal { 15. } else { 13. }, col);
+                        metric_icon(ui, m, label.cut_left(15.), if thermal { 15. } else { 13. }, 0.);
                         ui.center(&metric_value(st, m).replace(" °C", "°"), label, 11., 600, c.text);
                         ui.p.chart(rect(r.x + 2., r.y + 21., r.w - 4., 12.), &history(st, m, CHART), 1.3, col, true);
                     });
                     continue;
                 }
-                f.add(18., |ui, r| ui.glyph(glyph, r, if thermal { 18. } else { 16. }, col));
+                f.add(18., |ui, r| {
+                    metric_icon(ui, m, r, if thermal { 18. } else { 16. }, 0.);
+                });
                 f.gap(5.);
                 f.add(43., |ui, r| ui.p.chart(r.inset(0., 10.), &history(st, m, CHART), 1.5, col, true));
                 f.gap(4.);
@@ -882,6 +908,21 @@ mod tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let st = State::new(Default::default(), look);
         assert!(matches!(whole(&st, Island::ShowDesktop), Some((_, Act::ShowDesktop))));
+    }
+
+    #[test]
+    fn thermometer_tracks_each_sensor_and_limits_only_the_fill() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        assert_eq!(temperature_level(&st, Island::Temperature), None);
+        st.temperatures.extend([0.75, 0.42]);
+        st.gpu_temperatures.push_back(0.83);
+        assert_eq!(temperature_level(&st, Island::Temperature), Some(0.42));
+        assert_eq!(temperature_level(&st, Island::GpuTemperature), Some(0.83));
+        st.temperatures.push_back(1.05);
+        assert_eq!(temperature_level(&st, Island::Temperature), Some(1.));
+        assert_eq!(metric_value(&st, Island::Temperature), "105 °C");
     }
 
     #[test]
