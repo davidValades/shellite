@@ -673,3 +673,6 @@ Prefer performance while playing = 遊戲時優先考慮效能
 Restore the previous power mode when leaving the game. = 退出遊戲時還原先前的電源模式。
 Drop one performance island onto another to combine them. = 將一個效能島拖到另一個上方即可合併。
 GPU temperature = GPU 溫度
+Install PawnIO = 安裝 PawnIO
+Optional driver via WinGet = 透過 WinGet 安裝選用驅動程式
+Allow the temperature reader for this session = 允許在此次工作階段讀取溫度

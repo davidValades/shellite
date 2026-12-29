@@ -422,6 +422,19 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
 
+            Act::PawnIO => {
+                if self.st.pawn_busy {
+                    return;
+                }
+                self.st.pawn_busy = true;
+                if self.st.pawn.take().is_some() {
+                    self.st.pawn_value = None;
+                    self.st.temperatures.clear();
+                } else {
+                    self.st.pawn = jobs::pawn(&self.link, self.st.pawn_installed);
+                }
+                self.dirty |= topic::VIEW | topic::STATS | topic::COOLING;
+            }
             Act::Claude(to) => {
                 let done = if to == Claude::Code { crate::install::claude_setup() } else { crate::install::claude_undo() };
                 match &done {

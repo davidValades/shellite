@@ -672,3 +672,6 @@ Prefer performance while playing = 게임 중 성능 우선
 Restore the previous power mode when leaving the game. = 게임을 종료하면 이전 전원 모드로 돌아갑니다.
 Drop one performance island onto another to combine them. = 성능 섬을 다른 섬 위로 끌어 합치세요.
 GPU temperature = GPU 온도
+Install PawnIO = PawnIO 설치
+Optional driver via WinGet = WinGet을 통한 선택적 드라이버
+Allow the temperature reader for this session = 이 세션에서 온도 읽기 허용

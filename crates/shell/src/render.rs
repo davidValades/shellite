@@ -236,6 +236,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Widget(Island::Memory)
         }
+        "pawnio-install" | "pawnio-ready" => {
+            st.pawn_installed = name == "pawnio-ready";
+            What::Settings(Page::Bar)
+        }
         "performance-merge" => {
             st.cfg.bar.groups.clear();
             st.metric_drag = Some((Island::Cpu, 12., 0.));

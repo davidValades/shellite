@@ -673,3 +673,6 @@ Prefer performance while playing = Oyunlarda performansa öncelik ver
 Restore the previous power mode when leaving the game. = Oyundan çıkınca önceki güç moduna dön.
 Drop one performance island onto another to combine them. = Birleştirmek için bir performans adasını diğerinin üzerine sürükleyin.
 GPU temperature = GPU sıcaklığı
+Install PawnIO = PawnIO yükle
+Optional driver via WinGet = WinGet ile isteğe bağlı sürücü
+Allow the temperature reader for this session = Bu oturumda sıcaklık okumaya izin ver

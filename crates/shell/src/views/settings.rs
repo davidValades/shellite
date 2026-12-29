@@ -291,6 +291,16 @@ fn rows(l: &mut List, p: Page) {
                     (tr("Separate").into(), groups == enabled, Act::Set(Rc::new(|c| c.bar.groups.clear()))),
                 ],
             );
+            if smooth_platform::pawnio::supported() {
+                let title = format!("PawnIO · {}", tr("CPU temperature"));
+                if st.pawn_busy {
+                    l.note(&format!("{title} …"))
+                } else if !st.pawn_installed {
+                    l.button(&title, tr("Optional driver via WinGet"), tr("Install PawnIO"), Act::PawnIO);
+                } else {
+                    l.switch(&title, tr("Allow the temperature reader for this session"), st.pawn.is_some(), Act::PawnIO);
+                }
+            }
             l.toggle(tr("Game mode"), "", cfg.games.detect, |c| c.games.detect ^= true);
             l.toggle(tr("Prefer performance while playing"), tr("Restore the previous power mode when leaving the game."), cfg.games.boost, |c| c.games.boost ^= true);
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));

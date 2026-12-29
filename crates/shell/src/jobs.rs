@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
 pub enum Msg {
+    Pawn(Result<Option<f32>, String>),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
@@ -591,4 +592,28 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+pub fn pawn(link: &Link, installed: bool) -> Option<std::sync::mpsc::SyncSender<()>> {
+    let link = link.clone();
+    if !installed {
+        thread("install-pawnio", move || link.send(Msg::Pawn(os::pawnio::install().map(|_| None).map_err(|e| e.to_string()))));
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    thread("cpu-temperature", move || {
+        let run = || -> std::io::Result<()> {
+            let client = os::pawnio::Client::start()?;
+            loop {
+                let value = client.sample()?;
+                link.send(Msg::Pawn(Ok(Some(value / 100.))));
+                if rx.recv().is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        };
+        link.send(Msg::Pawn(run().map(|_| None).map_err(|e| e.to_string())));
+    });
+    Some(tx)
 }

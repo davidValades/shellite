@@ -23,7 +23,7 @@
 - **Folders.** A small file manager of its own, with tabs, search, ZIP files that open like folders, and menus styled like the rest of Shellite. [Open and Save As](files/plugins/rust-explorer/picker/README.md) use the same icons, including for supported browser downloads.
 - **Repositories.** All your Git projects in one place: README reader, branch graph, Fetch/Pull/Push, reference filter, local staging and commits, side-by-side diffs and commit comparison.
 
-Settings, the Microsoft Store and its apps keep working. Icons animate subtly on hover and close buttons turn red with a rotating cross; *Settings → Appearance → Animate icons* turns the motion off. In *Settings → Bar → Islands*, drag performance islands together to group them. Shellite reads the busiest GPU engine and highest available GPU temperature directly from Windows. CPU temperature appears only when the firmware explicitly identifies a CPU thermal zone. Game mode can prioritize performance while playing.
+Settings, the Microsoft Store and its apps keep working. Icons animate subtly on hover and close buttons turn red with a rotating cross; *Settings → Appearance → Animate icons* turns the motion off. In *Settings → Bar → Islands*, drag performance islands together to group them. Shellite reads the busiest GPU engine and highest available GPU temperature directly from Windows. Shellite uses a CPU thermal zone if identified by firmware. On supported CPUs, *Settings → Bar → Islands → PawnIO* can install the optional driver with WinGet and authorize a temperature reader for this session. Only the reader needs elevation during monitoring. [Modules and licenses](crates/platform/pawnio/README.md). Game mode can prioritize performance while playing.
 
 ## A closer look
 

@@ -671,3 +671,6 @@ Prefer performance while playing = Při hraní upřednostnit výkon
 Restore the previous power mode when leaving the game. = Po ukončení hry obnovit původní režim napájení.
 Drop one performance island onto another to combine them. = Přetažením jednoho ostrůvku výkonu na druhý je spojíte.
 GPU temperature = Teplota GPU
+Install PawnIO = Nainstalovat PawnIO
+Optional driver via WinGet = Volitelný ovladač přes WinGet
+Allow the temperature reader for this session = Povolit čtení teploty pro tuto relaci

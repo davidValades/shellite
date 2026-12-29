@@ -609,10 +609,16 @@ impl App {
                 if disks {
                     self.disks_at = Some(Instant::now());
                 }
+                let temperature = widget == Some(Island::Temperature) || bar && self.st.cfg.bar.order.contains(&Island::Temperature);
+                if temperature && !self.st.pawn_busy {
+                    if let Some(reader) = &self.st.pawn {
+                        let _ = reader.try_send(());
+                    }
+                }
                 let ask = StatsAsk {
                     disks,
                     disk_activity,
-                    cpu_temperature: widget == Some(Island::Temperature) || bar && self.st.cfg.bar.order.contains(&Island::Temperature),
+                    cpu_temperature: temperature && self.st.pawn.is_none(),
                     graphics: widget == Some(Island::Temperature) || bar && self.st.cfg.bar.order.contains(&Island::Graphics),
                     gpu_temperature: widget == Some(Island::Temperature) || bar && self.st.cfg.bar.order.contains(&Island::GpuTemperature),
                     processes: match widget {
@@ -1121,9 +1127,17 @@ impl App {
                 if let Some(t) = top {
                     st.top = t;
                 }
+                if sample.is_none() {
+                    if let Some(value) = st.pawn_value {
+                        st.temperatures.push_back(value);
+                        if st.temperatures.len() > 60 {
+                            st.temperatures.pop_front();
+                        }
+                    }
+                }
                 if let Some(sample) = sample {
                     let previous = [st.temperatures.is_empty(), st.graphics.is_empty(), st.gpu_temperatures.is_empty()];
-                    for (hist, value) in [(&mut st.temperatures, sample.cpu_temperature), (&mut st.graphics, sample.gpu), (&mut st.gpu_temperatures, sample.gpu_temperature)] {
+                    for (hist, value) in [(&mut st.temperatures, st.pawn_value.or(sample.cpu_temperature)), (&mut st.graphics, sample.gpu), (&mut st.gpu_temperatures, sample.gpu_temperature)] {
                         if let Some(v) = value {
                             hist.push_back(v);
                             if hist.len() > 60 {
@@ -1148,6 +1162,33 @@ impl App {
                 self.read = now;
                 // Painting would ask for the next look, but perhaps there is nothing to paint.
                 self.demand();
+            }
+            Msg::Pawn(Ok(Some(value))) => {
+                if st.pawn.is_none() {
+                    return;
+                }
+                let first = st.pawn_busy;
+                st.pawn_busy = false;
+                st.pawn_value = Some(value);
+                if first {
+                    st.temperatures.clear();
+                    st.temperatures.push_back(value);
+                    self.dirty |= topic::VIEW | topic::COOLING | topic::CPU | topic::MEMORY | topic::STATS;
+                    if !st.cfg.bar.order.contains(&Island::Temperature) {
+                        self.set(|c| c.bar.order.push(Island::Temperature));
+                    }
+                }
+            }
+            Msg::Pawn(result) => {
+                st.pawn_busy = false;
+                st.pawn = None;
+                st.pawn_value = None;
+                st.pawn_installed = smooth_platform::pawnio::installed();
+                st.temperatures.clear();
+                self.dirty |= topic::VIEW | topic::STATS | topic::COOLING | topic::CPU | topic::MEMORY;
+                if let Err(e) = result {
+                    self.say(tr("That did not work"), &format!("PawnIO · {e}"))
+                }
             }
             Msg::Desktop(r) => {
                 self.st.desktop = crate::entry::enabled();
@@ -1979,6 +2020,7 @@ impl App {
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
+                self.st.pawn_installed = smooth_platform::pawnio::installed();
                 let c = &self.st.cfg;
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));

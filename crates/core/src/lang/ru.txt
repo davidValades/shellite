@@ -670,3 +670,6 @@ Prefer performance while playing = Приоритет производитель
 Restore the previous power mode when leaving the game. = При выходе из игры восстановить прежний режим питания.
 Drop one performance island onto another to combine them. = Перетащите один островок производительности на другой для объединения.
 GPU temperature = Температура ГП
+Install PawnIO = Установить PawnIO
+Optional driver via WinGet = Дополнительный драйвер через WinGet
+Allow the temperature reader for this session = Разрешить чтение температуры на время сеанса

@@ -671,3 +671,6 @@ Prefer performance while playing = Leistung beim Spielen bevorzugen
 Restore the previous power mode when leaving the game. = Beim Verlassen des Spiels den vorherigen Energiemodus wiederherstellen.
 Drop one performance island onto another to combine them. = Ziehe eine Leistungsinsel auf eine andere, um sie zu verbinden.
 GPU temperature = GPU-Temperatur
+Install PawnIO = PawnIO installieren
+Optional driver via WinGet = Optionaler Treiber über WinGet
+Allow the temperature reader for this session = Temperaturmessung für diese Sitzung erlauben

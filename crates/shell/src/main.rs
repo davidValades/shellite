@@ -63,6 +63,26 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
+    if first == "--probe-temperature" {
+        use_console();
+        println!("PawnIO installed={} supported={}", smooth_platform::pawnio::installed(), smooth_platform::pawnio::supported());
+        if arg(1) == "--read" {
+            match smooth_platform::pawnio::Client::start().and_then(|c| c.sample()) {
+                Ok(t) => println!("CPU {t:.1} °C"),
+                Err(e) => {
+                    eprintln!("PawnIO: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        return;
+    }
+    if first == "--cpu-temperature" {
+        if let (Ok(pid), Ok(key)) = (arg(1).parse(), arg(2).parse()) {
+            let _ = smooth_platform::pawnio::serve(pid, key);
+        }
+        return;
+    }
     if speaks(first) {
         use_console();
     }

@@ -670,3 +670,6 @@ Prefer performance while playing = Preferuj wydajność podczas gry
 Restore the previous power mode when leaving the game. = Po wyjściu z gry przywróć poprzedni tryb zasilania.
 Drop one performance island onto another to combine them. = Przeciągnij wyspę wydajności na inną, aby je połączyć.
 GPU temperature = Temperatura GPU
+Install PawnIO = Zainstaluj PawnIO
+Optional driver via WinGet = Opcjonalny sterownik z WinGet
+Allow the temperature reader for this session = Zezwól na odczyt temperatury w tej sesji
