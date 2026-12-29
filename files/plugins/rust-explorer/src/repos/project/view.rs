@@ -88,6 +88,15 @@ fn hit(p: &Project, y: i32) -> Option<usize> {
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let x = lp as i16 as i32;
     let y = (lp >> 16) as i16 as i32;
+    if m == WM_LBUTTONDOWN {
+        PROJECT.with_borrow(|p| {
+            if y < header() { p.tab_motion.restart(); }
+            else if p.detail { p.diff.motion.restart(); }
+            else if compose::shown(p) { p.composer.motion.restart(); }
+            else { p.bar.motion.restart(); }
+        });
+        InvalidateRect(h, ptr::null(), 0);
+    }
     match m {
         WM_PAINT => paint_frame(h, |dc, r| PROJECT.with_borrow(|p| draw(dc, r, p))),
         WM_ERASEBKGND => return 1,
@@ -188,9 +197,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             } else { None };
             let action = (m == WM_MOUSEMOVE).then(|| toolbar::hit(client(h).right, header(), x, y)).flatten();
             if PROJECT.with_borrow_mut(|p| {
+                let tab = (m == WM_MOUSEMOVE && (0..header()).contains(&y) && x >= sc(8))
+                    .then(|| (x - sc(8)) / tab_width(area.right)).filter(|&i| i < TABS.len() as i32);
+                let tab_changed = std::mem::replace(&mut p.tab_hot, tab) != tab;
                 if p.detail {
                     if m == ui::WM_MOUSELEAVE { p.diff.down = None; }
-                    return diff::update(p, |v, p| v.hover(p, area, x, if m == WM_MOUSEMOVE { y } else { -1 }));
+                    return tab_changed | diff::update(p, |v, p| v.hover(p, area, x, if m == WM_MOUSEMOVE { y } else { -1 }));
                 }
                 let prev = p.bar.hot;
                 let before = p.composer.hot;
@@ -198,7 +210,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 p.bar.hot = action.filter(|_| has_bar(p));
                 if m == ui::WM_MOUSELEAVE { p.bar.pressed = None; }
                 let changed = has_bar(p) && p.refs.hover(area, x, if m == WM_MOUSEMOVE { y } else { -1 });
-                std::mem::replace(&mut p.hot, hot) != hot || prev != p.bar.hot || before != p.composer.hot || changed
+                std::mem::replace(&mut p.hot, hot) != hot || prev != p.bar.hot || before != p.composer.hot || changed || tab_changed
             }) { InvalidateRect(h, ptr::null(), 0); }
         }
         WM_MOUSEWHEEL | WM_VSCROLL if browsing() => {
@@ -256,10 +268,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
 unsafe fn font(dc: HDC, size: i32, bold: bool) {
     SelectObject(dc, kept_font(size, if bold { 600 } else { 400 }, ui_face()) as _);
 }
-unsafe fn icon(dc: HDC, glyph: &str, r: RECT, color: u32) {
-    SelectObject(dc, kept_font(15, 400, winrust_common::style::icon_face()) as _);
-    text(dc, glyph, r, color, DT_CENTER);
-}
 pub(in crate::repos) fn link() -> u32 { mix(pal().text, pal().accent, if winrust_common::style::style().light() { 0.7 } else { 0.5 }) }
 fn green() -> u32 { if winrust_common::style::style().light() { 0x337219 } else { 0x71C051 } }
 unsafe fn draw(dc: HDC, r: RECT, p: &Project) {
@@ -270,16 +278,21 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Project) {
     let width = tab_width(r.right);
     let bottom = header();
     fill(dc, rc(0, bottom - 1, r.right, bottom), pal().line, 0);
+    let mut tabs = ui::icon_motion::Frame::for_panel(&p.tab_motion, p.tab_hot.unwrap_or(-1));
     for (i, tab) in TABS.into_iter().enumerate() {
         let x = sc(8) + width * i as i32;
         let active = TAB.get() == tab;
         let color = if active { pal().text } else { pal().dim };
         let with_icon = width >= sc(103);
-        if with_icon { icon(dc, ["\u{E8B7}", "\u{E70F}", "\u{E81C}"][i], rc(x, 0, x + sc(34), bottom), color); }
+        if with_icon {
+            SelectObject(dc, kept_font(15, 400, winrust_common::style::icon_face()) as _);
+            tabs.draw(dc, Some(i as i32), ["\u{E8B7}", "\u{E70F}", "\u{E81C}"][i], rc(x, 0, x + sc(34), bottom), color, 15);
+        }
         font(dc, 13, active);
         text(dc, name(tab), rc(x + if with_icon { sc(34) } else { 0 }, 0, x + width, bottom), color, if with_icon { DT_LEFT } else { DT_CENTER });
         if active { fill(dc, rc(x + sc(4), bottom - sc(3), x + width - sc(6), bottom), pal().accent, sc(2)); }
     }
+    if tabs.finish_panel(&p.tab_motion) { SetTimer(WINDOW.get(), toolbar::TIMER, 16, None); }
     let right = r.right - sc(18);
     let room = right - sc(20) - width * 3;
     if room > sc(76) {

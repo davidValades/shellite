@@ -36,7 +36,7 @@ pub(super) struct Viewer {
     pub hot: Option<Button>,
     pub down: Option<Button>,
     pub copied: bool,
-    motion: icon_motion::Panel,
+    pub(super) motion: icon_motion::Panel,
     files_motion: icon_motion::Panel,
 }
 

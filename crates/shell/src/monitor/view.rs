@@ -104,13 +104,13 @@ impl View<'_, '_> {
         self.spot(r, action, label);
         let color = if matches!(action, Action::Dismiss | Action::Clear) { self.c.dim } else { self.c.text };
         if action.is_close() || matches!(action, Action::Minimise | Action::Maximise) {
-            self.p.icon(ch, r, 15., color);
+            crate::ui::glyph::Glyph { ch, r, size: 15., color }.still(self.p);
         } else if let Some(animations) = self.animations {
             let g = crate::ui::glyph::Glyph { ch, r, size: 15., color };
             self.glyphs.push(g);
             animations.draw(self.p, g);
         } else {
-            self.p.icon(ch, r, 15., color);
+            crate::ui::glyph::Glyph { ch, r, size: 15., color }.still(self.p);
         }
     }
     fn header(&mut self, mut a: Rect, tabs: Rect) {

@@ -84,6 +84,7 @@ pub mod g {
     pub const TEXT: char = '\u{E8D2}';
     pub const MORE: char = '\u{E712}';
     pub const LEAF: char = '\u{EC0A}';
+    pub const ENERGY: char = '\u{F003}';
     pub const SPEED: char = '\u{EC4A}';
     pub const CODE: char = '\u{E943}';
     pub const HOME: char = '\u{E80F}';
@@ -283,15 +284,15 @@ impl<'a, 'p> Ui<'a, 'p> {
             self.out.glyphs.push(g);
             animations.draw(self.p, g);
         } else {
-            self.p.icon(ch, r, size, color);
+            glyph::Glyph { ch, r, size, color }.still(self.p);
         }
     }
 
     pub fn icon_button(&mut self, r: Rect, glyph: char, label: &str, act: Act) -> &mut Spot {
         let close = close_icon(glyph, &act);
         if close {
-            // The hover layer fades in the red disc and turns its own white cross above this one.
-            self.p.icon(glyph, r, 15.0, self.c.dim);
+            // The hover layer paints its own white cross on a red disc.
+            glyph::Glyph { ch: glyph, r, size: 15., color: self.c.dim }.still(self.p);
         } else {
             self.glyph(glyph, r, 15.0, self.c.dim);
         }
@@ -414,13 +415,13 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
     }
     /// Draw an app or file picture, or its first letter until it arrives.
-    pub fn picture(&self, i: &IconRef, r: Rect) {
+    pub fn picture(&mut self, i: &IconRef, r: Rect) {
         // Out of sight there is no need to load anything either.
         if !self.p.sees(r) {
             return;
         }
         match i {
-            IconRef::Glyph(gl) => self.p.icon(*gl, r, r.h * 0.56, self.c.text),
+            IconRef::Glyph(gl) => self.glyph(*gl, r, r.h * 0.56, self.c.text),
             IconRef::App(k) | IconRef::File(k) => match self.st.icon(k) {
                 Some(b) => self.p.image_fit(&b, r, 1.0),
                 None => letter(self.p, &self.c, &self.st.app_name(k), r),
@@ -428,7 +429,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
     }
     /// Who a notification is from: their picture with the app in the corner, or just the app.
-    pub fn sender(&self, n: &smooth_platform::notify::Note, r: Rect) {
+    pub fn sender(&mut self, n: &smooth_platform::notify::Note, r: Rect) {
         let app = if n.aumid.is_empty() { IconRef::Glyph(g::BELL) } else { IconRef::App(self.st.sender(n)) };
         match n.face.as_ref().filter(|_| self.p.sees(r)).and_then(|f| Some((self.st.icon(&format!("{}{}", crate::icons::FACE, f.path))?, f.round))) {
             Some((b, round)) => {
@@ -443,7 +444,7 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn empty(&self, r: Rect, glyph: char, title: &str, sub: &str) {
         let a = r.center(r.w - 40.0, 78.0);
-        self.p.icon(glyph, rect(a.x, a.y, a.w, 26.0), 22.0, self.c.faint);
+        glyph::Glyph { ch: glyph, r: rect(a.x, a.y, a.w, 26.0), size: 22., color: self.c.faint }.still(self.p);
         self.center(title, rect(a.x, a.y + 32.0, a.w, 20.0), 13.0, 600, self.c.dim);
         self.center(sub, rect(a.x, a.y + 52.0, a.w, 18.0), 12.0, 400, self.c.faint);
     }

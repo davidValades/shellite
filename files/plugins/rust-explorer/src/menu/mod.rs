@@ -127,6 +127,7 @@ pub unsafe fn track_at(h: HWND, m: HMENU, at: Option<POINT>) -> i32 {
     let scale = (!mon.is_null() && GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 && dx != 0)
         .then_some(dx as f32 / 96.0);
     let id = with_popup_scale(scale, || TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, std::ptr::null()));
+    draw::stop();
     PostMessageW(h, WM_NULL, 0, 0); // flush popup state before a chained Shell menu ("Show more options") opens
     DestroyMenu(m);
     DeleteObject(bg as _);
@@ -173,6 +174,7 @@ pub fn themed_shell_active() -> bool { !SHELL_ROOT.get().is_null() }
 impl Drop for Popup {
     fn drop(&mut self) {
         unsafe {
+            draw::stop();
             DestroyMenu(self.menu);
             if let Some(bg) = self.brush {
                 DeleteObject(bg);

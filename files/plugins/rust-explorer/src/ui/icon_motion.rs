@@ -7,6 +7,131 @@ use crate::ownstyle::IconMotion;
 mod glyphs;
 use glyphs::{Gesture, Pose, gesture};
 
+#[path = "../../../../../crates/motion/src/icons.rs"]
+#[allow(dead_code)]
+mod icons;
+use icons::{Icon, SIDE, STEPS};
+
+thread_local! { pub(super) static RAIL: Panel = Panel::default(); }
+
+impl Panel {
+    pub(crate) fn restart(&self) { self.0.set(State::default()); }
+}
+
+pub(super) fn restart() { STATE.set(State::default()); }
+
+pub(crate) fn sample(elapsed: u64, duration: u64) -> Option<usize> {
+    (elapsed < duration).then(|| 1 + (elapsed * STEPS as u64 / duration) as usize)
+}
+
+pub(crate) unsafe fn symbol(dc: HDC, glyph: &str, r: RECT, ink: u32, size: i32, frame: usize) -> bool {
+    glyph.chars().next().filter(|c| c.len_utf8() == glyph.len()).and_then(Icon::get)
+        .is_some_and(|icon| unsafe { picture(dc, r, size, ink, icon, frame) })
+}
+
+// One memory DC per UI thread. Keep only the most recent resting symbols.
+// A display DPI or theme change naturally gives the glyph a new key.
+struct Tile {
+    key: (Icon, u32, i32),
+    bitmap: HBITMAP,
+}
+
+impl Drop for Tile {
+    fn drop(&mut self) { unsafe { DeleteObject(self.bitmap); } }
+}
+
+struct Cache {
+    dc: HDC,
+    tiles: std::collections::VecDeque<Tile>,
+}
+
+impl Drop for Cache {
+    fn drop(&mut self) { unsafe { DeleteDC(self.dc); } }
+}
+
+thread_local! {
+    static CACHE: std::cell::RefCell<Cache> = std::cell::RefCell::new(Cache {
+        dc: unsafe { CreateCompatibleDC(ptr::null_mut()) }, tiles: Default::default(),
+    });
+}
+
+// Box-filter the alpha mask before tinting it. AlphaBlend itself uses nearest
+// neighbour downsampling, which would lose thin strokes at 100% DPI.
+fn raster(icon: Icon, frame: usize, ink: u32, n: usize, dst: &mut [u32]) {
+    let mask = icon.mask(frame);
+    let area = (SIDE * SIDE) as u32;
+    for (i, pixel) in dst.iter_mut().enumerate() {
+        let (x, y) = (i % n * SIDE, i / n * SIDE);
+        let mut sum = 0;
+        for yy in y / n..(y + SIDE).div_ceil(n) {
+            let h = (y + SIDE).min((yy + 1) * n) - y.max(yy * n);
+            for xx in x / n..(x + SIDE).div_ceil(n) {
+                let w = (x + SIDE).min((xx + 1) * n) - x.max(xx * n);
+                let j = yy * SIDE + xx;
+                let alpha = if j & 1 == 0 { mask[j / 2] >> 4 } else { mask[j / 2] & 15 };
+                sum += (w * h) as u32 * alpha as u32 * 17;
+            }
+        }
+        let a = (sum + area / 2) / area;
+        let channel = |shift: u32| (((ink >> shift) & 255) * a + 127) / 255;
+        *pixel = (a << 24) | (channel(0) << 16) | (channel(8) << 8) | channel(16);
+    }
+}
+
+unsafe fn picture(dc: HDC, r: RECT, size: i32, ink: u32, icon: Icon, frame: usize) -> bool {
+    if !(1..=128).contains(&size) { return false; }
+    CACHE.with_borrow_mut(|cache| {
+        if cache.dc.is_null() { return false; }
+        let key = (icon, ink, size);
+        let mut fresh = None;
+        let bitmap = if let Some(tile) = cache.tiles.iter().find(|t| frame == 0 && t.key == key) {
+            tile.bitmap
+        } else {
+            let mut info = BITMAPINFO::default();
+            info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size, biHeight: -size, biPlanes: 1, biBitCount: 32, ..Default::default() };
+            let mut bits = ptr::null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+            if bitmap.is_null() { return false; }
+            fresh = Some(Tile { key, bitmap });
+            if bits.is_null() { return false; }
+            raster(icon, frame, ink, size as usize, std::slice::from_raw_parts_mut(bits.cast(), (size * size) as usize));
+            bitmap
+        };
+        let old = SelectObject(cache.dc, bitmap);
+        if old.is_null() { return false; }
+        let x = (r.left + r.right - size) / 2;
+        let y = (r.top + r.bottom - size) / 2;
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        let ok = AlphaBlend(dc, x, y, size, size, cache.dc, 0, 0, size, size, blend) != 0;
+        SelectObject(cache.dc, old);
+        if let Some(tile) = fresh.filter(|_| frame == 0 && size <= 48) {
+            if cache.tiles.len() >= 32 { cache.tiles.pop_front(); }
+            cache.tiles.push_back(tile);
+        }
+        ok
+    })
+}
+
+impl Frame {
+    fn sample_icon(&mut self, id: Id, icon: Icon) -> usize {
+        if self.hot != id.0 || self.state.motion.is_none() { return 0; }
+        self.hovered = Some(id);
+        let duration = self.state.motion.unwrap().enter.max(1);
+        let moving = &mut self.state.moving;
+        if self.state.hovered != Some(id) {
+            moving.push(Flight { id, start: self.time, from: 0., leaving: false, seen: true });
+        }
+        if let Some(f) = moving.iter_mut().find(|f| f.id == id) {
+            let elapsed = self.time.saturating_sub(f.start);
+            if let Some(index) = sample(elapsed, duration) {
+                f.seen = true;
+                return index;
+            }
+        }
+        icon.resting(true)
+    }
+}
 type Id = (i32, char);
 
 struct Flight {
@@ -104,6 +229,12 @@ impl Frame {
     }
 
     pub(crate) unsafe fn draw(&mut self, dc: HDC, key: Option<i32>, glyph: &str, r: RECT, color: u32, size: i32) {
+        if let Some(ch) = glyph.chars().next().filter(|c| c.len_utf8() == glyph.len()) {
+            if let Some(icon) = Icon::get(ch) {
+                let frame = key.map_or(0, |k| self.sample_icon((k, ch), icon));
+                if unsafe { picture(dc, r, sc(size), color, icon, frame) } { return; }
+            }
+        }
         let pose = key.zip(glyph.chars().next()).and_then(|id| self.pose(id, sc(size) as f32));
         unsafe {
             if !pose.is_some_and(|p| moved(dc, glyph, r, color, p)) { text(dc, glyph, r, color, DT_CENTER); }
@@ -217,6 +348,77 @@ mod tests {
     }
 
     #[test]
+    fn both_branches_grow_from_the_same_node_at_every_scale() {
+        let icon = Icon::get('\u{E943}').unwrap();
+        for n in [15, 18, 27, 36, 48] {
+            let count = |frame| {
+                let mut pixels = vec![0; n * n];
+                raster(icon, frame, 0x112233, n, &mut pixels);
+                let mut halves = [0; 2];
+                for (i, &pixel) in pixels.iter().enumerate() {
+                    if i / n < n / 2 && pixel >> 24 > 8 { halves[usize::from(i % n >= n / 2)] += 1; }
+                }
+                halves
+            };
+            assert_eq!(count(1), [0, 0]);
+            let (mid, end) = (count(10), count(STEPS));
+            for half in 0..2 { assert!(mid[half] > 0 && end[half] > mid[half], "{n}: {mid:?} {end:?}"); }
+            assert_eq!(end, count(0));
+        }
+    }
+
+    #[test]
+    fn rail_replays_on_click_and_drops_invisible_flights() {
+        let mut state = State::default();
+        for ch in ['\u{E943}', '\u{E81C}', '\u{F001}'] {
+            let icon = Icon::get(ch).unwrap();
+            let id = (42, ch);
+            let motion = IconMotion { enter: 300, ..NORMAL.unwrap() };
+            for (time, hot, expected) in [(0, 42, 1), (100, 42, 7), (300, 42, icon.resting(true)), (400, 42, icon.resting(true)), (405, NONE, 0), (410, 42, 1)] {
+                let mut f = Frame::new(state, hot, Some(motion), time);
+                assert_eq!(f.sample_icon(id, icon), expected);
+                state = f.end();
+                if (300..410).contains(&time) { assert!(state.moving.is_empty()); }
+            }
+            let panel = Panel(Cell::new(state));
+            panel.restart();
+            let mut f = Frame::new(panel.0.take(), 42, Some(motion), 430);
+            assert_eq!(f.sample_icon(id, icon), 1);
+            let mut f = Frame::new(f.end(), 42, None, 450);
+            assert_eq!(f.sample_icon(id, icon), 0);
+            state = f.end();
+            assert!(state.moving.is_empty());
+        }
+    }
+
+    #[test]
+    fn branch_stays_in_its_slot_at_different_scales() {
+        unsafe {
+            let dc = CreateCompatibleDC(ptr::null_mut());
+            let bmp = CreateBitmap(48, 48, 1, 32, ptr::null());
+            let old = SelectObject(dc, bmp);
+            for size in [17, 18, 27, 36] {
+                for frame in [0, 5, 12, STEPS] {
+                    PatBlt(dc, 0, 0, 48, 48, BLACKNESS);
+                    assert!(symbol(dc, "\u{E943}", rc(0, 0, 48, 48), 0xffffff, size, frame));
+                    let mut ink = 0;
+                    for y in 0..48 {
+                        for x in 0..48 {
+                            if GetPixel(dc, x, y) == 0 { continue; }
+                            ink += 1;
+                            assert!((x * 2 - 47_i32).abs().max((y * 2 - 47_i32).abs()) <= size + 1);
+                        }
+                    }
+                    assert!(ink > 0);
+                }
+            }
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+    }
+
+    #[test]
     fn one_shot_interruption_and_no_idle_frames() {
         let id = (RELOAD, '\u{E72C}');
         let sample = |state, hot, time, motion| {
@@ -246,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn gdi_rotates_only_the_symbol_and_restores_the_dc() {
+    fn gdi_draws_the_two_strokes_and_restores_the_dc() {
         gdiplus_start();
         unsafe {
             let dc = CreateCompatibleDC(ptr::null_mut());
@@ -271,11 +473,11 @@ mod tests {
                 (frame.end(), pixels)
             };
             let (s, start) = draw(State::default(), 0);
-            let (s, middle) = draw(s, 210);
+            let (s, middle) = draw(s, ownstyle::icon_motion().unwrap().enter / 2);
             fs::write(&file, "off").unwrap();
             ownstyle::reload_icons(Some(&dir));
             let (s, disabled) = draw(s, 230);
-            assert_eq!(disabled, start);
+            assert_ne!(disabled, middle);
             assert!(s.moving.is_empty());
             fs::write(&file, "calm 240 200").unwrap();
             ownstyle::reload_icons(Some(&dir));
@@ -291,7 +493,7 @@ mod tests {
             DeleteObject(bmp);
             DeleteDC(dc);
             assert_ne!(start, middle);
-            assert_eq!(start, end);
+            assert_eq!(disabled, end);
             assert!(s.moving.is_empty());
         }
     }

@@ -696,7 +696,7 @@ fn programs(ui: &mut Ui, mut a: Rect, b: &Basics) {
         let check = r.cut_left(28.0).center(18.0, 18.0);
         if p.checked {
             ui.p.fill(check, 5.0, c.accent);
-            ui.p.icon(g::CHECK, check, 12.0, c.on_accent);
+            ui.glyph(g::CHECK, check, 12.0, c.on_accent);
         } else {
             ui.p.stroke(check, 5.0, 1.5, if p.elevated { c.line } else { c.faint });
         }

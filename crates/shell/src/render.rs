@@ -51,14 +51,13 @@ pub fn run(args: &[String]) -> Result<()> {
             // Transparent hover layers for a private desktop, where Windows has no pointer.
             let dir = std::path::Path::new(args.get(1).map_or(".", String::as_str));
             std::fs::create_dir_all(dir)?;
-            let turn = smooth_motion::glyphs::Gesture::Quarter;
             let size = (32. * scale).ceil() as u32;
             for i in 0..5 {
                 let bgra = gfx.offscreen(size, size, scale, |p| {
                     let r = rect(0., 0., 32., 32.);
                     glyph::paint_close_disc(p, r, false);
                     let cross = glyph::Glyph { ch: g::CLOSE, r, size: 15., color: Color::WHITE };
-                    cross.draw(p, turn.pose(turn.sample(has("calm"), i as f32 / 4., 0.), cross.size));
+                    cross.preview(p, i as f32 / 4., has("calm"));
                 })?;
                 os::image::save_png(&dir.join(format!("close{i}.png")), &Pixels { w: size, h: size, bgra })?;
             }
@@ -108,10 +107,9 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
-/// Five instants of the actual Fluent glyph and easing, at a scale suitable
+/// Five instants of the actual icon and easing, at a scale suitable
 /// for inspection without needing to capture the user's desktop.
 fn icon_motion(gfx: &Gfx, dir: &str, scale: f32, calm: bool) -> Result<()> {
-    use smooth_motion::glyphs::gesture;
     use smooth_motion::{Motion, Style};
     let duration = Motion { style: if calm { Style::Calm } else { Style::Springy }, ..Motion::default() }.glyph(false);
     let themes = [demo(false, None, None), demo(true, None, None)];
@@ -126,8 +124,12 @@ fn icon_motion(gfx: &Gfx, dir: &str, scale: f32, calm: bool) -> Result<()> {
         ("06-papelera", g::DELETE),
         ("07-fijar", g::PIN),
         ("08-volumen", g::VOLUME[3]),
+        ("09-mando", g::GAME),
+        ("10-rayo", g::BOLT),
+        ("11-unidad", g::DISK),
+        ("12-repos", g::CODE),
+        ("13-calculadora", g::CALC),
     ] {
-        let motion = gesture(ch);
         let bgra = gfx.offscreen(w, h, scale, |p| {
             for (row, st) in themes.iter().enumerate() {
                 let top = row as f32 * 88.;
@@ -138,7 +140,7 @@ fn icon_motion(gfx: &Gfx, dir: &str, scale: f32, calm: bool) -> Result<()> {
                     let r = rect(18. + i as f32 * 80., top + 10., 44., 44.);
                     p.fill(r, 14., c.accent.alpha(if c.dark { 0.22 } else { 0.12 }));
                     let glyph = glyph::Glyph { ch, r, size: 22., color: c.text };
-                    glyph.draw(p, motion.pose(motion.sample(calm, t, 0.), glyph.size));
+                    glyph.preview(p, t, calm);
                     p.text(&format!("{} ms", (duration.as_secs_f32() * t * 1000.).round() as u32), rect(r.x - 12., top + 56., 68., 23.), Ui::style(11., 500, c.dim, smooth_compose::Align::Center));
                 }
             }

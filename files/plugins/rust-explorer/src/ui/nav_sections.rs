@@ -38,7 +38,7 @@ fn drive_item(d: &Drive) -> NavItem {
 }
 
 /// Paints a section heading: hover/drop tint, the hairline above it (not above the first), its title and fold chevron.
-pub(crate) unsafe fn paint_heading(dc: HDC, it: &NavItem, i: usize, y: i32, right: i32, hot: i32, pin_hot: bool, f_head: HFONT, f_glyph: HFONT) {
+pub(crate) unsafe fn paint_heading(icons: &mut icon_motion::Frame, dc: HDC, it: &NavItem, i: usize, y: i32, right: i32, hot: i32, pin_hot: bool, f_head: HFONT, f_glyph: HFONT) {
     let drop = pin_hot && i == 0; // the Quick access heading is the drop target for pinning
     let hud = hot == i as i32;
     if drop || hud { fill(dc, rc(sc(8), y, right, y + sc(compact::cur().nav_head)), pal().hover, sc(8)); }
@@ -49,7 +49,7 @@ pub(crate) unsafe fn paint_heading(dc: HDC, it: &NavItem, i: usize, y: i32, righ
     // a chevron at the right: a click on the heading folds or unfolds its section
     SelectObject(dc, f_glyph);
     let chevron = if it.sec.is_some_and(section_folded) { "\u{E76C}" } else { art::DOWN };
-    text(dc, chevron, rc(right - sc(22), y + sc(6), right - sc(2), y + sc(compact::cur().nav_head)), ink, DT_CENTER);
+    icons.draw(dc, Some(i as i32), chevron, rc(right - sc(22), y + sc(6), right - sc(2), y + sc(compact::cur().nav_head)), ink, 12);
 }
 
 pub fn nav_init(h: HWND) {

@@ -17,7 +17,7 @@ pub(super) struct Composer {
     pub hot: Option<Button>,
     pub down: Option<Button>,
     pub restore: Option<(usize, usize)>,
-    motion: icon_motion::Panel,
+    pub(super) motion: icon_motion::Panel,
 }
 
 thread_local! { static INPUT: Cell<HWND> = const { Cell::new(ptr::null_mut()) }; }

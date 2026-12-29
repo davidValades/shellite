@@ -391,6 +391,10 @@ pub fn run() -> Result<()> {
                 WM_LBUTTONDOWN if msg.hwnd == h => {
                     let _ = SetCapture(h);
                     m.pressed = hit();
+                    if m.pressed.is_some() && m.pressed == m.hover {
+                        icons.restart_hot();
+                        dirty = true;
+                    }
                     if let Some(a) = m.pressed.filter(|a| a.is_close()) {
                         close.press(k, a, true)?;
                     }

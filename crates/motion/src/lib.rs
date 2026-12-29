@@ -2,6 +2,7 @@
 //! tokens the shell is built from. No OS code.
 
 pub mod glyphs;
+pub mod icons;
 
 use std::time::{Duration, Instant};
 
@@ -183,7 +184,7 @@ impl Motion {
             (true, true) => 200.,
             (true, false) => 240.,
             (false, true) => 280.,
-            (false, false) => 420.,
+            (false, false) => 300.,
         };
         self.time(ms).clamp(Duration::from_millis(200), Duration::from_millis(500))
     }

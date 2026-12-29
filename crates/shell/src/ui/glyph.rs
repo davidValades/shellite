@@ -4,12 +4,13 @@ use smooth_compose::{play, Gfx, Layer, Painter};
 use smooth_core::color::Color;
 use smooth_core::Rect;
 use smooth_motion::glyphs::{gesture, Gesture, Pose};
+use smooth_motion::icons::{Icon, SIDE, STEPS};
 use smooth_motion::{Motion, Style};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::UI::Composition::ContainerVisual;
-use windows_numerics::Vector3;
+use windows_numerics::{Vector2, Vector3};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Glyph {
@@ -20,11 +21,72 @@ pub struct Glyph {
 }
 
 impl Glyph {
+    // Smooth whole turns already have a compositor rotation with a measured
+    // Fluent ink pivot. Keep it for refresh and restart at fractional DPI.
+    fn artwork(self) -> Option<Icon> {
+        Icon::get(self.ch).filter(|_| gesture(self.ch) != Gesture::Spin)
+    }
+
+    fn bitmap(self, icon: Icon, frame: usize) -> Rc<smooth_compose::Bitmap> {
+        let c = self.color;
+        let mut data = vec![0; SIDE * SIDE * 4];
+        icon.pixels(frame, [c.b, c.g, c.r, c.a].map(|v| (v * 255.).round() as u8), &mut data);
+        smooth_compose::Bitmap::new(SIDE as u32, SIDE as u32, data)
+    }
+
+    pub fn preview(self, p: &Painter, t: f32, calm: bool) {
+        if let Some(icon) = self.artwork() {
+            let frame = (t.clamp(0., 1.) * STEPS as f32).round() as usize;
+            p.image(&self.bitmap(icon, frame), self.r.center(self.size, self.size), 0., 1.);
+        } else {
+            let g = gesture(self.ch);
+            self.draw(p, g.pose(g.sample(calm, t, 0.), self.size));
+        }
+    }
+
+    pub fn still(self, p: &Painter) {
+        if let Some(icon) = self.artwork() {
+            p.image(&self.bitmap(icon, 0), self.r.center(self.size, self.size), 0., 1.);
+        } else {
+            p.icon(self.ch, self.r, self.size, self.color)
+        }
+    }
+
+    // One vertically stacked strip per active glyph. The compositor steps the
+    // brush by whole pixels, without waking the UI thread for each frame.
+    fn strip(self, icon: Icon, layer: &Layer, k: f32) -> Result<Vector3> {
+        let side = (self.size * k).ceil() + 4.;
+        layer.paint(side, side * STEPS as f32, 1., |p| {
+            for i in 0..STEPS {
+                let d = self.size * k;
+                let pad = (side - d) / 2.;
+                p.image(&self.bitmap(icon, i + 1), Rect { x: pad, y: pad + i as f32 * side, w: d, h: d }, 0., 1.);
+            }
+        })?;
+        layer.visual.SetSize(Vector2 { X: side, Y: side })?;
+        layer.visual.SetCenterPoint(Vector3 { X: side / 2., Y: side / 2., Z: 0. })?;
+        Ok(Vector3 { X: self.r.cx() * k - side / 2., Y: self.r.cy() * k - side / 2., Z: 0. })
+    }
+}
+fn run_strip(layer: &Layer, time: Duration) -> Result<()> {
+    let c = layer.visual.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    let step = c.CreateStepEasingFunctionWithStepCount((STEPS - 1) as i32)?;
+    a.InsertKeyFrame(0., 0.)?;
+    a.InsertKeyFrameWithEasingFunction(1., -layer.visual.Size()?.Y * (STEPS - 1) as f32, &step)?;
+    a.SetDuration(windows::Foundation::TimeSpan { Duration: (time.as_nanos() / 100) as i64 })?;
+    layer.brush().StartAnimation(h!("Offset.Y"), &a)
+}
+
+impl Glyph {
     fn same_slot(self, other: Self) -> bool {
-        self.r == other.r && self.size == other.size && gesture(self.ch) == gesture(other.ch)
+        self.r == other.r && self.size == other.size && self.artwork().is_some() == other.artwork().is_some() && gesture(self.ch) == gesture(other.ch)
     }
 
     pub fn draw(self, p: &Painter, pose: Pose) {
+        if self.artwork().is_some() {
+            return p.transformed((self.r.cx(), self.r.cy()), pose.degrees, pose.scale, || self.still(p));
+        }
         if gesture(self.ch).in_place() && pose.degrees != 0. {
             if let Some((x, y, down)) = p.ink(self.ch, self.r, self.size) {
                 return p.transformed((x, y), pose.degrees, pose.scale, || p.icon(self.ch, self.r.offset(0., down), self.size, self.color));
@@ -35,6 +97,9 @@ impl Glyph {
     }
 
     fn paint(self, layer: &Layer, k: f32) -> Result<Vector3> {
+        if let Some(icon) = self.artwork() {
+            return self.strip(icon, layer, k);
+        }
         // Integer pixel origin preserves the exact text rasterization at fractional DPI.
         let (x, y) = (((self.r.cx() - self.size) * k).floor(), ((self.r.cy() - self.size) * k).floor());
         let side = 2. * self.size + 2. / k;
@@ -63,6 +128,14 @@ struct Moving {
 
 impl Moving {
     fn play(&mut self, now: Instant, motion: Motion, returning: bool) -> Result<()> {
+        if self.glyph.artwork().is_some() {
+            if returning {
+                return Ok(());
+            }
+            self.start = now;
+            self.time = motion.glyph(false);
+            return run_strip(&self.layer, self.time);
+        }
         let g = gesture(self.glyph.ch);
         let phase = now.duration_since(self.start).as_secs_f32() / self.time.as_secs_f32();
         let home = [(1., g.home(g.sample(self.calm, phase, 0.)))];
@@ -104,7 +177,17 @@ impl Animations {
         if self.hot.is_some_and(|h| h.same_slot(glyph)) && g == Gesture::Gear {
             glyph.draw(p, g.pose(g.held(self.calm), glyph.size));
         } else {
-            p.icon(glyph.ch, glyph.r, glyph.size, glyph.color);
+            glyph.still(p);
+        }
+    }
+
+    pub fn restart_hot(&mut self) {
+        self.hot = None;
+    }
+
+    pub fn restart(&mut self, glyph: Option<Glyph>) {
+        if self.hot == glyph {
+            self.hot = None;
         }
     }
 
@@ -127,6 +210,9 @@ impl Animations {
             let Some(glyph) = glyph else { continue };
             if let Some(m) = self.moving.iter_mut().find(|m| m.glyph == glyph) {
                 m.play(now, motion, returning)?;
+                continue;
+            }
+            if returning && glyph.artwork().is_some() {
                 continue;
             }
             let held = gesture(glyph.ch).held(self.calm);
@@ -192,11 +278,11 @@ struct CloseVisual {
     down: bool,
 }
 
-/// Red circle and turning white cross for a close button, driven by the compositor.
+/// Red circle and contracting white cross for a close button, driven by the compositor.
 pub struct CloseHighlight<K> {
     live: Option<CloseVisual>,
     active: Option<(K, Rect)>,
-    turn: Option<(Instant, Duration, bool)>,
+    turn: Option<Duration>,
 }
 
 impl<K> Default for CloseHighlight<K> {
@@ -221,15 +307,7 @@ impl<K: Copy + PartialEq> CloseHighlight<K> {
             if self.active.take().is_some() {
                 if let Some(v) = &self.live {
                     smooth_compose::glass::fade(&v.group, None, 0., fade_time, Duration::ZERO)?;
-                    if let Some((started, dur, calm)) = self.turn.take().filter(|(_, d, _)| !d.is_zero()) {
-                        let phase = Instant::now().duration_since(started).as_secs_f32() / dur.as_secs_f32();
-                        if phase < 1. {
-                            let g = Gesture::Quarter;
-                            let cur = g.sample(calm, phase, 0.);
-                            v.cross.visual.SetRotationAngleInDegrees(cur)?;
-                            play::gesture(&v.cross.visual, h!("RotationAngleInDegrees"), &[(1., g.home(cur))], motion.glyph(true))?;
-                        }
-                    }
+                    self.turn = None;
                 }
             }
             return Ok(());
@@ -262,14 +340,13 @@ impl<K: Copy + PartialEq> CloseHighlight<K> {
         v.down = false;
         v.group.SetOffset(Vector3 { X: ox, Y: oy, Z: 0. })?;
         smooth_compose::glass::fade(&v.group, Some(0.), 1., fade_time, Duration::ZERO)?;
-        v.cross.visual.StopAnimation(h!("RotationAngleInDegrees"))?;
-        v.cross.visual.SetRotationAngleInDegrees(0.)?;
         if !motion.reduced && animated_icons {
-            let calm = motion.style == Style::Calm;
             let dur = motion.glyph(false);
-            play::gesture(&v.cross.visual, h!("RotationAngleInDegrees"), Gesture::Quarter.keys(calm), dur)?;
-            self.turn = Some((Instant::now(), dur, calm));
+            run_strip(&v.cross, dur)?;
+            self.turn = Some(dur);
         } else {
+            v.cross.brush().StopAnimation(h!("Offset.Y"))?;
+            v.cross.brush().SetOffset(Vector2 { X: 0., Y: -v.cross.visual.Size()?.Y * (STEPS - 1) as f32 })?;
             self.turn = None;
         }
         self.active = Some((key, r));
@@ -281,6 +358,9 @@ impl<K: Copy + PartialEq> CloseHighlight<K> {
         let Some(v) = &mut self.live else { return Ok(()) };
         if v.down == down {
             return Ok(());
+        }
+        if let Some(dur) = self.turn.filter(|_| down) {
+            run_strip(&v.cross, dur)?;
         }
         v.down = down;
         let side = r.w.min(r.h);
@@ -419,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn close_highlight_paints_red_disc_and_turns_white_cross() -> Result<()> {
+    fn close_highlight_paints_red_disc_and_contracts_white_cross() -> Result<()> {
         unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
         let _queue =
             unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };

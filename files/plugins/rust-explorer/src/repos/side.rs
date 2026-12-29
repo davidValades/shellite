@@ -315,7 +315,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_TIMER if wp == toolbar::TIMER => toolbar::tick(h),
         WM_LBUTTONDOWN => {
             if let Some(Spot::Git(a)) = hit(r, x, y) {
-                SIDE.with_borrow_mut(|s| s.bar.pressed = Some(a));
+                SIDE.with_borrow_mut(|s| { s.bar.motion.restart(); s.bar.pressed = Some(a); });
                 dirty();
             }
         }

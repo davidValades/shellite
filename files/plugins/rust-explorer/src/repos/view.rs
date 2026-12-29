@@ -137,7 +137,12 @@ unsafe fn menu(h: HWND, at: Option<POINT>) {
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
-        WM_PAINT => paint_frame(h, |dc, r| PAGE.with_borrow(|p| draw(dc, r, p))),
+        WM_PAINT => paint_frame(h, |dc, r| PAGE.with_borrow(|p| draw(h, dc, r, p))),
+        WM_TIMER if wp == toolbar::TIMER => toolbar::tick(h),
+        WM_LBUTTONDOWN => {
+            PAGE.with_borrow(|p| p.icons.restart());
+            InvalidateRect(h, ptr::null(), 0);
+        }
         WM_ERASEBKGND => return 1,
         WM_SIZE => {
             let r = search_box(client(h).right);
@@ -232,7 +237,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     0
 }
 
-unsafe fn draw(dc: HDC, r: RECT, p: &Page) {
+unsafe fn draw(h: HWND, dc: HDC, r: RECT, p: &Page) {
+    let mut icons = ui::icon_motion::Frame::for_panel(&p.icons, p.hot.map_or(-1, |i| i as i32));
     let bg = ui::listbg();
     fill(dc, r, bg, 0);
     SetBkMode(dc, TRANSPARENT as i32);
@@ -275,11 +281,12 @@ unsafe fn draw(dc: HDC, r: RECT, p: &Page) {
                         fill(dc, rc(b.left, b.top + 1, b.right, b.bottom - 1), color, sc(16));
                     }
                     let index = p.shown[i];
-                    draw_row(dc, b, &cat.rows[index], p.checks[index], now);
+                    draw_row(dc, b, &cat.rows[index], p.checks[index], now, &mut icons, i as i32);
                 }
             }
         }
     }
+    if icons.finish_panel(&p.icons) { SetTimer(h, toolbar::TIMER, 16, None); }
     SelectObject(dc, old);
 }
 
@@ -302,7 +309,7 @@ pub(super) fn state(check: Check, all: bool) -> (String, u32) {
     (words.join("  ·  "), if s.conflicts > 0 { ui::error_red() } else if s.changed > 0 { amber } else { project::link() })
 }
 
-unsafe fn draw_row(dc: HDC, r: RECT, row: &catalog::Repo, check: Check, now: i64) {
+unsafe fn draw_row(dc: HDC, r: RECT, row: &catalog::Repo, check: Check, now: i64, icons: &mut ui::icon_motion::Frame, key: i32) {
     let y = (r.top + r.bottom) / 2;
     let tall = r.bottom - r.top > sc(48);
     let (left, right) = (r.left + sc(12), r.right - sc(12));
@@ -316,7 +323,7 @@ unsafe fn draw_row(dc: HDC, r: RECT, row: &catalog::Repo, check: Check, now: i64
     let x = if full { end - ((end - left) / 3).min(sc(150)) } else { end };
     if full {
         SelectObject(dc, kept_font(13, 400, ui_face()) as _);
-        fork(dc, x, y, pal().dim);
+        icons.draw(dc, Some(key), "\u{E943}", rc(x - sc(4), r.top, x + sc(12), r.bottom), pal().dim, 15);
         text(dc, &row.branch, rc(x + sc(16), r.top, end - sc(6), r.bottom), if tall { pal().text } else { pal().dim }, DT_LEFT);
     }
     SelectObject(dc, kept_font(14, if tall { 600 } else { 400 }, ui_face()) as _);
@@ -329,6 +336,7 @@ unsafe fn draw_row(dc: HDC, r: RECT, row: &catalog::Repo, check: Check, now: i64
 }
 
 pub(super) unsafe fn fork(dc: HDC, x: i32, y: i32, ink: u32) {
+    if ui::icon_motion::symbol(dc, "\u{E943}", rc(x - sc(4), y - sc(8), x + sc(12), y + sc(8)), ink, sc(15), 0) { return; }
     fill(dc, rc(x, y - sc(5), x + sc(1), y + sc(6)), ink, 0);
     fill(dc, rc(x, y, x + sc(8), y + sc(1)), ink, 0);
     fill(dc, rc(x + sc(7), y - sc(5), x + sc(8), y), ink, 0);

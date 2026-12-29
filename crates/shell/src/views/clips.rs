@@ -171,7 +171,7 @@ fn row(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     if n == st.selected {
         r.cut_right(ACTIONS);
     } else if i.pinned {
-        ui.p.icon(g::PIN, r.cut_right(18.0), 12.0, c.accent);
+        ui.glyph(g::PIN, r.cut_right(18.0), 12.0, c.accent);
     }
     ui.text(&title(i), rect(r.x, r.y + 8.0, r.w, 20.0), 13.0, if matches!(i.kind, StashKind::Text(_)) { 400 } else { 600 }, c.text);
     let sub = [ago(st, i.at), about(i)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -190,7 +190,7 @@ fn cell(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     if i.pinned {
         let b = rect(a.right() - 25.0, a.y + 5.0, 20.0, 20.0);
         ui.p.fill(b, 10.0, c.accent);
-        ui.p.icon(g::PIN, b, 10.0, c.on_accent);
+        ui.glyph(g::PIN, b, 10.0, c.on_accent);
     }
     let when = ago(st, i.at);
     let w = ui.p.measure(&when, 11.0, 400) + 3.0;
@@ -235,7 +235,7 @@ pub fn about(i: &StashItem) -> String {
     }
 }
 /// The small picture of it: itself, its icon, its colour, or a sign.
-pub fn tile(ui: &Ui, i: &StashItem, r: Rect, radius: f32) {
+pub fn tile(ui: &mut Ui, i: &StashItem, r: Rect, radius: f32) {
     let c = ui.c;
     if !ui.p.sees(r) {
         return;
@@ -264,7 +264,7 @@ pub fn tile(ui: &Ui, i: &StashItem, r: Rect, radius: f32) {
         StashKind::Image(_) => g::PICTURE,
     };
     ui.p.fill(r, radius, c.track);
-    ui.p.icon(sign, r, (r.h * 0.4).min(22.0), c.dim);
+    ui.glyph(sign, r, (r.h * 0.4).min(22.0), c.dim);
 }
 
 /// A closer look at what is selected, and all that can be done with it.
@@ -305,7 +305,7 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
         let large = st.icon(&format!("{BIG}{p}"));
         match large.or_else(|| st.icon(&format!("preview:{p}"))) {
             Some(b) => framed(ui, &b, a),
-            None => ui.p.icon(g::PICTURE, a, 34.0, c.faint),
+            None => ui.glyph(g::PICTURE, a, 34.0, c.faint),
         }
         return;
     }

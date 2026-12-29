@@ -34,7 +34,6 @@ pub(crate) mod drive_tiles;
 mod nav_bar;
 mod nav_layout;
 mod nav_paint;
-pub(crate) mod repo_icon;
 pub(crate) mod nav_icons;
 pub(crate) mod fitted;
 #[cfg(test)]
@@ -122,7 +121,7 @@ pub(crate) const PLUS: i32 = 7;
 pub(crate) const MORE: i32 = 8; // the folder menu
 pub(crate) const NEW: i32 = 9; // the New button with its drop-down
 pub(crate) const REPO_MENU: i32 = 15;
-pub(crate) const REPO_GLYPH: &str = "git-branch"; // drawn by repo_icon in the rail and overflow menu
+pub(crate) const REPO_GLYPH: &str = "git-branch"; // drawn by icon_motion in the rail and overflow menu
 pub(crate) const SIDE: i32 = 16; // the details pane on / off
 pub(crate) const GIT_SIDE: i32 = 14; // the graph beside the files on / off
 pub(crate) const TABS_PREV: i32 = 17; // scroll overflowing tabs left

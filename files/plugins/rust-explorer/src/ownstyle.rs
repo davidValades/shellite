@@ -13,7 +13,7 @@ fn saved() -> OwnStyle { OwnStyle::parse(&fs::read_to_string(file()).unwrap_or_d
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct IconMotion { pub calm: bool, pub enter: u64, pub leave: u64 }
-const NORMAL: IconMotion = IconMotion { calm: false, enter: 420, leave: 280 };
+const NORMAL: IconMotion = IconMotion { calm: false, enter: 300, leave: 280 };
 
 fn folder_icons(dir: Option<&Path>) -> Option<IconMotion> {
     let data = dir.and_then(|d| fs::read_to_string(d.join("folder-icons.txt")).ok()).unwrap_or_default();

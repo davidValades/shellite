@@ -108,6 +108,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             InvalidateRect(h, ptr::null(), 0);
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+            if m == WM_LBUTTONDOWN { icon_motion::restart(); }
             hide_tip(h);
             let l = layout_now();
             let k = hit(&l, x, y);

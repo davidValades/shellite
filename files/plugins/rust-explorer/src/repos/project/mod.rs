@@ -44,6 +44,8 @@ struct Project {
     lanes: usize,
     wheel: i32,
     hot: Option<usize>,
+    tab_hot: Option<i32>,
+    tab_motion: ui::icon_motion::Panel,
 }
 impl Project {
     fn len(&self) -> usize { if self.detail { self.diff.len() } else { self.rows.len() } }

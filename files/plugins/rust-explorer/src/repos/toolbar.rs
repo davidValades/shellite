@@ -23,7 +23,7 @@ pub(super) fn hit(width: i32, top: i32, x: i32, y: i32) -> Option<Action> {
 
 #[derive(Default)]
 pub(super) struct Bar {
-    motion: icon_motion::Panel,
+    pub(super) motion: icon_motion::Panel,
     pub hot: Option<Action>,
     pub pressed: Option<Action>,
 }

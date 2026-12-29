@@ -101,6 +101,7 @@ struct Page {
     selected: usize,
     top: usize,
     hot: Option<usize>,
+    icons: ui::icon_motion::Panel,
     wheel: i32,
 }
 impl Page {

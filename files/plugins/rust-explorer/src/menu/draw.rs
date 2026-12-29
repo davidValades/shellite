@@ -69,6 +69,56 @@ thread_local! {
     static SHAPED: Cell<[Shaped; 8]> = const { Cell::new([Shaped { hwnd: 0, w: 0, h: 0 }; 8]) };
 }
 
+
+// Owner-drawn menus run their own modal loop. Request only the selected
+// symbol's rectangle, and never keep a timer alive after the last frame.
+#[derive(Clone, Copy)]
+struct MenuFlight {
+    window: HWND,
+    item: usize,
+    bounds: RECT,
+    start: std::time::Instant,
+    duration: u64,
+    timer: usize,
+}
+
+thread_local! { static FLIGHT: Cell<Option<MenuFlight>> = const { Cell::new(None) }; }
+
+pub(super) unsafe fn stop() {
+    if let Some(f) = FLIGHT.take().filter(|f| f.timer != 0) { KillTimer(ptr::null_mut(), f.timer); }
+}
+
+unsafe extern "system" fn tick(_: HWND, _: u32, timer: usize, _: u32) {
+    let Some(mut f) = FLIGHT.get().filter(|f| f.timer == timer) else { return };
+    if IsWindowVisible(f.window) == 0 { stop(); return }
+    if f.start.elapsed().as_millis() >= f.duration as u128 {
+        KillTimer(ptr::null_mut(), timer);
+        f.timer = 0;
+        FLIGHT.set(Some(f));
+    }
+    InvalidateRect(f.window, &f.bounds, 0);
+}
+
+unsafe fn symbol_frame(dc: HDC, item: usize, bounds: RECT, selected: bool) -> usize {
+    let active = FLIGHT.get().filter(|f| f.item == item);
+    if !selected {
+        if active.is_some() { stop(); }
+        return 0;
+    }
+    if let Some(f) = active {
+        return crate::ui::icon_motion::sample(f.start.elapsed().as_millis() as u64, f.duration).unwrap_or(0);
+    }
+    stop();
+    let Some(motion) = crate::ownstyle::icon_motion().filter(|_| winrust_common::motion::enabled()) else { return 0 };
+    let window = WindowFromDC(dc);
+    let mut class = [0; 8];
+    if window.is_null() || GetClassNameW(window, class.as_mut_ptr(), 8) != 6 || class[..6] != MENU_CLASS { return 0; }
+    let timer = SetTimer(ptr::null_mut(), 0, 16, Some(tick));
+    if timer == 0 { return 0; }
+    FLIGHT.set(Some(MenuFlight { window, item, bounds, start: std::time::Instant::now(), duration: motion.enter, timer }));
+    1
+}
+
 struct Found {
     hwnds: [HWND; 8],
     n: usize,
@@ -173,10 +223,14 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
     let icon = RECT { left: r.left + sc(EDGE), right: r.left + sc(EDGE + ICON_SLOT), ..r };
     let bitmap = e.icon.as_ref().map_or(e.bitmap, super::assets::Icon::bitmap);
     if !bitmap.is_null() { bitmap_icon(dc, bitmap, icon); }
-    else if e.glyph == crate::ui::REPO_GLYPH {
-        use crate::ui::repo_icon;
-        repo_icon::draw(dc, icon, sc(17), if e.off { ink } else { pal().dim }, repo_icon::FULL);
-    } else { text(dc, e.glyph, icon, if e.off { ink } else { pal().dim }, DT_CENTER); }
+    else if !e.glyph.is_empty() {
+        let glyph = if e.glyph == crate::ui::REPO_GLYPH { "\u{E943}" } else { e.glyph };
+        let color = if e.off { ink } else { pal().dim };
+        let frame = symbol_frame(dc, di.itemData, icon, di.itemState & ODS_SELECTED != 0 && !disabled && !e.off);
+        if !crate::ui::icon_motion::symbol(dc, glyph, icon, color, sc(GLYPH_PX), frame) {
+            text(dc, glyph, icon, color, DT_CENTER);
+        }
+    }
     let right = RECT { left: r.right - sc(EDGE + ICON_SLOT), right: r.right - sc(EDGE), ..r };
     let checked = e.checked || di.itemState & ODS_CHECKED != 0;
     let checkmark = e.checkmarks[checked as usize];

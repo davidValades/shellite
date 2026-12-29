@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.2.9
+
+### Icons
+
+- Redesigned 104 icons across the bar, panels, Task Manager, file manager and Git views with single-shot 300 ms animations on hover and click.
+- Status icons reflect their real state during motion: Wi-Fi animates up to the active signal level, volume animates only the active sound waves, and battery fills up to the current charge.
+- Turn off *Animate icons* in Settings → Appearance to keep all icons static.
+
 ## 0.2.8
 
 ### AI limits

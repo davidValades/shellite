@@ -1,6 +1,6 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
-use crate::state::{Field, State, What};
+use crate::state::{Act, Field, State, What};
 use crate::ui::glyph::{Animations, CloseHighlight};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
@@ -604,6 +604,16 @@ impl Page {
         }
         Ok(())
     }
+    fn animate_start(&self, cx: &Cx, place: Option<Place>) -> Result<()> {
+        if !cx.motion.reduced && cx.st.cfg.look.animated_icons && place.and_then(|p| self.spot(p)).is_some_and(|s| matches!(s.act, Act::Toggle(What::Start))) {
+            if let Some((_, layer)) = self.sprites.values().find(|l| l.sprite.draw == Drawn::Mark).and_then(|l| l.pic.as_ref()) {
+                let base = if self.turned { 90. } else { 0. };
+                play::gesture(&layer.visual, h!("RotationAngleInDegrees"), &[(0., base), (1., base + 90.)], cx.motion.glyph(false))?;
+            }
+        }
+        Ok(())
+    }
+
     /// The mark lies on its side while Start is open.
     pub fn turn(&mut self, cx: &Cx, on: bool) -> Result<()> {
         if std::mem::replace(&mut self.turned, on) == on {
@@ -617,6 +627,9 @@ impl Page {
 
     /// A place gives way under the finger and lights up from there; `None` when it is let go.
     pub fn press(&mut self, cx: &Cx, p: Place, at: Option<(f32, f32)>) -> Result<()> {
+        if at.is_some() {
+            self.animate_start(cx, Some(p))?;
+        }
         if self.spot(p).is_some_and(|s| s.close_icon) {
             return match p {
                 Place::Chrome(_) => self.close.press(cx.scale, p, at.is_some()),
@@ -707,6 +720,7 @@ impl Page {
 
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
+        self.animate_start(cx, p)?;
         let close = p.and_then(|p| self.spot(p).filter(|s| s.close_icon).map(|s| (p, s.r)));
         let animated = cx.st.cfg.look.animated_icons;
         self.close.show(cx.gfx, &self.root, k, cx.motion, animated, close.filter(|(p, _)| matches!(p, Place::Chrome(_))))?;
@@ -913,6 +927,18 @@ impl Surface {
         std::mem::replace(&mut self.page, next).remove(&self.glass);
         Ok(())
     }
+    pub fn glyph_press(&mut self, cx: &Cx, place: Place, x: f32) -> Result<()> {
+        match place {
+            Place::Chrome(i) => self.page.icons.restart(self.page.out.glyph_at(i, x - self.rect.x)),
+            Place::Body(i) => {
+                if let Some(b) = &mut self.page.body {
+                    b.icons.restart(b.out.glyph_at(i, x - self.rect.x - b.area.x));
+                }
+            }
+        }
+        self.glyph_hover(cx, Some(place), x)
+    }
+
     /// Unchanged hit regions also serve the shared status island. Only its
     /// individual glyphs depend on the exact pointer position within a spot.
     pub fn glyph_hover(&mut self, cx: &Cx, place: Option<Place>, x: f32) -> Result<()> {

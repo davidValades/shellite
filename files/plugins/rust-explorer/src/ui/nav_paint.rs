@@ -31,6 +31,7 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
     let dragged = NAVDRAG.get().filter(|d| d.2).map(|d| d.0);
     let drag_sec = dragged.and_then(drag_range);
     let hot = dragged.map_or(NAVHOT.get(), |d| d as i32); // the dragged item stays lit
+    let mut icons = icon_motion::RAIL.with(|rail| icon_motion::Frame::for_panel(rail, hot));
     let pin_hot = NAVPINHOT.get();
     // where a dragged pin or favorite would land: a line in that gap
     let gap = NAVGAP.get().filter(|_| drag_sec.is_some());
@@ -42,7 +43,7 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
         for (i, it, y) in pane_rows(n, cr.bottom, NAVSCROLL.get()) {
             if this_pc(&it.path) { fill(dc, rc(sc(12), y, cr.right - sc(12), y + 1), pal().line, 0); }
             if it.path.as_os_str().is_empty() {
-                paint_heading(dc, it, i, y, right, hot, pin_hot, f_head, f_glyph);
+                paint_heading(&mut icons, dc, it, i, y, right, hot, pin_hot, f_head, f_glyph);
                 continue;
             }
             let hgt = nav_h(it);
@@ -65,9 +66,11 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
                 SelectObject(dc, f_glyph);
                 let ink = label.filter(|_| inset > 0).unwrap_or_else(|| mix(pal().dim, pal().accent, ta));
                 let slot = rc(line.left + sc(10), line.top, line.left + sc(40), line.bottom);
-                if it.glyph == REPO_GLYPH {
-                    repo_icon::draw(dc, slot, sc(18), mix(ink, pal().accent, th), repo_icon::frame(hot == i as i32));
-                } else { text(dc, it.glyph, slot, ink, DT_CENTER); }
+                let glyph = if it.glyph == REPO_GLYPH { "\u{E943}" }
+                    else if it.glyph == "\u{E7F4}" && it.path == std::path::Path::new(THIS_PC) { "\u{F001}" }
+                    else if it.glyph == "\u{E968}" { "\u{F002}" }
+                    else { it.glyph };
+                icons.draw(dc, Some(i as i32), glyph, slot, mix(ink, pal().accent, th), 18);
             }
             SelectObject(dc, f_txt);
             let mut end = r.right - sc(8);
@@ -94,6 +97,7 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
             }
         }
     });
+    if icon_motion::RAIL.with(|rail| icons.finish_panel(rail)) { BUSY.set(true); }
     nav_bar::paint(dc, &cr);
     let grip = hv(4999, NAV_DRAG.get().is_some() || NAV_GRIP_HOT.get());
     let gw = if grip > 0.05 { sc(2).max(2) } else { 1 };
@@ -177,9 +181,6 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
             let changed = NAVHOT.replace(k) != k;
-            if changed && k >= 0 && NAV.with_borrow(|n| n.get(k as usize).is_some_and(|it| it.glyph == REPO_GLYPH)) {
-                repo_icon::enter();
-            }
             if NAV_GRIP_HOT.replace(grip) != grip || changed { InvalidateRect(h, ptr::null(), 0); }
             // a pressed pin or favorite that moves past the drag distance is being dragged to another place in its list
             if let Some((i, y0, moving)) = NAVDRAG.get() {
@@ -230,6 +231,7 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
         WM_MBUTTONDOWN => {
             if NAV_DRAG.get().is_none() && NAVDRAG.get().is_none() && !nav_on_grip(h, x) && !nav_bar::hit(h, x) {
                 if let Some((i, _)) = nav_at(y).filter(|(_, p)| can_open_nav_in_tab(p)) {
+                    icon_motion::RAIL.with(|rail| rail.restart());
                     PRESS.set((5000 + i as i32, now()));
                     InvalidateRect(h, ptr::null(), 0);
                     PostMessageW(GetParent(h), WM_UI, 30, i as isize);
