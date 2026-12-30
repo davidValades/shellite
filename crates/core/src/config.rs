@@ -557,8 +557,11 @@ impl Ai {
 impl Config {
     /// One bad value must not throw away the whole file, so each section is read on its own.
     pub fn parse(text: &str) -> Config {
-        let Ok(t) = text.parse::<toml::Table>() else { return Config::default() };
-        fn section<T: for<'a> Deserialize<'a> + Default + Serialize>(t: &toml::Table, k: &str) -> T {
+        text.parse().map(Self::from_table).unwrap_or_default()
+    }
+
+    fn from_table(t: toml::Table) -> Config {
+        fn section<T: for<'a> Deserialize<'a> + Default>(t: &toml::Table, k: &str) -> T {
             let Some(v) = t.get(k) else { return T::default() };
             if let Ok(x) = v.clone().try_into() {
                 return x;
@@ -644,11 +647,12 @@ impl Config {
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
-        if t.parse::<toml::Table>().is_err() {
+        let Ok(table) = t.parse() else {
             // A slip made by hand would otherwise be lost for good with the next change.
             let _ = std::fs::copy(path, path.with_extension("broken.toml"));
-        }
-        Config::parse(&t)
+            return Config::default();
+        };
+        Self::from_table(table)
     }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
@@ -736,6 +740,19 @@ mod tests {
         let ai = |s: &str| Config::parse(s).ai;
         assert_eq!((ai("").shown(0.25), ai("[ai]\ncount = \"used\"\n").shown(0.25)), (0.75, 0.25));
     }
+    #[test]
+    fn loading_a_valid_file_keeps_good_values_and_migrates_legacy_groups() {
+        let path = std::env::temp_dir().join(format!("smooth-valid-{}.toml", std::process::id()));
+        let text = "[look]\ntint='invalid'\nglass='solid'\n[bar]\norder=['cpu','cooling']";
+        std::fs::write(&path, text).unwrap();
+        let loaded = Config::load(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(loaded, Config::parse(text));
+        assert_eq!(loaded.look.glass, Glass::Solid);
+        assert!(loaded.bar.order.contains(&Island::Graphics));
+        assert!(!path.with_extension("broken.toml").exists());
+    }
+
     #[test]
     fn a_broken_file_is_kept() {
         let p = std::env::temp_dir().join(format!("smooth-{}.toml", std::process::id()));

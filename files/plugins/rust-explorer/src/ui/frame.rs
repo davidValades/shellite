@@ -31,6 +31,22 @@ unsafe fn see_through(h: HWND) {
     }
 }
 
+/// A live thumbnail can see the surface even while cloaked. Paint under the child controls
+/// before Windows draws the first frame, while ShowWindow is still on the stack.
+unsafe extern "system" fn first_frame(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize) -> LRESULT {
+    if matches!(m, WM_NCPAINT | WM_ERASEBKGND | WM_ACTIVATE | WM_WINDOWPOSCHANGED) && IsWindowVisible(h) != 0 {
+        RemoveWindowSubclass(h, Some(first_frame), id);
+        // GetDC would respect WS_CLIPCHILDREN, leaving the unpainted list white.
+        let dc = GetDCEx(h, ptr::null_mut(), DCX_CACHE);
+        if !dc.is_null() {
+            let mut r = RECT::default();
+            if GetClientRect(h, &mut r) != 0 { fill_rect_solid(dc, &r, pal().bg); }
+            ReleaseDC(h, dc);
+        }
+    }
+    DefSubclassProc(h, m, wp, lp)
+}
+
 /// Shows a new window with `show`, but on screen only once it is painted: Windows puts a window up at once, and until its
 /// first WM_PAINT what it had at its first size is plain white (#2552). Painting right after `show` is still too late now and
 /// then; a cloaked window counts as visible, so it can paint before anyone sees it. The price is Windows' opening animation.
@@ -38,7 +54,9 @@ pub fn show_painted(h: HWND, show: impl FnOnce()) {
     unsafe {
         let cloak = |on: i32| { DwmSetWindowAttribute(h, DWMWA_CLOAK as u32, &on as *const _ as _, 4); };
         cloak(1);
+        SetWindowSubclass(h, Some(first_frame), 1, 0);
         show();
+        RemoveWindowSubclass(h, Some(first_frame), 1);
         RedrawWindow(h, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
         cloak(0);
     }

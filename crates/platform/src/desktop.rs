@@ -536,13 +536,21 @@ pub const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 /// Show a folder. `false` when there is nothing of ours to do it.
 pub fn folder(path: &str) -> bool {
     let Some(exe) = file_manager() else { return false };
-    let args = match path {
-        COMPUTER | HOME => "shell:MyComputerFolder".into(),
-        BIN => "--bin".into(),
-        // A quotation mark after a backslash would belong to the path.
-        p => format!("\"{}{}\"", p, if p.ends_with('\\') { "\\" } else { "" }),
-    };
+    if path == BIN {
+        return util::run(&exe.to_string_lossy(), "--bin", false);
+    }
+    let path = if matches!(path, COMPUTER | HOME) { "shell:MyComputerFolder" } else { path };
+    if preloaded(&exe, path, shellite_ahead::Open::Folder) {
+        return true;
+    }
+    // A quotation mark after a backslash would belong to the path.
+    let args = format!("\"{}{}\"", path, if path.ends_with('\\') { "\\" } else { "" });
     util::run(&exe.to_string_lossy(), &args, false)
+}
+
+// Use the same working directory as util::run, even when the caller lives elsewhere.
+fn preloaded(exe: &Path, path: &str, how: shellite_ahead::Open) -> bool {
+    exe.parent().is_some_and(|cwd| shellite_ahead::try_open(exe, Path::new(path), how, cwd))
 }
 /// Win+E.
 pub fn files() {
@@ -554,7 +562,7 @@ pub fn files() {
 }
 /// The same with a file in it that is selected.
 pub fn select(path: &str) -> bool {
-    file_manager().is_some_and(|exe| util::run(&exe.to_string_lossy(), &format!("/select,\"{path}\""), false))
+    file_manager().is_some_and(|exe| preloaded(&exe, path, shellite_ahead::Open::Select) || util::run(&exe.to_string_lossy(), &format!("/select,\"{path}\""), false))
 }
 /// Show a file selected in its folder.
 pub fn reveal(path: &str) {

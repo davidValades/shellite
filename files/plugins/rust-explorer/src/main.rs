@@ -153,6 +153,9 @@ fn main() {
     if !bin && !new_window && !desktop && !ahead && single_marker().exists() && startup::hand_over_start() { return; }
     if !bin && !desktop && !ahead && ahead::tell() { return; }
     sh::init();
+    if !desktop && !bin && !ahead {
+        let _ = std::thread::Builder::new().spawn(rowicons::warm_placeholders);
+    }
     if !bin { pins::import_explorer_once(); }
     unsafe {
         // DPI awareness is declared in the manifest. The screen DPI is just the startup default.

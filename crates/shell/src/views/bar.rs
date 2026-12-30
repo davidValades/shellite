@@ -118,14 +118,11 @@ pub fn draw(ui: &mut Ui, i: Island) {
 fn detail(st: &State, i: Island) -> String {
     let s = &st.stats;
     match i {
-        Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
         Island::Game => st.game_title.clone().unwrap_or_default(),
-        Island::Cpu => percent(s.cpu),
         Island::Disk => s.disks.first().map_or(String::new(), |d| match st.cfg.bar.disk {
             DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
             DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
         }),
-        Island::Temperature | Island::Graphics | Island::GpuTemperature => metric_value(st, i),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
@@ -137,31 +134,49 @@ fn detail(st: &State, i: Island) -> String {
     }
 }
 
-/// Everything an island shows of a measurement, as exactly as it can be seen. The numbers move all the time, what is
-/// on the screen seldom does.
-fn reading(st: &State, i: Island) -> String {
-    let load = |v: f32| format!("{} {} {}", percent(v), v > 0.8, v > 0.92);
-    let s = &st.stats;
-    let more = match i {
-        m if m.metric() => {
-            let line: Vec<_> = history(st, i, CHART).iter().map(|v| (v * 36.).round() as i32).collect();
-            format!("{} {line:?}", metric_value(st, i))
-        }
-        Island::Disk => s.disks.first().map_or(String::new(), |d| load(if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 })),
-
-        _ => String::new(),
-    };
-    detail(st, i) + &more
+/// Compare the displayed labels and quantised lines, without formatting
+/// the chart as text or counting bytes that only the open panel shows.
+#[derive(Debug, PartialEq)]
+pub enum Reading {
+    Metrics(Vec<(Island, String, [u8; CHART])>),
+    Disk(String, Option<(u8, bool, bool)>),
+    Network(String),
 }
+
 /// What the islands with measurements on the bar show now.
-pub fn readings(st: &State) -> Vec<(Island, String)> {
+pub fn readings(st: &State) -> Vec<(Island, Reading)> {
     let bar = st.metric_bar();
-    bar.order
-        .iter()
-        .copied()
-        .filter(|i| matches!(i, Island::Disk | Island::Network) || i.metric() && bar.leader(*i) == *i)
-        .map(|i| (i, if i.metric() { bar.members(i).into_iter().map(|m| reading(st, m)).collect::<String>() } else { reading(st, i) }))
-        .collect()
+    let mut out = Vec::new();
+    for &i in &bar.order {
+        let reading = match i {
+            m if m.metric() && bar.leader(m) == m => {
+                let members = bar.members(m);
+                let mut metrics = Vec::with_capacity(members.len());
+                for member in members.into_iter().filter(|x| x.metric() && st.available(*x)) {
+                    let line = history::<CHART>(st, member).map(|v| (v * 36.).round() as u8);
+                    metrics.push((member, metric_value(st, member), line));
+                }
+                Reading::Metrics(metrics)
+            }
+            Island::Disk => {
+                let gauge = st.stats.disks.first().map(|d| {
+                    let v = if st.cfg.bar.disk == DiskShows::Activity {
+                        d.busy
+                    } else if d.total > 0 {
+                        1.0 - d.free as f32 / d.total as f32
+                    } else {
+                        0.0
+                    };
+                    ((v.clamp(0., 1.) * 100.).round() as u8, v > 0.8, v > 0.92)
+                });
+                Reading::Disk(detail(st, i), gauge)
+            }
+            Island::Network => Reading::Network(detail(st, i)),
+            _ => continue,
+        };
+        out.push((i, reading));
+    }
+    out
 }
 
 /// Islands that are one big button: what they are called and what they open.
@@ -276,10 +291,12 @@ fn metric_style(i: Island, c: &Palette) -> (char, Color) {
     };
     (glyph, if c.text.luminance() < 0.45 { rgb(tint).mix(Color::BLACK, 0.5) } else { rgb(tint) })
 }
-pub fn history(st: &State, i: Island, n: usize) -> Vec<f32> {
+pub fn history<const N: usize>(st: &State, i: Island) -> [f32; N] {
     let h = st.samples(i);
-    let mut line = vec![h.front().copied().unwrap_or_default(); n.saturating_sub(h.len())];
-    line.extend(h.iter().skip(h.len().saturating_sub(n)).map(|v| v.clamp(0., 1.)));
+    let mut line = [h.front().copied().unwrap_or_default().clamp(0., 1.); N];
+    for (point, value) in line.iter_mut().rev().zip(h.iter().rev()) {
+        *point = value.clamp(0., 1.);
+    }
     line
 }
 
@@ -464,7 +481,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                         let mut label = rect(r.x, r.y + 4., r.w, 17.);
                         metric_icon(ui, m, label.cut_left(15.), if thermal { 15. } else { 13. }, 0.);
                         ui.center(&metric_value(st, m).replace(" °C", "°"), label, 11., 600, c.text);
-                        ui.p.chart(rect(r.x + 2., r.y + 21., r.w - 4., 12.), &history(st, m, CHART), 1.3, col, true);
+                        ui.p.chart(rect(r.x + 2., r.y + 21., r.w - 4., 12.), &history::<CHART>(st, m), 1.3, col, true);
                     });
                     continue;
                 }
@@ -472,7 +489,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     metric_icon(ui, m, r, if thermal { 18. } else { 16. }, 0.);
                 });
                 f.gap(5.);
-                f.add(43., |ui, r| ui.p.chart(r.inset(0., 10.), &history(st, m, CHART), 1.5, col, true));
+                f.add(43., |ui, r| ui.p.chart(r.inset(0., 10.), &history::<CHART>(st, m), 1.5, col, true));
                 f.gap(4.);
                 f.sized(&metric_value(st, m), if thermal { "100 °C" } else { "100%" }, 12., 600, c.text);
             }
@@ -934,6 +951,56 @@ mod tests {
         st.temperatures.push_back(1.05);
         assert_eq!(temperature_level(&st, Island::Temperature), Some(1.));
         assert_eq!(metric_value(&st, Island::Temperature), "105 °C");
+    }
+
+    #[test]
+    fn activity_repaints_when_the_gauge_changes_colour_at_the_same_percent() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.order = vec![Island::Disk];
+        st.cfg.bar.disk = DiskShows::Activity;
+        st.stats.disks.push(smooth_platform::stats::Disk { letter: 'C', busy: 0.799, ..Default::default() });
+        let before = readings(&st);
+        st.stats.disks[0].busy = 0.801;
+        assert_ne!(before, readings(&st));
+        let active = readings(&st);
+        st.stats.disks[0].total = 100;
+        assert_eq!(active, readings(&st));
+    }
+
+    #[test]
+    fn memory_bytes_do_not_repaint_the_same_percentage_and_line() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.order = vec![Island::Memory];
+        st.stats.mem_total = 64 << 30;
+        st.stats.mem_used = 32 << 30;
+        st.memory.push_back(0.5);
+        let before = readings(&st);
+        st.stats.mem_used += 1 << 28;
+        st.memory.push_back(st.stats.mem_used as f32 / st.stats.mem_total as f32);
+        assert_eq!(before, readings(&st));
+        // The label changes before the next step on the line.
+        st.memory.push_back(0.506);
+        assert_ne!(before, readings(&st));
+    }
+
+    #[test]
+    fn a_peak_keeps_moving_even_when_the_label_stays_the_same() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.order = vec![Island::Cpu];
+        st.cpu.extend([0.1, 0.9, 0.1]);
+        let before = readings(&st);
+        st.cpu.push_back(0.1);
+        assert_ne!(before, readings(&st));
+        st.cpu.extend([0.1; CHART]);
+        let flat = readings(&st);
+        st.cpu.push_back(0.1);
+        assert_eq!(flat, readings(&st));
     }
 
     #[test]

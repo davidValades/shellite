@@ -1,6 +1,7 @@
 //! Compare release binaries against the same local files on a private Windows desktop.
 //! cargo run -p smooth-platform --example measure_folders -- <before.exe> <after.exe>
 //! Add --open-only before the paths for a longer series without idle or edit checks.
+//! With --compare-handoff <base.exe> <candidate.exe>, use direct delivery for the warm candidate.
 //! Timings are cumulative from the request. Process I/O counters include non-disk activity.
 //! The full run samples the hidden spare separately, then checks Back after the idle and file-change tests.
 use std::{
@@ -59,7 +60,7 @@ impl Drop for Trial {
     }
 }
 
-fn run(exe: &str, desk: &str, folder: &Path, count: usize, idle: bool, warm: bool) {
+fn run(exe: &str, desk: &str, folder: &Path, count: usize, idle: bool, warm: bool, direct: bool) {
     unsafe {
         let mut desktop: Vec<_> = format!("WinSta0\\{desk}\0").encode_utf16().collect();
         let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
@@ -94,9 +95,15 @@ fn run(exe: &str, desk: &str, folder: &Path, count: usize, idle: bool, warm: boo
             pi
         });
         let start = Instant::now();
-        let request = launch(&format!("\"{}\" --new-window", folder.display()));
+        let request = if warm && direct {
+            let exe = Path::new(exe);
+            assert!(shellite_ahead::try_open(exe, folder, shellite_ahead::Open::NewWindow, exe.parent().unwrap()), "spare did not accept the folder");
+            None
+        } else {
+            Some(launch(&format!("\"{}\" --new-window", folder.display())))
+        };
         let resumed = start.elapsed().as_secs_f64() * 1000.0;
-        let pi = spare.unwrap_or(request);
+        let pi = spare.or(request).unwrap();
         let win = until(|| {
             let mut last = None;
             while let Ok(h) = FindWindowExW(None, last, w!("RustExplorer"), None) {
@@ -121,10 +128,15 @@ fn run(exe: &str, desk: &str, folder: &Path, count: usize, idle: bool, warm: boo
             None
         });
         let rows = || SendMessageW(list, 0x1004, None, None).0 as usize;
-        until(|| (rows() == count).then_some(()));
+        let showing = |dir: &Path| {
+            let mut title = [0u16; 512];
+            let n = GetWindowTextW(win, &mut title);
+            String::from_utf16_lossy(&title[..n as usize]).eq_ignore_ascii_case(&dir.to_string_lossy())
+        };
+        until(|| (rows() == count && showing(folder)).then_some(()));
         let opened = start.elapsed().as_secs_f64() * 1000.0;
-        println!("{exe} files={count} warm={warm} visible_ms={opened:.2} resumed_ms={resumed:.2} window_ms={window:.2}");
-        if warm {
+        println!("{exe} files={count} warm={warm} visible_ms={opened:.2} resumed_ms={resumed:.2} window_ms={window:.2} direct={}", warm && direct);
+        if let (Some(_), Some(request)) = (spare, request) {
             CloseHandle(request.hThread).unwrap();
             CloseHandle(request.hProcess).unwrap();
         }
@@ -150,11 +162,6 @@ fn run(exe: &str, desk: &str, folder: &Path, count: usize, idle: bool, warm: boo
             until(|| (rows() == count).then_some(()));
 
             // Go up and back inside the same window. Require both the expected folder and the list.
-            let showing = |dir: &Path| {
-                let mut title = [0u16; 512];
-                let n = GetWindowTextW(win, &mut title);
-                String::from_utf16_lossy(&title[..n as usize]).eq_ignore_ascii_case(&dir.to_string_lossy())
-            };
             for _ in 0..8 {
                 PostMessageW(Some(win), WM_APP + 4, WPARAM(6), LPARAM(0)).unwrap();
                 until(|| (showing(folder.parent().unwrap()) && rows() != count).then_some(()));
@@ -176,8 +183,14 @@ fn run(exe: &str, desk: &str, folder: &Path, count: usize, idle: bool, warm: boo
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
     let open_only = args.next_if(|v| v == "--open-only").is_some();
+    let compare = args.next_if(|v| v == "--compare-handoff").is_some();
     let mut binaries: Vec<_> = args.map(|p| fs::canonicalize(p).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string()).collect();
     assert!(!binaries.is_empty());
+    let candidate = compare.then(|| {
+        assert_eq!(binaries.len(), 2);
+        assert_ne!(binaries[0], binaries[1]);
+        binaries[1].clone()
+    });
     let name = format!("ShelliteMeasure-{}", std::process::id());
     let root = std::env::temp_dir().join(&name);
     fs::create_dir(&root).unwrap();
@@ -202,7 +215,7 @@ fn main() {
                 let rounds = if open_only { 15 } else { 7 };
                 for round in 0..=rounds {
                     for exe in &binaries {
-                        run(exe, &name, &folder, count, !open_only && round == rounds && count == 5000, warm);
+                        run(exe, &name, &folder, count, !open_only && round == rounds && count == 5000, warm, candidate.as_ref() == Some(exe));
                     }
                     binaries.reverse();
                 }

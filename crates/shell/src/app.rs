@@ -6,7 +6,7 @@ use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
 use crate::update::Answer;
-use crate::views::topic;
+use crate::views::{bar::Reading, topic};
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
@@ -177,7 +177,7 @@ pub struct App {
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// What the islands with measurements were last painted with.
-    read: Vec<(Island, String)>,
+    read: Vec<(Island, Reading)>,
     disks_at: Option<Instant>,
     /// When T3 Code last wrote something.
     agents_at: Option<(u64, std::time::SystemTime)>,
@@ -2509,11 +2509,15 @@ impl App {
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
         f(&mut self.st.cfg);
+        self.settings_changed(&was);
+    }
+
+    fn settings_changed(&mut self, was: &Config) {
         self.st.cfg.repair();
-        let now = self.st.cfg.clone();
-        if was == now {
+        if *was == self.st.cfg {
             return;
         }
+        let now = self.st.cfg.clone();
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
         if was.look != now.look || was.general.language != now.general.language {
@@ -2544,7 +2548,7 @@ impl App {
             let g = &c.general;
             (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
         };
-        if g(&was) != g(&now) || was.games != now.games {
+        if g(was) != g(&now) || was.games != now.games {
             self.take_over();
             self.look_around();
         }
@@ -2708,7 +2712,7 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 /// How often the bar asks how much room there is on the disks.
 const DISKS: Duration = Duration::from_secs(10);
 /// The islands that do not read as they did before.
-fn changed<'a>(was: &'a [(Island, String)], now: &'a [(Island, String)]) -> impl Iterator<Item = Island> + 'a {
+fn changed<'a>(was: &'a [(Island, Reading)], now: &'a [(Island, Reading)]) -> impl Iterator<Item = Island> + 'a {
     now.iter().filter(|n| !was.contains(n)).map(|n| n.0)
 }
 /// In how many milliseconds to go through the windows after a message of the shell. Some programs turn a little wheel in

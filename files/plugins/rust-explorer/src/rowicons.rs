@@ -66,7 +66,19 @@ fn base_icon(is_dir: bool) -> i32 {
     icon
 }
 
-/// Let Windows decode the two placeholders while the spare window is still hidden.
+/// A cold start can overlap the system image list and its first decode with control creation.
+/// Only Windows' process-wide image cache is shared. Each apartment keeps its own handles
+/// and indices, so a failed or late warm-up leaves the normal first paint intact.
+pub(super) fn warm_placeholders() {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() { return; }
+        prepare_placeholders();
+        CoUninitialize();
+    }
+}
+
+/// Let Windows decode the two placeholders before the first paint.
 /// The shared image list owns the originals. Discard only the copies returned here.
 pub(super) fn prepare_placeholders() {
     let images = ui::small_icons();
@@ -302,6 +314,31 @@ pub(super) fn forget_asked() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_start_keeps_placeholder_indices_local_to_each_thread() {
+        let cached = || [cached_base_icon(false), cached_base_icon(true)];
+        let before = cached();
+        let icons = std::thread::spawn(move || {
+            assert_eq!(cached(), [None, None]);
+            warm_placeholders();
+            cached()
+        }).join().unwrap();
+        assert!(icons.iter().all(|i| i.is_some_and(|index| index >= 0)));
+        assert_eq!(cached(), before);
+    }
+
+    #[test]
+    fn unavailable_apartment_leaves_icons_for_first_paint() {
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+        std::thread::spawn(|| unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            warm_placeholders();
+            assert_eq!(cached_base_icon(false), None);
+            assert_eq!(cached_base_icon(true), None);
+            CoUninitialize();
+        }).join().unwrap();
+    }
 
     fn row_named(name: &str, icon: i32) -> Row { Row { display_date: None, name: name.into(), dir: false, size: 0, time: 0, icon, thumb: -2, hdr: false, grp: -1 } }
     fn found(dir: &str, i: usize, name: &str) -> FoundRow { FoundRow { era: 0, dir: dir.into(), i, name: name.into(), is_dir: false, icon: 7 } }

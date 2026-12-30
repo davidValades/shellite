@@ -1261,7 +1261,7 @@ impl App {
                     self.act(if new { Act::NewWindow(id) } else { Act::App(id) }, at);
                 }
             }
-            Key::Files => smooth_platform::desktop::files(),
+            Key::Files => smooth_platform::util::thread("files", smooth_platform::desktop::files),
             Key::Run => smooth_platform::desktop::run_box(),
             Key::Settings => drop(util::open("ms-settings:")),
             Key::Snip => drop(util::open("ms-screenclip:")),

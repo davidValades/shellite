@@ -102,7 +102,7 @@ pub(super) fn flip_marker(k: &Path) {
 }
 
 /// One window, every folder a tab of it (#313).
-pub(super) fn single_marker() -> PathBuf { mixed_marker().with_file_name("single-window") }
+pub(super) use shellite_ahead::single_marker;
 
 pub(super) fn auto_sizes_marker() -> PathBuf { mixed_marker().with_file_name("auto-folder-sizes") }
 

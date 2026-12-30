@@ -127,9 +127,18 @@ pub fn topics(st: &State, w: &What) -> u32 {
 
 /// What a surface is, in two parts: the panel around the list, and the list in it. The month
 /// in Home is in neither: opening it only makes the panel taller, painted in place.
-pub struct Key {
-    shell: String,
-    content: String,
+#[derive(PartialEq)]
+pub enum Key {
+    Pill(Pill),
+    Media(String),
+    Shot(u64),
+    Toast(Option<(u32, String, String)>),
+    Home(Tab),
+    Clips(smooth_core::stash::Sort),
+    Start(bool),
+    Update(std::mem::Discriminant<Stage>),
+    Settings(Page),
+    Other(What),
 }
 
 /// How much of a surface a change replaces.
@@ -144,37 +153,32 @@ pub enum Change {
 }
 
 pub fn change(old: &Key, new: &Key) -> Change {
-    if old.shell != new.shell {
-        Change::Page
-    } else if old.content != new.content {
+    if old == new {
+        Change::InPlace
+    } else if matches!((old, new), (Key::Home(_), Key::Home(_)) | (Key::Clips(_), Key::Clips(_)) | (Key::Settings(_), Key::Settings(_))) {
         Change::Content
     } else {
-        Change::InPlace
+        Change::Page
     }
 }
 
 pub fn key(st: &State, w: &What) -> Key {
     use smooth_core::config::Island as I;
-    let (shell, content) = match w {
-        What::Island(I::Pill) => (
-            match st.pill() {
-                Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
-                Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
-                p => format!("{p:?}"),
-            },
-            String::new(),
-        ),
-        What::Toast => (st.toast.as_ref().map_or(String::new(), |t| format!("toast:{}:{}:{}", t.note.id, t.note.title, t.note.body)), String::new()),
-        What::Island(i) => (format!("{i:?}"), String::new()),
-        What::Home => ("home".into(), format!("{:?}", st.tab)),
-        What::Clips => ("clips".into(), format!("{:?}", st.sort)),
+    match w {
+        What::Island(I::Pill) => match st.pill() {
+            Pill::Media => Key::Media(st.track.as_ref().map(|t| t.title.clone()).unwrap_or_default()),
+            Pill::Shot => Key::Shot(st.shot.map_or(0, |s| s.id)),
+            p => Key::Pill(p),
+        },
+        What::Toast => Key::Toast(st.toast.as_ref().map(|t| (t.note.id, t.note.title.clone(), t.note.body.clone()))),
+        What::Home => Key::Home(st.tab),
+        What::Clips => Key::Clips(st.sort),
         // The results are chrome, not a list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
-        What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
-        What::Settings(p) => ("settings".into(), format!("{p:?}")),
-        w => (format!("{w:?}"), String::new()),
-    };
-    Key { shell, content }
+        What::Start => Key::Start(st.draft(Field::Search).is_empty()),
+        What::Update => Key::Update(std::mem::discriminant(&st.update.stage)),
+        What::Settings(p) => Key::Settings(*p),
+        w => Key::Other(w.clone()),
+    }
 }
 
 /// Size in units of the interface, before scaling.
@@ -280,6 +284,18 @@ mod tests {
         for view in [What::Island(I::Game), What::Widget(I::Game)] {
             assert_eq!(topics(&st, &view) & topic::COOLING, 0);
         }
+    }
+
+    #[test]
+    fn update_progress_reuses_the_page_but_a_new_stage_replaces_it() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.update.stage = Stage::Fetching(0.1);
+        let fetching = key(&st, &What::Update);
+        st.update.stage = Stage::Fetching(0.9);
+        assert_eq!(change(&fetching, &key(&st, &What::Update)), Change::InPlace);
+        st.update.stage = Stage::Ready;
+        assert_eq!(change(&fetching, &key(&st, &What::Update)), Change::Page);
     }
 
     #[test]

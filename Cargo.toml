@@ -5,7 +5,7 @@ members = ["crates/*"]
 exclude = ["files"]
 
 [workspace.package]
-version = "0.3.6"
+version = "0.3.7"
 edition = "2021"
 rust-version = "1.90"
 license = "GPL-3.0-only"
@@ -19,6 +19,7 @@ smooth-compose = { path = "crates/compose" }
 smooth-platform = { path = "crates/platform" }
 # In the workspace of the file manager, which asks its questions with it, too.
 shellite-look = { path = "files/look" }
+shellite-ahead = { path = "files/ahead" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "0.9"

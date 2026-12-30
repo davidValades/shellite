@@ -89,7 +89,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                     }
                     ui.right(&metric_value(st, m), head.cut_right(96.), 19., 600, c.text);
                     ui.text(super::settings::island_name(m), head, 16., 600, c.text);
-                    ui.p.chart(a.cut_top(114.).inset(3., 12.), &history(st, m, 60), 2., col, true);
+                    ui.p.chart(a.cut_top(114.).inset(3., 12.), &history::<60>(st, m), 2., col, true);
                     break;
                 }
                 let mut r = a.cut_top(54.);
@@ -100,7 +100,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 let col = metric_icon(ui, m, r.cut_left(26.), 17., 0.);
                 ui.text(name, r.cut_left(126.), 13., 500, c.text);
                 ui.right(&metric_value(st, m), r.cut_right(74.), 16., 600, c.text);
-                ui.p.chart(r.inset(3., 11.), &history(st, m, 60), 1.7, col, true);
+                ui.p.chart(r.inset(3., 11.), &history::<60>(st, m), 1.7, col, true);
             }
             return;
         }

@@ -6,12 +6,12 @@
 //! Whoever began it holds a named event for as long as it wants the chain. The one that waits can be ended from outside, by an
 //! installer for example. The next start sees the event and nobody waiting, shows its folder itself and makes the one after that.
 use super::*;
+use shellite_ahead::{Open, TOLD, stamp, waiting};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 
 /// The command line that begins the chain.
 pub(super) const FLAG: &str = "--ahead";
 const CLASS: &str = "ShelliteFilesAhead";
-const TOLD: usize = 0x5348_4C41;
 /// The same name is in `crates/platform/src/folders.rs`.
 const BEGUN: &str = "Local\\ShelliteFilesBegun";
 /// How long a new window has the computer for itself before the next one is made.
@@ -28,11 +28,18 @@ pub(super) fn wanted() -> bool {
 }
 pub(super) fn running() -> bool { AHEAD.load(Relaxed) }
 
-/// Which program this is. An update puts another file in its place while the one that waits goes on being the old program.
-fn stamp(exe: &Path) -> String {
-    fs::metadata(exe).map_or_else(|_| "?".into(), |m| format!("{:x}-{:x}", m.last_write_time(), m.len()))
+fn own_stamp() -> String { stamp(&env::current_exe().unwrap_or_default()).unwrap_or_default() }
+
+/// When the desktop or a tab wants another window, skip the process that would only forward its arguments.
+pub(crate) fn open(dir: &Path, how: Open) -> std::io::Result<()> {
+    let exe = env::current_exe()?;
+    if env::current_dir().is_ok_and(|cwd| shellite_ahead::try_open(&exe, dir, how, &cwd)) { return Ok(()); }
+    let mut cmd = std::process::Command::new(exe);
+    if how == Open::NewWindow { cmd.arg("--new-window"); }
+    if how == Open::Select { cmd.arg("--select"); }
+    if !dir.as_os_str().is_empty() { cmd.arg(dir); }
+    cmd.spawn().map(|_| ())
 }
-fn own_stamp() -> String { stamp(&env::current_exe().unwrap_or_default()) }
 
 /// Somebody wants the chain, whether one waits now or not.
 fn begun(name: &str) -> bool {
@@ -44,41 +51,21 @@ fn begun(name: &str) -> bool {
         true
     }
 }
-/// The one that waits and the program it is, from its name.
-fn waiting() -> Option<(HWND, String)> {
-    unsafe {
-        let h = FindWindowW(w(CLASS).as_ptr(), ptr::null());
-        if h.is_null() { return None; }
-        let mut name = [0u16; 64];
-        let n = GetWindowTextW(h, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
-        Some((h, String::from_utf16_lossy(&name[..n])))
-    }
-}
-
-/// Let the one that waits show what this start was for.
+/// Other programs still launch us. Keep the chain alive if the old spare went away or was replaced.
 pub(super) fn tell() -> bool {
-    let mut line: Vec<String> = winrust_common::launch::args().collect();
-    // A name without a folder means the folder this process was started in, which the other one does not know.
-    line.push(env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
-    let text = w(&line.join("\u{1}"));
-    unsafe {
-        let Some((h, name)) = waiting() else {
-            if begun(BEGUN) { owe(); }
-            return false;
-        };
-        // Its window is named after its program. One from before an update has to go; this start shows the folder itself.
-        if name != own_stamp() {
-            PostMessageW(h, WM_CLOSE, 0, 0);
-            owe();
-            return false;
-        }
-        let mut pid = 0;
-        GetWindowThreadProcessId(h, &mut pid);
-        AllowSetForegroundWindow(pid);
-        let c = COPYDATASTRUCT { dwData: TOLD, cbData: (text.len() * 2) as u32, lpData: text.as_ptr() as *mut _ };
-        let mut r = 0usize;
-        SendMessageTimeoutW(h, WM_COPYDATA, 0, &c as *const _ as isize, SMTO_ABORTIFHUNG, 500, &mut r) != 0 && r == 1
+    let Some(spare) = waiting() else {
+        if begun(BEGUN) { owe(); }
+        return false;
+    };
+    let Ok(exe) = env::current_exe() else { return false };
+    if !spare.belongs_to(&exe) { return false; }
+    if !spare.matches(&exe) {
+        spare.retire();
+        owe();
+        return false;
     }
+    let args: Vec<_> = winrust_common::launch::args().collect();
+    spare.send(&args, &env::current_dir().unwrap_or_default(), 500)
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -130,8 +117,9 @@ fn owe() {
 }
 /// The one for the next time. Also called when this window closes, which may be before the pause is over.
 pub(super) fn next() {
-    if !OWED.swap(false, Relaxed) || waiting().is_some_and(|(_, name)| name == own_stamp()) { return; }
-    if let Ok(exe) = env::current_exe() { let _ = std::process::Command::new(exe).arg(FLAG).spawn(); }
+    if !OWED.swap(false, Relaxed) { return; }
+    let Ok(exe) = env::current_exe() else { return };
+    if !waiting().is_some_and(|s| s.matches(&exe)) { let _ = std::process::Command::new(exe).arg(FLAG).spawn(); }
 }
 
 #[cfg(test)]

@@ -30,7 +30,9 @@ impl App {
         self.end_peek();
         self.close(false);
         let mut open: Vec<_> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
-        open.sort_by_key(|h| *h != self.st.active);
+        if let Some(i) = open.iter().position(|h| *h == self.st.active) {
+            open[..=i].rotate_right(1);
+        }
         smooth_platform::desktop::show_desktop(open);
         for s in &self.screens {
             s.raise();

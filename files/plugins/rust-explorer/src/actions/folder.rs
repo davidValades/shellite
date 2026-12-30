@@ -33,11 +33,11 @@ pub(crate) unsafe fn switch_folder_program(h: HWND) {
 
 /// A folder of the desktop: in the chosen program, or in a window of ours without one and when it is gone or does not start.
 pub(super) fn open_desk_folder(h: HWND, dir: PathBuf) {
-    let ours = |dir: &Path| { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(dir).spawn(); };
-    let Some(exe) = folder_program() else { return ours(&dir) };
     let hw = h as usize; // HWND is not Send
     // on a worker like `shell_open`: the program may be on a slow disk, or ask for admin rights
     std::thread::spawn(move || unsafe {
+        let ours = || { let _ = ahead::open(&dir, shellite_ahead::Open::Folder); };
+        let Some(exe) = folder_program() else { return ours() };
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
         let (file, args, cwd) = (w(&exe.to_string_lossy()), w(&openwith::file_arg(&dir.to_string_lossy())), w(&dir.to_string_lossy()));
         let started = exe.is_file() && {
@@ -45,7 +45,7 @@ pub(super) fn open_desk_folder(h: HWND, dir: PathBuf) {
             // declined UAC prompt: no means no
             r as isize > 32 || windows_sys::Win32::Foundation::GetLastError() == windows_sys::Win32::Foundation::ERROR_CANCELLED
         };
-        if !started { ours(&dir); }
+        if !started { ours(); }
     });
 }
 

@@ -3,6 +3,15 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.7
+
+### Optimium
+
+- Files starts drawing your folders sooner, even when it needs to open a new window from scratch. It prepares the first icons while it builds the window.
+- When a window is ready in the background, Shellite can send a folder straight to it. This saves a separate launch each time you open a folder from the desktop.
+- Opening a folder in dark mode no longer flashes white while the list appears.
+- The bar does less work when redrawing its indicators, and Shellite reads your settings only once at startup.
+
 ## 0.3.6
 
 ### See your changes on the bar

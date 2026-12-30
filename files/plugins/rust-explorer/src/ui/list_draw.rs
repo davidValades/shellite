@@ -217,12 +217,12 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let row = ST.with(|c| {
                 let st = c.try_borrow().ok()?;
                 let r = st.rows.get(i)?;
-                let fetch = (r.icon < 0 && !r.hdr).then(|| (st.dir.clone(), r.name.clone(), r.dir));
+                let fetch = (r.icon < 0 && !r.hdr).then(|| st.dir.clone());
                 Some((r.name.clone(), r.dir, r.shown_time(), r.size, r.icon, r.hdr, fetch))
             });
             let Some((name, is_dir, time, size, mut icon, hdr, fetch)) = row else { return CDRF_DODEFAULT as isize };
-            if let Some((dir, fname, fdir)) = fetch {
-                icon = icon_soon(GetParent(list), &dir, i, &fname, fdir);
+            if let Some(dir) = fetch {
+                icon = icon_soon(GetParent(list), &dir, i, &name, is_dir);
             }
             let clip = if hdr || !clipcue::any() { clipcue::NONE } else { clipcue::state(&ST.with_borrow(|st| st.dir.join(&name))) };
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };

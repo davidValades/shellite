@@ -1,6 +1,32 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 
+#[test]
+fn first_frame_covers_the_list_before_its_first_paint() {
+    unsafe {
+        let inst = GetModuleHandleW(ptr::null());
+        let cls = w("RustExplorerFirstFrameTest");
+        let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: inst, lpszClassName: cls.as_ptr(), ..std::mem::zeroed() };
+        assert_ne!(RegisterClassW(&wc), 0);
+        let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls.as_ptr(), ptr::null(), WS_POPUP | WS_CLIPCHILDREN,
+            0, 0, 96, 64, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+        let child = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE,
+            0, 0, 96, 64, h, ptr::null_mut(), inst, ptr::null());
+        assert!(!h.is_null() && !child.is_null());
+        let mut pixel = CLR_INVALID;
+        show_painted(h, || {
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            // Read the backing surface while still cloaked and before RedrawWindow.
+            let dc = GetDCEx(h, ptr::null_mut(), DCX_CACHE);
+            pixel = GetPixel(dc, 48, 32);
+            ReleaseDC(h, dc);
+        });
+        DestroyWindow(h);
+        UnregisterClassW(cls.as_ptr(), inst);
+        assert_eq!(pixel, pal().bg);
+    }
+}
+
 #[cfg(test)]
 mod nav_tests {
     #[test]

@@ -280,6 +280,11 @@ pub fn foreground(w: HWND) {
 }
 
 pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
+    start_thread(name, Box::new(f));
+}
+
+// Share the thread builder, COM setup and error handling across workers.
+fn start_thread(name: &str, f: Box<dyn FnOnce() + Send>) {
     let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         f();

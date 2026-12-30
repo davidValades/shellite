@@ -121,7 +121,7 @@ pub(crate) fn activate_row(h: HWND, p: &Path) -> bool {
         return true;
     }
     if is_this_pc_address(&name) {
-        if desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(THIS_PC).spawn(); } else { load(h, THIS_PC.into()) }
+        if desk() { std::thread::spawn(|| { let _ = ahead::open(Path::new(THIS_PC), shellite_ahead::Open::Folder); }); } else { load(h, THIS_PC.into()) }
         return true;
     }
     // on a worker: a slow handler must not hold the window's messages (like the file branch)

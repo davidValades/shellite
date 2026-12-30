@@ -1,7 +1,7 @@
 # The file manager, a workspace of its own: other editions, lints and versions than the shell. Where it comes from: ORIGIN.md.
 [workspace]
 resolver = "3"
-members = ["common", "look", "plugins/rust-explorer", "plugins/rust-explorer/picker"]
+members = ["ahead", "common", "look", "plugins/rust-explorer", "plugins/rust-explorer/picker"]
 
 [profile.release]
 opt-level = "s"
