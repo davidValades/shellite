@@ -249,3 +249,4 @@ Shellite stands on the work of others:
 Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
 
 Not affiliated with Microsoft, the Rust Foundation or the projects above. Windows is a trademark of Microsoft.
+<p align="center">Follow development: <a href="https://x.com/ShelliteWin">@ShelliteWin</a> on X</p>
