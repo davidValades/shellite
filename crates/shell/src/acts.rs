@@ -400,7 +400,7 @@ impl App {
                 if let Some(m) = self.st.account_move.take() {
                     self.move_account(&m.id, &id);
                 } else {
-                    self.st.account_move = Some(AccountMove { id, target: None });
+                    self.st.account_move = Some(AccountMove { id, target: None, drag: None });
                 }
                 self.dirty |= topic::VIEW;
             }

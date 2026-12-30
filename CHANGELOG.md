@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.3
+
+### AI limits
+
+- The six-dot drag handle now sits to the left of each account name in Settings → AI limits.
+- As you drag, the account follows the pointer and the other rows move aside to show where it will land. Release to save the order or press Escape to cancel.
+
 ## 0.3.2
 
 ### Reorder AI accounts

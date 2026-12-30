@@ -147,11 +147,13 @@ impl App {
                 match (slot, drag.clone()) {
                     (Slot::Sheet, Some(id)) if far > APP_DRAG && self.panel() == Some(&What::Settings(Page::Ai)) => {
                         let place = *place;
+                        let Some((_, row)) = self.screens[n].spot(Slot::Sheet, place) else { return };
+                        let grip = *py - row.y;
                         self.hide_tip();
                         self.feel(n, Slot::Sheet, place, None);
                         self.point(n, None);
                         self.grab = Grab::Account;
-                        self.st.account_move = Some(AccountMove { id, target: None });
+                        self.st.account_move = Some(AccountMove { id, target: None, drag: Some(AccountDrag { grip, top: 0.0 }) });
                         self.dirty |= topic::VIEW;
                         self.drag_account(n, x, y);
                     }
@@ -529,7 +531,7 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::Account => {
-                if let Some(AccountMove { id, target: Some(to) }) = self.st.account_move.take() {
+                if let Some(AccountMove { id, target: Some(to), .. }) = self.st.account_move.take() {
                     if button == Button::Left {
                         self.move_account(&id, &to);
                     }
@@ -649,7 +651,13 @@ impl App {
 
     fn drag_account(&mut self, n: usize, x: f32, y: f32) {
         let Some(m) = &mut self.st.account_move else { return };
-        let target = self.screens[n].surface(Slot::Sheet).and_then(|s| s.page.drag_target(x - s.rect.x, y - s.rect.y, &m.id));
+        let screen = &self.screens[n];
+        let target = screen.surface(Slot::Sheet).and_then(|s| {
+            let drag = m.drag.as_mut()?;
+            drag.top = y - s.rect.y - drag.grip;
+            s.page.move_preview(drag.top, screen.scale);
+            s.page.drag_target(x - s.rect.x, y - s.rect.y, &m.id)
+        });
         if m.target.as_deref() != target {
             m.target = target.map(str::to_owned);
             self.dirty |= topic::VIEW;

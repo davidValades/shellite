@@ -62,6 +62,7 @@ struct Body {
     clip: ContainerVisual,
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
+    preview: Option<Layer>,
     hover: Frame,
     close: CloseHighlight<Place>,
     ring: Option<Frame>,
@@ -97,6 +98,7 @@ impl Body {
             clip,
             scroller,
             strips: BTreeMap::new(),
+            preview: None,
             hover,
             close: CloseHighlight::default(),
             ring: None,
@@ -151,6 +153,26 @@ impl Body {
                 kids.InsertAtBottom(&l.visual)?;
             }
         }
+        if again {
+            let preview = match w {
+                What::Settings(crate::state::Page::Ai) => views::settings::dragged_account(cx.st),
+                _ => None,
+            };
+            if let Some((i, top)) = preview {
+                if self.preview.is_none() {
+                    let layer = cx.gfx.layer()?;
+                    self.clip.Children()?.InsertAtTop(&layer.visual)?;
+                    self.preview = Some(layer);
+                }
+                let layer = self.preview.as_ref().unwrap();
+                layer.paint(self.area.w, views::settings::DETAIL_HEIGHT, k, |p| {
+                    views::settings::account_preview(&mut Ui::new(p, cx.st, cx.ctx), i);
+                })?;
+                self.move_preview(top, k);
+            } else if let Some(layer) = self.preview.take() {
+                self.clip.Children()?.Remove(&layer.visual)?;
+            }
+        }
         self.icons.reconcile(&self.scroller, &self.out.glyphs)?;
         match self.out.ring {
             Some((r, q)) => {
@@ -182,6 +204,12 @@ impl Body {
             }
         }
         Ok(())
+    }
+    fn move_preview(&self, top: f32, k: f32) {
+        if let Some(layer) = &self.preview {
+            let y = views::settings::preview_rect(self.area, top).y;
+            let _ = layer.visual.SetOffset(Vector3 { X: 0.0, Y: (y * k).round(), Z: 0.0 });
+        }
     }
     /// Scroll no further than it takes to see all of `r`.
     fn show(&mut self, cx: &Cx, w: &What, r: Rect) -> Result<()> {
@@ -676,6 +704,12 @@ impl Page {
             return b.out.spots.iter().rposition(|s| s.r.contains(bx, by)).map(Place::Body);
         }
         self.out.spots.iter().rposition(|s| s.r.contains(x, y)).map(Place::Chrome)
+    }
+    /// Moving within a slot only changes a compositor offset.
+    pub fn move_preview(&self, top: f32, scale: f32) {
+        if let Some(b) = &self.body {
+            b.move_preview(top, scale);
+        }
     }
     /// Drop across the whole row, including its controls. Account for the scrolled viewport.
     pub fn drag_target(&self, x: f32, y: f32, id: &str) -> Option<&str> {

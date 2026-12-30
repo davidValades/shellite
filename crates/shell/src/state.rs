@@ -382,6 +382,14 @@ pub enum Pill {
 pub struct AccountMove {
     pub id: String,
     pub target: Option<String>,
+    /// Keyboard and two-click moves leave the card in place.
+    pub drag: Option<AccountDrag>,
+}
+
+pub struct AccountDrag {
+    /// Pointer offset within the card and card top relative to the sheet.
+    pub grip: f32,
+    pub top: f32,
 }
 
 pub struct State {

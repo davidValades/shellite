@@ -341,6 +341,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Toast
         }
         "tip" => What::Tip("Visual Studio Code".into()),
+        "settings-ai-drag" => {
+            st.account_move = Some(AccountMove { id: "claude".into(), target: Some("codex".into()), drag: Some(AccountDrag { grip: 28.0, top: 492.0 }) });
+            What::Settings(Page::Ai)
+        }
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
@@ -588,6 +592,10 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
                     p.fill(c, 0.8, st.pal.accent);
                 }
             });
+            if let Some((i, top)) = views::settings::dragged_account(st) {
+                let card = views::settings::preview_rect(r, top).offset(r.x, r.y);
+                p.inner(card, |p| views::settings::account_preview(&mut Ui::new(p, st, ctx), i));
+            }
             p.unclip();
         }
     });

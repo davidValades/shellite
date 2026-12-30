@@ -92,9 +92,8 @@ pub fn ordered(cfg: &Ai, plans: &[Plan]) -> Vec<usize> {
     order
 }
 
-/// Move to another row's position, leaving temporarily unavailable accounts in their saved slots.
-/// Resolve both ends by ID in case a limits refresh changed the list during the gesture.
-pub fn moved_accounts(cfg: &Ai, plans: &[Plan], from: &str, to: &str) -> Option<Vec<String>> {
+/// Preview a drop without changing saved slots. Resolve both ends again if limits refreshed.
+pub fn preview_accounts(cfg: &Ai, plans: &[Plan], from: &str, to: &str) -> Option<Vec<usize>> {
     let mut visible = ordered(cfg, plans);
     let row = |id: &str| visible.iter().position(|&i| plans[i].id == id);
     let (a, b) = (row(from)?, row(to)?);
@@ -102,6 +101,12 @@ pub fn moved_accounts(cfg: &Ai, plans: &[Plan], from: &str, to: &str) -> Option<
         return None;
     }
     crate::layout::move_item(&mut visible, a, b);
+    Some(visible)
+}
+
+/// Move to another row's position, leaving temporarily unavailable accounts in their saved slots.
+pub fn moved_accounts(cfg: &Ai, plans: &[Plan], from: &str, to: &str) -> Option<Vec<String>> {
+    let visible = preview_accounts(cfg, plans, from, to)?;
     let mut ids = visible.into_iter().map(|i| plans[i].id.clone());
     let mut order = Vec::new();
     for (i, id) in cfg.account_order.iter().enumerate() {
@@ -458,6 +463,21 @@ mod tests {
         cfg.accounts = [("a".to_string(), Seat::Hidden), ("a2".to_string(), Seat::Bar)].into();
         assert_eq!(seats(&cfg, &all)[..2], [Seat::Hidden, Seat::Bar]);
     }
+    #[test]
+    fn account_preview_is_reversible_and_matches_the_drop() {
+        let plans = ["a", "b", "c", "d"].map(|id| Plan { id: id.into(), ..Default::default() });
+        let mut cfg = Ai { account_order: vec!["c".into(), "missing".into(), "a".into()], ..Default::default() };
+        let preview = |to| preview_accounts(&cfg, &plans, "a", to);
+        assert_eq!(preview("d"), Some(vec![2, 1, 3, 0]));
+        assert_eq!(preview("a"), None);
+        assert_eq!(preview("missing"), None);
+        assert_eq!(ordered(&cfg, &plans), [2, 0, 1, 3]);
+        let up = preview("c").unwrap();
+        assert_eq!(up, [0, 2, 1, 3]);
+        cfg.account_order = moved_accounts(&cfg, &plans, "a", "c").unwrap();
+        assert_eq!(ordered(&cfg, &plans), up);
+    }
+
     #[test]
     fn account_order_moves_accounts_and_controls_default_bar_seats() {
         let p = |id: &str, maker: &str| Plan { id: id.into(), maker: maker.into(), ..Default::default() };

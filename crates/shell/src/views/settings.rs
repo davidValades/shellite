@@ -16,6 +16,16 @@ pub const H: f32 = 620.0;
 const NAV: f32 = 216.0;
 const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
+pub const DETAIL_HEIGHT: f32 = 62.0;
+
+#[test]
+fn lifted_account_tracks_the_press_inside_the_viewport() {
+    let area = rect(242.0, 66.0, 612.0, 538.0);
+    let card = preview_rect(area, 200.0);
+    assert_eq!(area.y + card.y + 3.0, 200.0);
+    assert_eq!(preview_rect(area, 0.0).y, 0.0);
+    assert_eq!(preview_rect(area, 800.0).bottom(), area.h);
+}
 
 fn page(p: Page) -> (char, &'static str) {
     match p {
@@ -79,6 +89,28 @@ pub fn body(ui: &mut Ui, p: Page) {
     rows(&mut List { ui, a, dry: false }, p);
 }
 
+pub fn preview_rect(area: Rect, top: f32) -> Rect {
+    let y = (top - area.y - 3.0).clamp(0.0, (area.h - DETAIL_HEIGHT).max(0.0));
+    rect(0.0, y, area.w, DETAIL_HEIGHT)
+}
+
+pub fn dragged_account(st: &State) -> Option<(usize, f32)> {
+    let m = st.account_move.as_ref()?;
+    let drag = m.drag.as_ref()?;
+    let i = st.accounts.iter().position(|p| p.id == m.id)?;
+    (st.accounts.len() > 1).then_some((i, drag.top))
+}
+
+/// Paint the lifted row on its own layer. Its controls never join the page's hit list.
+pub fn account_preview(ui: &mut Ui, i: usize) {
+    let a = ui.p.area();
+    let st = ui.st;
+    let card = a.inset(0.0, 3.0);
+    ui.p.fill(card.offset(0.0, 3.0), ROW_RADIUS, smooth_core::color::Color::BLACK.alpha(0.2));
+    ui.p.fill(card, ROW_RADIUS, ui.c.solid);
+    List { ui, a, dry: false }.account(i, seats(&st.cfg.ai, &st.accounts)[i], &st.accounts[i].id);
+}
+
 struct List<'u, 'a, 'p> {
     ui: &'u mut Ui<'a, 'p>,
     a: Rect,
@@ -97,16 +129,17 @@ impl List<'_, '_, '_> {
     }
     /// Inline controls use the padded content area. A switch uses the entire card.
     fn row(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
+        self.card(title, sub, 0.0, ctl).map(|r| r.inset(ROW_PAD, 0.0))
     }
-    fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
+    fn card(&mut self, title: &str, sub: &str, leading: f32, ctl: f32) -> Option<Rect> {
+        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { DETAIL_HEIGHT }).inset(0.0, 3.0);
         if self.dry {
             return None;
         }
         let c = self.ui.c;
         self.ui.p.fill(r, ROW_RADIUS, c.card);
-        let q = r.inset(ROW_PAD, 0.0);
+        let mut q = r.inset(ROW_PAD, 0.0);
+        q.cut_left(leading);
         let w = q.w - ctl - 14.0;
         if sub.is_empty() {
             self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
@@ -120,7 +153,7 @@ impl List<'_, '_, '_> {
         self.switch(title, sub, on, Act::Set(Rc::new(f)));
     }
     fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
-        if let Some(r) = self.card(title, sub, 44.0) {
+        if let Some(r) = self.card(title, sub, 0.0, 44.0) {
             self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
         }
     }
@@ -130,16 +163,16 @@ impl List<'_, '_, '_> {
     fn choose(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)]) {
         self.choice_row(title, sub, items, None);
     }
-    fn choice_row(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)], account: Option<(&str, bool)>) {
+    fn choice_row(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)], account: Option<(&str, &str)>) {
         let w = items.iter().map(|i| self.ui.p.measure(&i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
         let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
-        let grip = if account.is_some() { 30.0 } else { 0.0 };
-        let Some(row) = self.card(title, sub, w + grip) else { return };
+        let grip = if account.is_some() { 26.0 } else { 0.0 };
+        let Some(row) = self.card(title, sub, grip, w) else { return };
         // Register the row first so the visibility buttons take precedence over dragging.
-        if let Some((id, after)) = account {
-            self.account_order(row, title, id, after);
+        if let Some((id, slot)) = account {
+            self.account_order(row, title, id, slot);
         }
-        let r = rect(row.right() - ROW_PAD - grip - w, row.cy() - 17.0, w, 34.0);
+        let r = rect(row.right() - ROW_PAD - w, row.cy() - 17.0, w, 34.0);
         let from = self.ui.out.spots.len();
         self.ui.segments(r, items);
         // Whoever cannot see the row hears which one it is.
@@ -160,17 +193,59 @@ impl List<'_, '_, '_> {
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
-    fn account_order(&mut self, row: Rect, title: &str, id: &str, after: bool) {
+    fn accounts(&mut self) {
+        let st = self.ui.st;
+        if self.dry {
+            self.a.cut_top(DETAIL_HEIGHT * st.accounts.len() as f32);
+            return;
+        }
+        let ai = &st.cfg.ai;
+        let account_seats = seats(ai, &st.accounts);
+        let lifted = dragged_account(st).map(|(i, _)| i);
+        // Keep drop targets tied to the original slots while their occupants move.
+        let slots = ordered(ai, &st.accounts);
+        let preview = st.account_move.as_ref().and_then(|m| smooth_core::usage::preview_accounts(ai, &st.accounts, &m.id, m.target.as_deref()?));
+        for (&slot, &i) in slots.iter().zip(preview.as_ref().unwrap_or(&slots)) {
+            let slot = &st.accounts[slot].id;
+            if lifted == Some(i) {
+                self.account_gap(i, slot);
+            } else {
+                self.account(i, account_seats[i], slot);
+            }
+        }
+    }
+    fn account_gap(&mut self, i: usize, slot: &str) {
+        let row = self.a.cut_top(DETAIL_HEIGHT).inset(0.0, 3.0);
+        let c = self.ui.c;
+        self.ui.p.fill(row, ROW_RADIUS, c.accent.alpha(0.10));
+        self.ui.p.stroke(row.inset(1.0, 1.0), ROW_RADIUS, 1.0, c.accent.alpha(0.45));
+        let p = &self.ui.st.accounts[i];
+        let spot = self.ui.spot(row, &p.name, ROW_RADIUS, Act::MoveAccount(p.id.clone()));
+        spot.drag = Some(slot.into());
+    }
+    fn account(&mut self, i: usize, seat: Seat, slot: &str) {
+        let st = self.ui.st;
+        let p = &st.accounts[i];
+        let ai = &st.cfg.ai;
+        let used = p.main(ai.number, utc(st)).map_or_else(|| "—".into(), |w| limit(ai, w.used));
+        let sub = if p.maker == p.name { used } else { format!("{}, {used}", p.maker) };
+        let to = |s: Seat| -> Change {
+            let id = p.id.clone();
+            Rc::new(move |c: &mut Config| {
+                c.ai.accounts.insert(id.clone(), s);
+            })
+        };
+        let items = [(tr("On the bar"), Seat::Bar), (tr("In the panel"), Seat::Panel), (tr("Hidden"), Seat::Hidden)].map(|(n, s)| (n.to_string(), seat == s, Act::Set(to(s))));
+        self.choice_row(&p.name, &sub, &items, (st.accounts.len() > 1).then_some((&p.id, slot)));
+    }
+    fn account_order(&mut self, row: Rect, title: &str, id: &str, slot: &str) {
         let moving = self.ui.st.account_move.as_ref();
         let held = moving.is_some_and(|m| m.id == id);
         let c = self.ui.c;
         if held {
             self.ui.p.stroke(row.inset(1.0, 1.0), ROW_RADIUS, 1.5, c.accent);
-        } else if moving.and_then(|m| m.target.as_deref()) == Some(id) {
-            let y = if after { row.bottom() + 3.0 } else { row.y - 3.0 };
-            self.ui.p.fill(rect(row.x + 6.0, y - 1.5, row.w - 12.0, 3.0), 1.5, c.accent);
         }
-        let grip = row.right() - ROW_PAD - 5.0;
+        let grip = row.x + ROW_PAD + 5.0;
         for x in [grip - 3.0, grip + 3.0] {
             for dy in [-6.0, 0.0, 6.0] {
                 self.ui.p.circle(x, row.cy() + dy, 1.55, if held { c.accent } else { c.dim });
@@ -184,7 +259,7 @@ impl List<'_, '_, '_> {
             tr("Move")
         };
         let spot = self.ui.spot(row, &format!("{action}: {title}"), ROW_RADIUS, Act::MoveAccount(id.into()));
-        spot.drag = Some(id.into());
+        spot.drag = Some(slot.into());
     }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
@@ -317,7 +392,7 @@ fn rows(l: &mut List, p: Page) {
                 let sub = if on && !st.available(i) { tr("Not available") } else { "" };
                 let separate = tr("Separate");
                 let width = if grouped { l.ui.p.measure(separate, 12., 500) + 26. } else { 0. };
-                if let Some(r) = l.card(label, sub, 62. + width) {
+                if let Some(r) = l.card(label, sub, 0.0, 62. + width) {
                     l.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, label, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
                     if grouped {
                         l.ui.button(rect(r.right() - ROW_PAD - 56. - width, r.cy() - 15., width, 30.), None, separate, Kind::Normal, Act::Set(Rc::new(move |c| c.bar.separate(i))));
@@ -502,23 +577,7 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Example of such a file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into()));
             if !st.accounts.is_empty() {
                 l.section(tr("Account order"));
-                let account_seats = seats(&cfg.ai, &st.accounts);
-                let mut after = false;
-                for i in ordered(&cfg.ai, &st.accounts) {
-                    let p = &st.accounts[i];
-                    let seat = account_seats[i];
-                    let used = p.main(cfg.ai.number, utc(st)).map_or(String::new(), |w| limit(&cfg.ai, w.used));
-                    let sub = if p.maker == p.name { used } else { format!("{}, {used}", p.maker) };
-                    let to = |s: Seat| -> Change {
-                        let id = p.id.clone();
-                        Rc::new(move |c: &mut Config| {
-                            c.ai.accounts.insert(id.clone(), s);
-                        })
-                    };
-                    let items = [(tr("On the bar"), Seat::Bar), (tr("In the panel"), Seat::Panel), (tr("Hidden"), Seat::Hidden)].map(|(n, s)| (n.to_string(), seat == s, Act::Set(to(s))));
-                    l.choice_row(&p.name, &sub, &items, (st.accounts.len() > 1).then_some((&p.id, after)));
-                    after |= st.account_move.as_ref().is_some_and(|m| m.id == p.id);
-                }
+                l.accounts();
             }
             l.section(tr("On the bar"));
             l.pick(
