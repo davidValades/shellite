@@ -746,6 +746,17 @@ mod tests {
     }
 
     #[test]
+    fn moving_an_account_reorders_both_the_limits_panel_and_the_bar() {
+        let mut st = example();
+        let limit = smooth_core::usage::Window { label: String::new(), used: 25.0, resets_at: 0, length: 3600 };
+        st.accounts = ["a", "panel", "hidden", "b", "c"].map(|id| Plan { id: id.into(), windows: vec![limit.clone()], ..Default::default() }).into();
+        st.cfg.ai.accounts = [("a", Seat::Bar), ("panel", Seat::Panel), ("hidden", Seat::Hidden), ("b", Seat::Bar), ("c", Seat::Bar)].map(|(id, seat)| (id.to_string(), seat)).into();
+        st.cfg.ai.account_order = smooth_core::usage::moved_accounts(&st.cfg.ai, &st.accounts, "c", "a").unwrap();
+        assert_eq!(plans(&st).map(|p| p.id.as_str()).collect::<Vec<_>>(), ["c", "a", "panel", "b"]);
+        assert_eq!(super::super::bar::on_bar(&st).map(|(p, _)| p.id.as_str()).collect::<Vec<_>>(), ["c", "a", "b"]);
+    }
+
+    #[test]
     fn shared_executable_does_not_target_another_profile() {
         let mut st = example();
         st.owner.insert(2, "Work".into());

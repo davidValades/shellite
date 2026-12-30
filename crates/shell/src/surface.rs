@@ -677,6 +677,18 @@ impl Page {
         }
         self.out.spots.iter().rposition(|s| s.r.contains(x, y)).map(Place::Chrome)
     }
+    /// Drop across the whole row, including its controls. Account for the scrolled viewport.
+    pub fn drag_target(&self, x: f32, y: f32, id: &str) -> Option<&str> {
+        let b = self.body.as_ref().filter(|b| b.area.contains(x, y))?;
+        let y = y - b.area.y + b.scroll;
+        let mut rows = b.out.spots.iter().filter(|s| s.drag.is_some());
+        let source = rows.clone().find(|s| s.drag.as_deref() == Some(id))?;
+        if y < rows.clone().next()?.r.y - 6.0 || y > rows.clone().next_back()?.r.bottom() + 6.0 {
+            return None;
+        }
+        let target = if y < source.r.y { rows.find(|s| s.r.bottom() >= y) } else { rows.rfind(|s| s.r.y <= y) }?;
+        target.drag.as_deref().filter(|&t| t != id)
+    }
     pub fn spot(&self, p: Place) -> Option<&Spot> {
         match p {
             Place::Chrome(i) => self.out.spots.get(i),

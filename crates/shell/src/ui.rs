@@ -133,7 +133,7 @@ pub struct Spot {
     pub value: f32,
     /// Shown in a bubble while hovering.
     pub tip: Option<String>,
-    /// Can be dragged along the bar.
+    /// App on the bar or account in the settings list.
     pub drag: Option<String>,
     pub metric: Option<smooth_core::config::Island>,
     /// Something of the stash that can be dragged into other programs.

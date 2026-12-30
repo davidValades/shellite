@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.2
+
+### Reorder AI accounts
+
+- In Settings → AI limits, drag an account to its new position. A line shows where it will land. The bar and the limits panel follow the order you choose.
+- You can also click one account and then another, or use Enter or Space to pick up and place an account. Press Escape to cancel.
+- Accounts that are temporarily unavailable keep their saved positions.
+
 ## 0.3.1
 
 ### Performance and notifications

@@ -92,18 +92,26 @@ pub fn ordered(cfg: &Ai, plans: &[Plan]) -> Vec<usize> {
     order
 }
 
-/// Swap visible neighbours while retaining the slots of temporarily unavailable accounts.
-pub fn swap_accounts(cfg: &mut Ai, ids: &[String], a: usize, b: usize) {
-    let mut order = Vec::new();
-    for id in cfg.account_order.iter().chain(ids) {
-        if !order.contains(id) {
-            order.push(id.clone());
-        }
+/// Move to another row's position, leaving temporarily unavailable accounts in their saved slots.
+/// Resolve both ends by ID in case a limits refresh changed the list during the gesture.
+pub fn moved_accounts(cfg: &Ai, plans: &[Plan], from: &str, to: &str) -> Option<Vec<String>> {
+    let mut visible = ordered(cfg, plans);
+    let row = |id: &str| visible.iter().position(|&i| plans[i].id == id);
+    let (a, b) = (row(from)?, row(to)?);
+    if a == b {
+        return None;
     }
-    let slot = |i: usize| order.iter().position(|id| id == &ids[i]).unwrap();
-    let (a, b) = (slot(a), slot(b));
-    order.swap(a, b);
-    cfg.account_order = order;
+    crate::layout::move_item(&mut visible, a, b);
+    let mut ids = visible.into_iter().map(|i| plans[i].id.clone());
+    let mut order = Vec::new();
+    for (i, id) in cfg.account_order.iter().enumerate() {
+        if cfg.account_order[..i].contains(id) {
+            continue;
+        }
+        order.push(if plans.iter().any(|p| p.id == *id) { ids.next()? } else { id.clone() });
+    }
+    order.extend(ids);
+    Some(order)
 }
 
 /// Where each account is shown. Unless told otherwise, the first account of each of the first three
@@ -457,10 +465,18 @@ mod tests {
         let mut cfg = Ai { account_order: vec!["d".into(), "b".into(), "missing".into(), "d".into()], ..Default::default() };
         assert_eq!(ordered(&cfg, &all), [3, 1, 0, 2]);
         assert_eq!(seats(&cfg, &all), [Seat::Bar, Seat::Bar, Seat::Panel, Seat::Bar]);
-        let ids: Vec<_> = ordered(&cfg, &all).iter().map(|&i| all[i].id.clone()).collect();
-        swap_accounts(&mut cfg, &ids, 1, 2);
+        cfg.account_order = moved_accounts(&cfg, &all, "b", "a").unwrap();
         assert_eq!(cfg.account_order, ["d", "a", "missing", "b", "c"]);
         assert_eq!(ordered(&cfg, &all), [3, 0, 1, 2]);
+
+        cfg.account_order = moved_accounts(&cfg, &all, "d", "c").unwrap();
+        assert_eq!(cfg.account_order, ["a", "b", "missing", "c", "d"]);
+        assert_eq!(seats(&cfg, &all), [Seat::Bar, Seat::Bar, Seat::Bar, Seat::Panel]);
+        cfg.account_order = moved_accounts(&cfg, &all, "c", "a").unwrap();
+        assert_eq!(cfg.account_order, ["c", "a", "missing", "b", "d"]);
+        assert_eq!(moved_accounts(&cfg, &all, "b", "b"), None);
+        assert_eq!(moved_accounts(&cfg, &all, "missing", "b"), None);
+        assert_eq!(moved_accounts(&cfg, &all, "a", "missing"), None);
     }
     #[test]
     fn predicts() {
