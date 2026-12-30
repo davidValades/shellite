@@ -128,18 +128,22 @@ impl List<'_, '_, '_> {
         self.choose(title, sub, &items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect::<Vec<_>>());
     }
     fn choose(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)]) {
-        self.choice_row(title, sub, items, 0.0);
+        self.choice_row(title, sub, items, None);
     }
-    fn choice_row(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)], extra: f32) -> Option<Rect> {
+    fn choice_row(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)], account: Option<(&str, bool)>) {
         let w = items.iter().map(|i| self.ui.p.measure(&i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
         let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
-        let q = self.row(title, sub, w + extra)?;
-        let r = rect(q.right() - w, q.cy() - 17.0, w, 34.0);
+        let grip = if account.is_some() { 30.0 } else { 0.0 };
+        let Some(row) = self.card(title, sub, w + grip) else { return };
+        // Register the row first so the visibility buttons take precedence over dragging.
+        if let Some((id, after)) = account {
+            self.account_order(row, title, id, after);
+        }
+        let r = rect(row.right() - ROW_PAD - grip - w, row.cy() - 17.0, w, 34.0);
         let from = self.ui.out.spots.len();
         self.ui.segments(r, items);
         // Whoever cannot see the row hears which one it is.
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
-        Some(rect(q.x, q.y, q.w - w - 6.0, q.h))
     }
     /// A choice among many, which opens as a menu under the pointer.
     fn select(&mut self, title: &str, sub: &str, label: &str, widest: f32, menu: Menu) {
@@ -156,17 +160,31 @@ impl List<'_, '_, '_> {
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
-    fn account_order(&mut self, q: Rect, title: &str, index: usize, ids: &Rc<Vec<String>>) {
-        let action = |to: usize| {
-            let ids = ids.clone();
-            Act::Set(Rc::new(move |c: &mut Config| smooth_core::usage::swap_accounts(&mut c.ai, &ids, index, to)))
+    fn account_order(&mut self, row: Rect, title: &str, id: &str, after: bool) {
+        let moving = self.ui.st.account_move.as_ref();
+        let held = moving.is_some_and(|m| m.id == id);
+        let c = self.ui.c;
+        if held {
+            self.ui.p.stroke(row.inset(1.0, 1.0), ROW_RADIUS, 1.5, c.accent);
+        } else if moving.and_then(|m| m.target.as_deref()) == Some(id) {
+            let y = if after { row.bottom() + 3.0 } else { row.y - 3.0 };
+            self.ui.p.fill(rect(row.x + 6.0, y - 1.5, row.w - 12.0, 3.0), 1.5, c.accent);
+        }
+        let grip = row.right() - ROW_PAD - 5.0;
+        for x in [grip - 3.0, grip + 3.0] {
+            for dy in [-6.0, 0.0, 6.0] {
+                self.ui.p.circle(x, row.cy() + dy, 1.55, if held { c.accent } else { c.dim });
+            }
+        }
+        let action = if held {
+            tr("Cancel")
+        } else if moving.is_some() {
+            tr("Move here")
+        } else {
+            tr("Move")
         };
-        if index > 0 {
-            self.ui.icon_button(rect(q.right() - 56.0, q.cy() - 13.0, 24.0, 26.0), g::UP, &format!("{}: {title}", tr("Earlier")), action(index - 1));
-        }
-        if index + 1 < ids.len() {
-            self.ui.icon_button(rect(q.right() - 26.0, q.cy() - 13.0, 24.0, 26.0), g::DOWN, &format!("{}: {title}", tr("Later")), action(index + 1));
-        }
+        let spot = self.ui.spot(row, &format!("{action}: {title}"), ROW_RADIUS, Act::MoveAccount(id.into()));
+        spot.drag = Some(id.into());
     }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
@@ -484,10 +502,9 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Example of such a file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into()));
             if !st.accounts.is_empty() {
                 l.section(tr("Account order"));
-                let account_order = ordered(&cfg.ai, &st.accounts);
-                let account_ids = Rc::new(account_order.iter().map(|&i| st.accounts[i].id.clone()).collect::<Vec<_>>());
                 let account_seats = seats(&cfg.ai, &st.accounts);
-                for (index, &i) in account_order.iter().enumerate() {
+                let mut after = false;
+                for i in ordered(&cfg.ai, &st.accounts) {
                     let p = &st.accounts[i];
                     let seat = account_seats[i];
                     let used = p.main(cfg.ai.number, utc(st)).map_or(String::new(), |w| limit(&cfg.ai, w.used));
@@ -499,10 +516,8 @@ fn rows(l: &mut List, p: Page) {
                         })
                     };
                     let items = [(tr("On the bar"), Seat::Bar), (tr("In the panel"), Seat::Panel), (tr("Hidden"), Seat::Hidden)].map(|(n, s)| (n.to_string(), seat == s, Act::Set(to(s))));
-                    let extra = if account_ids.len() > 1 { 62.0 } else { 0.0 };
-                    if let Some(q) = l.choice_row(&p.name, &sub, &items, extra) {
-                        l.account_order(q, &p.name, index, &account_ids);
-                    }
+                    l.choice_row(&p.name, &sub, &items, (st.accounts.len() > 1).then_some((&p.id, after)));
+                    after |= st.account_move.as_ref().is_some_and(|m| m.id == p.id);
                 }
             }
             l.section(tr("On the bar"));

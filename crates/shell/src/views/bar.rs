@@ -187,7 +187,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
 }
 
 /// The AI accounts on the bar, each with the limit that stands for it.
-fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::Plan, smooth_core::usage::Window)> {
+pub(super) fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::Plan, smooth_core::usage::Window)> {
     let seats = smooth_core::usage::seats(&st.cfg.ai, &st.accounts);
     smooth_core::usage::ordered(&st.cfg.ai, &st.accounts).into_iter().filter(move |&i| seats[i] == smooth_core::config::Seat::Bar).filter_map(|i| {
         let p = &st.accounts[i];

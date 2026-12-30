@@ -191,6 +191,7 @@ pub enum Act {
     ChooseIcon(String),
     ResetIcon(String),
     Basics,
+    MoveAccount(String),
     SelectProgram(usize),
     ConfirmPrograms,
     ShowProgram(usize),
@@ -378,6 +379,11 @@ pub enum Pill {
     Idle,
 }
 
+pub struct AccountMove {
+    pub id: String,
+    pub target: Option<String>,
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -455,6 +461,7 @@ pub struct State {
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
+    pub account_move: Option<AccountMove>,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
@@ -558,6 +565,7 @@ impl State {
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],
+            account_move: None,
             found: Default::default(),
             github: vec![],
             update: Update::default(),

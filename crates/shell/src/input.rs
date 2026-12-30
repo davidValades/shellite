@@ -38,6 +38,7 @@ pub enum Grab {
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
+    Account,
     Island(Island),
     Metric(Island, f32, f32),
     /// A window hanging on the pointer by its picture.
@@ -144,6 +145,16 @@ impl App {
                     }
                 }
                 match (slot, drag.clone()) {
+                    (Slot::Sheet, Some(id)) if far > APP_DRAG && self.panel() == Some(&What::Settings(Page::Ai)) => {
+                        let place = *place;
+                        self.hide_tip();
+                        self.feel(n, Slot::Sheet, place, None);
+                        self.point(n, None);
+                        self.grab = Grab::Account;
+                        self.st.account_move = Some(AccountMove { id, target: None });
+                        self.dirty |= topic::VIEW;
+                        self.drag_account(n, x, y);
+                    }
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
                         let place = *place;
                         self.hide_tip();
@@ -185,6 +196,7 @@ impl App {
                 self.place_caret(n, slot, f, x, true);
             }
             Grab::App(..) => self.drag_app(n, x),
+            Grab::Account => self.drag_account(n, x, y),
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x);
@@ -377,7 +389,7 @@ impl App {
 
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window) {
+        if matches!(self.grab, Grab::Window | Grab::Account) {
             // Any other button means "never mind".
             win::capture(None);
             return self.let_go();
@@ -465,7 +477,7 @@ impl App {
 
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window) {
+        if matches!(self.grab, Grab::Window | Grab::Account) {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -516,6 +528,14 @@ impl App {
                 self.feel(n, slot, place, None);
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
+            Grab::Account => {
+                if let Some(AccountMove { id, target: Some(to) }) = self.st.account_move.take() {
+                    if button == Button::Left {
+                        self.move_account(&id, &to);
+                    }
+                }
+                self.dirty |= topic::VIEW;
+            }
             Grab::App(id, _) => self.drop_app(n, &id),
             Grab::Metric(i, ..) => {
                 let last = self.st.metric_drag.take();
@@ -556,6 +576,10 @@ impl App {
                 }
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
+            Grab::Account => {
+                self.st.account_move = None;
+                self.dirty |= topic::VIEW;
+            }
             Grab::App(id, win) => {
                 if let Some(n) = self.index(win) {
                     self.drop_app(n, &id);
@@ -620,6 +644,21 @@ impl App {
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
             let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
+        }
+    }
+
+    fn drag_account(&mut self, n: usize, x: f32, y: f32) {
+        let Some(m) = &mut self.st.account_move else { return };
+        let target = self.screens[n].surface(Slot::Sheet).and_then(|s| s.page.drag_target(x - s.rect.x, y - s.rect.y, &m.id));
+        if m.target.as_deref() != target {
+            m.target = target.map(str::to_owned);
+            self.dirty |= topic::VIEW;
+        }
+    }
+
+    pub fn move_account(&mut self, from: &str, to: &str) {
+        if let Some(order) = smooth_core::usage::moved_accounts(&self.st.cfg.ai, &self.st.accounts, from, to) {
+            self.set(|c| c.ai.account_order = order);
         }
     }
 
@@ -699,6 +738,9 @@ impl App {
             s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
         });
         self.hover = None;
+        if matches!(self.grab, Grab::Account) {
+            return self.drag_account(n, x, y);
+        }
         self.point(n, Some((x, y)));
         self.point_clip();
     }
@@ -865,7 +907,15 @@ impl App {
         self.end_peek();
         let k = VIRTUAL_KEY(k);
         self.key_used = false;
-        if self.composing() {
+        if k == VK_ESCAPE && self.st.account_move.take().is_some() {
+            if matches!(self.grab, Grab::Account) {
+                win::capture(None);
+                self.let_go();
+            }
+            self.dirty |= topic::VIEW;
+            return;
+        }
+        if self.composing() || matches!(self.grab, Grab::Account) {
             return;
         }
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
