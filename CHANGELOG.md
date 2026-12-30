@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.6
+
+### See your changes on the bar
+
+- In Settings → Bar → Edit, the bar now follows your changes as you drag. Drop an indicator into a group to join it, or drag it into a gap to give it its own island.
+- Click the minus sign in the top-left corner of an indicator to hide it. The buttons use a softer shade of your accent colour and disappear while you drag.
+- Choose Finish editing to save your layout. Choose Cancel or press Escape to restore the previous layout, including any indicators you hid.
+
 ## 0.3.5
 
 ### Performance islands

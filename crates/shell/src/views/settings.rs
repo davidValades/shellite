@@ -3,6 +3,7 @@ use super::bar::{limit, utc};
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::color::{Color, Palette};
 use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
@@ -308,6 +309,14 @@ pub fn island_name(i: Island) -> &'static str {
     }
 }
 
+fn metric_label(i: Island) -> &'static str {
+    if i == Island::Game {
+        tr("Gamepad")
+    } else {
+        island_name(i)
+    }
+}
+
 fn rows(l: &mut List, p: Page) {
     let st = l.ui.st;
     let cfg = &st.cfg;
@@ -371,8 +380,8 @@ fn rows(l: &mut List, p: Page) {
             let editing = st.metric_edit.is_some();
             let header = rect(l.a.x + 4., l.a.y + 5., l.a.w - 8., 30.);
             l.section(tr("Islands"));
-            let enabled = cfg.bar.order.iter().filter(|i| i.groupable()).count();
-            if !l.dry && enabled >= 2 {
+            let enabled = st.metric_bar().order.iter().filter(|i| i.groupable()).count();
+            if !l.dry && (editing || enabled > 0) {
                 let mut row = header;
                 let label = if editing { tr("Finish editing") } else { tr("Edit") };
                 let width = l.ui.p.measure(label, 13., 600) + 48.;
@@ -384,16 +393,20 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             if let Some(edit) = &st.metric_edit {
-                let all_grouped = edit.groups.len() == 1 && enabled > 1;
-                let all_separated = edit.groups.iter().all(|g| g.len() == 1);
-                l.choose(tr("Performance"), "", &[(tr("Group").into(), all_grouped, Act::GroupAllMetrics), (tr("Separate").into(), all_separated, Act::SplitAllMetrics)]);
-                l.note(tr("Drag the icons or use the left and right arrow keys to reorder them."));
+                if enabled > 1 {
+                    let all_grouped = edit.groups.len() == 1;
+                    let all_separated = edit.groups.iter().all(|g| g.len() == 1);
+                    l.choose(tr("Performance"), "", &[(tr("Group").into(), all_grouped, Act::GroupAllMetrics), (tr("Separate").into(), all_separated, Act::SplitAllMetrics)]);
+                    l.note(tr("Drag the icons or use the left and right arrow keys to reorder them."));
+                }
             }
-            l.metric_preview();
+            if enabled > 0 {
+                l.metric_preview();
+            }
             let controls = l.ui.out.spots.len();
             for i in Island::ALL.iter().copied().filter(|i| i.groupable()).chain(Island::ALL.iter().copied().filter(|i| !i.groupable() && !i.fixed() && *i != Island::Tray)) {
-                let on = cfg.bar.order.contains(&i);
-                let label = if i == Island::Game { tr("Gamepad") } else { island_name(i) };
+                let on = st.metric_bar().order.contains(&i);
+                let label = metric_label(i);
                 let sub = if on && !st.available(i) { tr("Not available") } else { "" };
                 let top = l.a.y;
                 if let Some(r) = l.card(label, sub, 0.0, 62.) {
@@ -706,7 +719,7 @@ impl List<'_, '_, '_> {
 
     fn metric_preview(&mut self) {
         let editing = self.ui.st.metric_edit.is_some();
-        let area = self.a.cut_top(if editing { 116. } else { 72. });
+        let area = self.a.cut_top(if editing { 100. } else { 72. });
         if self.dry {
             return;
         }
@@ -733,7 +746,7 @@ impl List<'_, '_, '_> {
 }
 
 fn drop_row_y(area: Rect) -> f32 {
-    area.y + 44.
+    area.y + 54.
 }
 
 fn edit_preview(ui: &mut Ui, area: Rect, edit: &MetricEdit) {
@@ -744,20 +757,16 @@ fn edit_preview(ui: &mut Ui, area: Rect, edit: &MetricEdit) {
     let active = edit.motion.is_some() || ui.st.metric_drag.is_some();
     let closing = matches!(edit.motion, Some((_, DropMotion::Close)));
     let row_y = drop_row_y(area);
-    let mut detach_chip: Option<(Island, f32, String)> = None;
 
     for (index, &(id, cx)) in centers.iter().enumerate() {
         let r = rect(area.cx() + cx - 21., row_y - 21., 42., 42.);
-        let name = if id == Island::Game { tr("Gamepad") } else { island_name(id) };
         if !closing {
+            let name = metric_label(id);
             let spot = ui.spot(r, name, 21., Act::SelectMetric(id));
             spot.metric = Some(id);
             spot.glow = None;
             spot.tip = Some(name.into());
             spot.detail = format!("{} / {}", index + 1, centers.len());
-            if !active && edit.selected == Some(id) && edit.is_grouped(id) {
-                detach_chip = Some((id, r.cx(), name.into()));
-            }
         }
         if !active && ui.animations.is_some() {
             ui.out.drops.push((id, r));
@@ -768,19 +777,32 @@ fn edit_preview(ui: &mut Ui, area: Rect, edit: &MetricEdit) {
     } else {
         draw_editor(ui, area, edit);
     }
-    // Option B: explicit Separate pill directly beneath the selected grouped icon.
-    if let Some((id, cx, name)) = detach_chip {
-        let label = tr("Separate");
-        let w = ui.p.measure(label, 12., 600) + 26.;
-        let h = 28.;
-        let x = (cx - w * 0.5).clamp(area.x + 4., (area.right() - w - 4.).max(area.x + 4.));
-        let y = (row_y + 30.).min(area.bottom() - h - 4.);
-        let chip = rect(x, y, w, h);
-        ui.button(chip, None, label, Kind::Normal, Act::DetachMetric(id));
-        if let Some(spot) = ui.out.spots.last_mut() {
-            spot.tip = Some(format!("{label} · {name}"));
+    // Paint and register badges last so the overlapping corner belongs to the button.
+    if !active {
+        let (fill, ink) = hide_badge_colors(ui.c);
+        let rim = if ui.c.dark { Color::WHITE.alpha(0.52) } else { ui.c.accent.alpha(0.36) };
+        for (id, cx) in centers {
+            let badge = hide_badge(area.cx() + cx, row_y);
+            let radius = badge.h / 2.;
+            ui.p.fill_gradient(badge, radius, &fill, false);
+            ui.p.stroke(badge, radius, 1., rim);
+            ui.p.fill(badge.center(10., 2.), 1., ink);
+            let label = format!("{} · {}", tr("Hide from the bar"), metric_label(id));
+            let spot = ui.spot(badge, &label, radius, Act::HideMetric(id));
+            spot.tip = Some(label);
         }
     }
+}
+
+fn hide_badge_colors(c: Palette) -> ([(f32, Color); 2], Color) {
+    let tint = if c.dark { 0.42 } else { 0.28 };
+    let bottom = Color::WHITE.mix(c.accent, tint);
+    let top = bottom.mix(Color::WHITE, 0.32);
+    ([(0., top), (1., bottom)], Color::BLACK.mix(c.accent, 0.26))
+}
+
+fn hide_badge(cx: f32, cy: f32) -> Rect {
+    rect(cx - 24., cy - 30., 20., 20.)
 }
 
 pub(crate) fn draw_editor(ui: &mut Ui, area: Rect, edit: &MetricEdit) {
@@ -952,6 +974,64 @@ fn preview_layout(area: Rect, groups: &[(Island, usize)]) -> Vec<(Island, Rect)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minus_stays_readable_on_tinted_badges_in_both_themes() {
+        for dark in [false, true] {
+            for accent in [Color::BLACK, Color::WHITE, Color::from_hsl(165., 1., 0.5), Color::from_hsl(260., 1., 0.5)] {
+                let palette = Palette::new(dark, accent, 0.7);
+                let (fill, ink) = hide_badge_colors(palette);
+                for (_, color) in fill {
+                    assert!(color.contrast(ink) >= 4.5);
+                    assert!(color.contrast(Color::WHITE) <= palette.accent.contrast(Color::WHITE));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn corner_badges_overlap_the_rim_but_leave_each_icon_free_to_drag() {
+        let row = rect(0., 0., 612., 100.);
+        let cy = drop_row_y(row);
+        let mut edit = MetricEdit::new(&Bar::default(), row.w, false);
+        for split in [false, true] {
+            if split {
+                edit.split_all(false);
+            }
+            let centers = edit.centers();
+            for &(_, x) in &centers {
+                let cx = row.cx() + x;
+                let badge = hide_badge(cx, cy);
+                assert!(badge.cx() < cx && badge.cy() < cy);
+                assert!(badge.y < cy - 21. && badge.bottom() > cy - 21.);
+                assert!(badge.x >= row.x && badge.y >= row.y);
+                for &(_, other) in &centers {
+                    let dx = ((row.cx() + other - badge.cx()).abs() - badge.w / 2.).max(0.);
+                    assert!(dx.hypot(cy - badge.bottom()) >= 10.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hiding_a_leader_or_the_last_icon_only_changes_the_draft_until_done() {
+        use Island::*;
+        let mut bar = Bar { order: vec![Pill, Cpu, Memory, Apps, Game, Status], groups: vec![vec![Cpu, Memory]], ..Bar::default() };
+        let mut edit = MetricEdit::new(&bar, 612., false);
+        assert!(!edit.hide(Pill, false));
+        assert!(edit.hide(Cpu, false));
+        assert_eq!(edit.groups, [vec![Memory], vec![Game]]);
+        assert!(edit.hide(Game, false));
+        assert!(!edit.hide(Game, false));
+        assert_eq!(bar.order, [Pill, Cpu, Memory, Apps, Game, Status]);
+        edit.commit(&mut bar);
+        assert_eq!(bar.order, [Pill, Memory, Apps, Status]);
+        assert!(bar.groups.is_empty());
+        assert!(edit.hide(Memory, false));
+        edit.commit(&mut bar);
+        assert_eq!(bar.order, [Pill, Apps, Status]);
+        assert!(edit.selected.is_none());
+    }
 
     #[test]
     fn detach_separates_only_the_exact_selected_icon() {

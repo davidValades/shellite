@@ -414,7 +414,7 @@ impl App {
             Act::FinishMetrics(save) => {
                 if let Some(mut edit) = self.st.metric_edit.take() {
                     if save {
-                        self.set(|c| c.bar.set_metric_groups(&edit.groups));
+                        self.set(|c| edit.commit(&mut c.bar));
                         if !self.motion.reduced {
                             edit.selected = None;
                             edit.motion = Some((Instant::now(), DropMotion::Close));
@@ -423,7 +423,7 @@ impl App {
                         }
                     }
                     self.show_focus(None);
-                    self.dirty |= topic::VIEW;
+                    self.dirty |= topic::METRIC_ISLANDS;
                 }
             }
             Act::SelectMetric(id) => {
@@ -432,12 +432,13 @@ impl App {
                     self.dirty |= topic::VIEW;
                 }
             }
-            Act::DetachMetric(id) => {
+            Act::HideMetric(id) => {
                 if let Some(edit) = &mut self.st.metric_edit {
-                    if edit.detach(id, !self.motion.reduced) {
-                        if !self.motion.reduced {
+                    if edit.hide(id, !self.motion.reduced) {
+                        if edit.motion.is_some() {
                             self.after(Tick::MetricMerge, 10);
                         }
+                        self.show_focus(None);
                         self.dirty |= topic::VIEW;
                     }
                 }

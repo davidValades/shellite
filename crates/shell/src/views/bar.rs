@@ -93,7 +93,13 @@ pub fn draw(ui: &mut Ui, i: Island) {
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.detail = if i.metric() {
-            st.cfg.bar.members(i).into_iter().filter(|m| m.metric() && st.available(*m)).map(|m| format!("{} {}", super::settings::island_name(m), metric_value(st, m))).collect::<Vec<_>>().join(", ")
+            st.metric_bar()
+                .members(i)
+                .into_iter()
+                .filter(|m| m.metric() && st.available(*m))
+                .map(|m| format!("{} {}", super::settings::island_name(m), metric_value(st, m)))
+                .collect::<Vec<_>>()
+                .join(", ")
         } else {
             detail(st, i)
         };
@@ -149,13 +155,12 @@ fn reading(st: &State, i: Island) -> String {
 }
 /// What the islands with measurements on the bar show now.
 pub fn readings(st: &State) -> Vec<(Island, String)> {
-    st.cfg
-        .bar
-        .order
+    let bar = st.metric_bar();
+    bar.order
         .iter()
         .copied()
-        .filter(|i| matches!(i, Island::Disk | Island::Network) || i.metric() && st.cfg.bar.leader(*i) == *i)
-        .map(|i| (i, if i.metric() { st.cfg.bar.members(i).into_iter().map(|m| reading(st, m)).collect::<String>() } else { reading(st, i) }))
+        .filter(|i| matches!(i, Island::Disk | Island::Network) || i.metric() && bar.leader(*i) == *i)
+        .map(|i| (i, if i.metric() { bar.members(i).into_iter().map(|m| reading(st, m)).collect::<String>() } else { reading(st, i) }))
         .collect()
 }
 
@@ -421,8 +426,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     f.gap(10.0);
     match i {
         m if m.groupable() => {
-            let members = st.cfg.bar.members(i);
-            let compact = ctx.w < 1400. && st.cfg.bar.order.iter().filter(|x| x.metric() && st.available(**x)).count() >= 4;
+            let members = st.metric_bar().members(i);
+            let compact = ctx.w < 1400. && st.metric_bar().order.iter().filter(|x| x.metric() && st.available(**x)).count() >= 4;
             if compact {
                 f.x = 6.;
             }

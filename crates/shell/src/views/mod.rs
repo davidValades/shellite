@@ -52,6 +52,7 @@ pub mod topic {
     pub const GRAPHICS: u32 = 1 << 31;
     // A thermometer can belong to a group led by the GPU load indicator.
     pub const COOLING: u32 = TEMPERATURES | GRAPHICS;
+    pub const METRIC_ISLANDS: u32 = MEMORY | CPU | COOLING | VIEW;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -77,7 +78,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Tip(t) => t.clone(),
         What::Performance(i) if st.cfg.bar.members(*i).len() == 1 => settings::island_name(*i).into(),
         What::Performance(_) => tr("Performance").into(),
-        What::Island(i) if i.metric() && st.cfg.bar.members(*i).len() > 1 => tr("Performance").into(),
+        What::Island(i) if i.metric() && st.metric_bar().members(*i).len() > 1 => tr("Performance").into(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
         What::Toast => tr("Notifications").into(),
     }

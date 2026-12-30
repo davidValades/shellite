@@ -471,6 +471,9 @@ impl App {
 
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
+        if self.dirty & topic::VIEW != 0 && self.st.sync_metric_preview() {
+            self.dirty |= topic::METRIC_ISLANDS;
+        }
         if self.dirty != 0 {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
@@ -710,6 +713,10 @@ impl App {
                     }
                 }
                 if repaint && self.dirty & topic::VIEW == 0 {
+                    if self.st.metric_drag.is_some() && self.st.sync_metric_preview() {
+                        self.dirty |= topic::METRIC_ISLANDS;
+                        return;
+                    }
                     let updated = editing && self.screens.iter_mut().any(|s| s.with(&self.st, self.motion, Slot::Sheet, |cx, panel| panel.page.liquid_frame(cx)) == Some(true));
                     if !updated {
                         self.dirty |= topic::VIEW;
@@ -1808,7 +1815,7 @@ impl App {
         let title = running.map(|w| if w.title.is_empty() { util::file_stem(&w.exe) } else { w.title.clone() });
         if title != self.st.game_title {
             self.st.game_title = title;
-            let leader = self.st.cfg.bar.leader(Island::Game);
+            let leader = self.st.metric_bar().leader(Island::Game);
             self.dirty |= topic::VIEW | topic::STATS | crate::views::topics(&self.st, &What::Island(leader));
         }
         let boost = active && self.st.cfg.games.boost && !self.run.trial;
@@ -2125,7 +2132,9 @@ impl App {
         }
     }
     fn clear_metric_preview(&mut self) {
-        self.st.metric_edit = None;
+        if self.st.metric_edit.take().is_some() {
+            self.dirty |= topic::METRIC_ISLANDS;
+        }
         self.st.metric_drag = None;
         self.st.metric_goal = None;
         self.cancel(Tick::MetricMerge);

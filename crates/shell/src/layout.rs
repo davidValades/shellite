@@ -16,11 +16,12 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
-    let order = &st.cfg.bar.order;
+    let bar = st.metric_bar();
+    let order = &bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order
         .iter()
-        .filter(|i| !i.groupable() || st.cfg.bar.leader(**i) == **i && st.cfg.bar.members(**i).iter().any(|m| st.available(*m)))
+        .filter(|i| !i.groupable() || bar.leader(**i) == **i && bar.members(**i).iter().any(|m| st.available(*m)))
         .map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } })
         .collect();
     // Keep the user's position in the order even when all favourite apps are closed.
@@ -28,7 +29,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
     let narrow = ctx.w < 1400. && order.contains(&Island::Game);
-    let game = st.cfg.bar.leader(Island::Game);
+    let game = bar.leader(Island::Game);
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
         let (least, room) = (10.0 + bar::SLOT, ctx.w - MARGIN * 2.0 - others);
@@ -145,6 +146,59 @@ mod tests {
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
     }
+    #[test]
+    fn metric_drag_updates_the_bar_before_drop_and_cancel_restores_it() {
+        use crate::state::{MetricDrag, MetricEdit};
+        use Island::*;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920., 1080.);
+        st.cfg.bar.order = vec![Pill, Cpu, Memory, Apps, Status];
+        st.cfg.bar.groups = vec![vec![Cpu, Memory]];
+        let saved = st.cfg.bar.clone();
+        let before = islands(&st, &sh, &mut ctx, None);
+        st.metric_edit = Some(MetricEdit::new(&saved, 612., false));
+        let drag = MetricDrag { source: Memory, dx: 120., dy: 0., over: None };
+        st.metric_drag = Some(drag);
+        assert!(st.sync_metric_preview());
+        let split = islands(&st, &sh, &mut ctx, None);
+        assert!(split.iter().any(|(i, _)| *i == Memory));
+        assert!(!before.iter().any(|(i, _)| *i == Memory));
+        assert_eq!(st.cfg.bar, saved);
+        assert!(!st.sync_metric_preview());
+        st.metric_drag = None;
+        assert!(st.sync_metric_preview());
+        assert_eq!(islands(&st, &sh, &mut ctx, None), before);
+        st.metric_edit.as_mut().unwrap().drop_at(drag, Some(drag), false);
+        assert!(st.sync_metric_preview());
+        assert_eq!(islands(&st, &sh, &mut ctx, None), split);
+        st.metric_edit = None;
+        assert_eq!(islands(&st, &sh, &mut ctx, None), before);
+        assert_eq!(st.cfg.bar, saved);
+    }
+    #[test]
+    fn hiding_and_keyboard_reordering_use_the_same_bar_as_finish() {
+        use crate::state::MetricEdit;
+        use Island::*;
+        let (_, mut st) = screen(1920., 1080.);
+        st.cfg.bar.order = vec![Pill, Cpu, Memory, Game, Apps, Status];
+        st.cfg.bar.groups = vec![vec![Cpu, Memory, Game]];
+        let saved = st.cfg.bar.clone();
+        let mut edit = MetricEdit::new(&saved, 612., false);
+        assert!(edit.move_step(Game, -1, false));
+        st.metric_edit = Some(edit);
+        assert!(st.sync_metric_preview());
+        assert_eq!(st.metric_bar().members(Cpu), [Cpu, Game, Memory]);
+        assert!(st.metric_edit.as_mut().unwrap().hide(Cpu, false));
+        assert!(st.sync_metric_preview());
+        assert_eq!(st.metric_bar().members(Memory), [Game, Memory]);
+        assert_eq!(st.metric_bar().leader(Game), Memory);
+        assert!(!st.metric_bar().order.contains(&Cpu));
+        assert_eq!(st.cfg.bar, saved);
+        let expected = st.metric_bar().clone();
+        st.metric_edit.take().unwrap().commit(&mut st.cfg.bar);
+        assert_eq!(st.cfg.bar, expected);
+    }
+
     #[test]
     fn tray_only_takes_space_for_visible_pins() {
         let sh = shared();

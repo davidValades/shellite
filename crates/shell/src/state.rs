@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Bar, Config, Island};
 
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
@@ -40,6 +40,10 @@ pub enum DropTarget {
 /// (reordered, merged, or separated one icon at a time) and committed with Done.
 pub struct MetricEdit {
     pub groups: Vec<Vec<Island>>,
+    hidden: Vec<Island>,
+    // The bar follows the prospective drop, while the editor keeps its original hit targets.
+    preview_groups: Vec<Vec<Island>>,
+    preview: Box<Bar>,
     pub width: f32,
     pub selected: Option<Island>,
     pub motion: Option<(Instant, DropMotion)>,
@@ -61,9 +65,26 @@ impl MetricEdit {
     pub const GROUP_GAP: f32 = 70.;
     pub const MERGE_RADIUS: f32 = 24.;
 
-    pub fn new(bar: &smooth_core::config::Bar, width: f32, animate: bool) -> Self {
+    pub fn new(bar: &Bar, width: f32, animate: bool) -> Self {
         let groups: Vec<Vec<Island>> = bar.metric_groups().into_iter().map(|(id, _)| bar.members(id)).collect();
-        Self { groups, width, selected: None, motion: animate.then(|| (Instant::now(), DropMotion::Open)) }
+        Self { preview_groups: groups.clone(), preview: Box::new(bar.clone()), hidden: Vec::new(), groups, width, selected: None, motion: animate.then(|| (Instant::now(), DropMotion::Open)) }
+    }
+
+    pub fn hide(&mut self, id: Island, animate: bool) -> bool {
+        if !self.groups.iter().any(|g| g.contains(&id)) {
+            return false;
+        }
+        let from = self.centers().into_iter().map(|(m, x)| (m, x, 0.)).collect();
+        self.groups = Self::without(&self.groups, id);
+        self.hidden.push(id);
+        self.selected = None;
+        self.motion = (animate && !self.groups.is_empty()).then(|| (Instant::now(), DropMotion::Morph { from }));
+        true
+    }
+
+    pub fn commit(&self, bar: &mut Bar) {
+        bar.order.retain(|i| !self.hidden.contains(i));
+        bar.set_metric_groups(&self.groups);
     }
 
     pub fn ids(&self) -> Vec<Island> {
@@ -550,7 +571,7 @@ pub enum Act {
     EditMetrics(f32),
     FinishMetrics(bool),
     SelectMetric(Island),
-    DetachMetric(Island),
+    HideMetric(Island),
     GroupAllMetrics,
     SplitAllMetrics,
     Set(Change),
@@ -901,6 +922,27 @@ impl State {
             desktop: false,
         }
     }
+    /// Only layout and painting use this projection. Saving always reads cfg.
+    pub fn metric_bar(&self) -> &Bar {
+        self.metric_edit.as_ref().map_or(&self.cfg.bar, |edit| &edit.preview)
+    }
+
+    pub fn sync_metric_preview(&mut self) -> bool {
+        let Some(edit) = &mut self.metric_edit else { return false };
+        let groups = match self.metric_drag {
+            Some(d) => Cow::Owned(MetricEdit::apply_target(&edit.groups, d.source, edit.preview_target(d.source, d.dx, d.dy))),
+            None => Cow::Borrowed(&edit.groups),
+        };
+        if *groups == edit.preview_groups {
+            return false;
+        }
+        edit.preview_groups = groups.into_owned();
+        edit.preview.order.clone_from(&self.cfg.bar.order);
+        edit.preview.order.retain(|i| !edit.hidden.contains(i));
+        edit.preview.set_metric_groups(&edit.preview_groups);
+        true
+    }
+
     pub fn available(&self, i: Island) -> bool {
         match i {
             Island::Temperature => !self.temperatures.is_empty(),
