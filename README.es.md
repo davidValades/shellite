@@ -112,6 +112,17 @@ Escribe el nombre, pulsa **Intro** y confirma, o cancela con **Esc**. La rama ac
 
 ## Medido
 
+### 0.3.7 «Optimium» frente a Explorer
+
+| Caso | Shellite | Explorer |
+| --- | ---: | ---: |
+| Ventana ya abierta, carpeta con 20 archivos | 61 ms | 281 ms |
+| Ventana ya abierta, carpeta con 5.000 subcarpetas | 68 ms | 282 ms |
+| Ventana nueva, carpeta con 20 archivos | 261 ms | 648 ms |
+| Ventana nueva, carpeta con 5.000 subcarpetas | 343 ms | 738 ms |
+
+Shellite no tenía precarga y Explorer ya estaba en ejecución. Las cifras proceden de una sola máquina, así que deben tomarse como una indicación, no como una comparativa general.
+
 ### 29–30 de diciembre de 2026 (PC de David)
 
 Cifras medidas el 29 y el 30 de diciembre de 2026 en un solo PC, el de David: son una referencia de esa máquina, no una promesa para cualquier equipo. Menos es mejor. Las barras están a escala dentro de cada fila.

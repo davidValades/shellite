@@ -112,6 +112,17 @@ Type a name, press **Enter** and confirm, or cancel with **Esc**. The current br
 
 ## Measured
 
+### 0.3.7 “Optimium” vs Explorer
+
+| Case | Shellite | Explorer |
+| --- | ---: | ---: |
+| Already-open window, folder with 20 files | 61 ms | 281 ms |
+| Already-open window, folder with 5,000 subfolders | 68 ms | 282 ms |
+| New window, folder with 20 files | 261 ms | 648 ms |
+| New window, folder with 5,000 subfolders | 343 ms | 738 ms |
+
+Shellite had no preload and Explorer was already running. These figures come from a single machine, so treat them as an indication, not a general benchmark.
+
 ### 29–30 December 2026 (David's PC)
 
 Figures measured on 29 and 30 December 2026 on a single PC, David's: they are a reference for that machine, not a promise for every computer. Lower is better. The bars are to scale within each row.
