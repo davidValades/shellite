@@ -1,11 +1,10 @@
 //! Notifications that other apps show.
-use crate::sqlite::Db;
+use crate::sqlite::{stamp as file_stamp, Db};
 use crate::Post;
 use smooth_core::looks::{Looks, NotificationPoll};
 use smooth_core::toast::{face, lines, link, Face};
 use std::collections::HashSet;
 use std::ffi::CStr;
-use std::fs::File;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, SystemTime};
@@ -48,13 +47,9 @@ type Stamp = (u64, SystemTime);
 /// Changes whenever a notification comes or goes, and costs next to nothing to ask for. The time in the
 /// folder lags behind, only an open file tells the real one.
 fn stamp() -> Option<(Stamp, Option<Stamp>)> {
-    let of = |p: PathBuf| {
-        let m = File::open(p).ok()?.metadata().ok()?;
-        Some((m.len(), m.modified().ok()?))
-    };
     let db = database()?;
     // New entries go to a second file first, which is not always there.
-    Some((of(db.clone())?, of(db.with_extension("db-wal"))))
+    Some((file_stamp(&db)?, file_stamp(&db.with_extension("db-wal"))))
 }
 
 /// Read them from the list that Windows itself keeps. The official way to the words of a notification brings

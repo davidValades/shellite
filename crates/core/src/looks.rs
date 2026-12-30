@@ -1,30 +1,37 @@
 //! When to look at something that cannot say that it has changed, but leaves a mark somewhere when it does.
 
-/// So many looks follow a change: the mark may be there a moment before the thing itself.
+/// A write can precede the notification. Confirm once at the end of the
+/// three-second window instead of fetching the entire list on every turn.
 const AFTER: u32 = 2;
 /// And after so many turns without one there is a look anyway, in case the mark is wrong.
-const ANYWAY: u32 = 40;
+/// Five minutes (200 * 1.5 s) keeps a safety net without waking WinRT every minute while idle.
+const ANYWAY: u32 = 200;
 
 /// Asked once every turn, with the mark as it is now.
 pub struct Looks<M> {
     mark: Option<M>,
-    more: u32,
+    confirm_in: u32,
+    requested: bool,
     skipped: u32,
 }
 impl<M> Default for Looks<M> {
     fn default() -> Self {
-        Looks { mark: None, more: 0, skipped: 0 }
+        Looks { mark: None, confirm_in: 0, requested: false, skipped: 0 }
     }
 }
 impl<M: PartialEq> Looks<M> {
     /// Is it worth a look? Without a mark it always is.
     pub fn due(&mut self, mark: Option<M>) -> bool {
+        let requested = std::mem::take(&mut self.requested);
         if mark.is_none() || mark != self.mark {
             self.mark = mark;
-            self.more = AFTER;
-        } else if self.more > 0 {
-            self.more -= 1;
-        } else if self.skipped < ANYWAY {
+            self.confirm_in = AFTER;
+        } else if self.confirm_in > 0 {
+            self.confirm_in -= 1;
+            if self.confirm_in > 0 && !requested {
+                return false;
+            }
+        } else if !requested && self.skipped < ANYWAY {
             self.skipped += 1;
             return false;
         }
@@ -33,7 +40,7 @@ impl<M: PartialEq> Looks<M> {
     }
     /// The last look was not the whole truth, or something is about to change.
     pub fn again(&mut self) {
-        self.more = self.more.max(1);
+        self.requested = true;
     }
 }
 
@@ -110,8 +117,37 @@ mod tests {
     fn nothing_new_is_not_looked_at() {
         let mut l = Looks::default();
         assert!(l.due(Some(1)), "the first time there is always something to see");
-        assert_eq!(turns(&mut l, Some(1), 40), AFTER as usize);
+        assert_eq!(turns(&mut l, Some(1), 40), 1);
         assert!(l.due(Some(2)), "a change is seen in the same turn");
+    }
+    #[test]
+    fn changes_get_one_late_confirmation_and_never_delay_the_next_change() {
+        let mut l = Looks::default();
+        assert!(l.due(Some(1)));
+        assert!(!l.due(Some(1)));
+        assert!(l.due(Some(2)));
+        assert!(!l.due(Some(2)));
+        assert!(l.due(Some(2)), "still check three seconds after the last write");
+        assert!(!l.due(Some(2)));
+        assert!(l.due(Some(3)));
+        assert!(l.due(Some(4)), "consecutive writes are checked right away");
+        assert!(!l.due(Some(4)));
+        assert!(l.due(Some(4)));
+        assert!(!l.due(Some(4)));
+    }
+    #[test]
+    fn commands_and_failures_bypass_the_wait_without_losing_the_confirmation() {
+        let mut l = Looks::default();
+        assert!(l.due(Some(1)));
+        l.again();
+        assert!(l.due(Some(1)));
+        assert!(l.due(Some(1)));
+        assert!(!l.due(Some(1)));
+        l.again();
+        assert!(l.due(Some(2)));
+        assert!(!l.due(Some(2)), "a change also satisfies a pending request");
+        assert!(l.due(None));
+        assert!(l.due(Some(2)), "check immediately after recovery");
     }
     #[test]
     fn a_wrong_mark_only_delays() {

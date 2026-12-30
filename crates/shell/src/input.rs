@@ -132,14 +132,20 @@ impl App {
                 if *button != Button::Left {
                     return;
                 }
-                if far > ISLAND_DRAG {
+                if far > ISLAND_DRAG && self.st.metric_edit.is_some() {
                     if let Some(i) = self.screens[n].spot(*slot, *place).and_then(|(s, _)| s.metric) {
                         let (px, py, slot, place) = (*px, *py, *slot, *place);
                         self.feel(n, slot, place, None);
                         self.grab = Grab::Metric(i, px, py);
                         self.hide_tip();
-                        self.st.metric_merge = None;
-                        self.st.metric_drag = Some(MetricDrag { source: i, dx: x - px, dy: y - py, over: self.preview_target(n, i, x, y) });
+                        if let Some(edit) = &mut self.st.metric_edit {
+                            edit.selected = Some(i);
+                            edit.motion = (!self.motion.reduced).then(|| (Instant::now(), DropMotion::Lift));
+                            if edit.motion.is_some() {
+                                self.after(Tick::MetricMerge, 8);
+                            }
+                        }
+                        self.st.metric_drag = Some(MetricDrag { source: i, dx: x - px, dy: y - py, over: None });
                         self.dirty |= topic::VIEW;
                         return;
                     }
@@ -205,7 +211,7 @@ impl App {
             }
             Grab::Metric(i, px, py) => {
                 let (source, dx, dy) = (*i, x - *px, y - *py);
-                let goal = MetricDrag { source, dx, dy, over: self.preview_target(n, source, x, y) };
+                let goal = MetricDrag { source, dx, dy, over: None };
                 if self.motion.reduced {
                     self.st.metric_drag = Some(goal);
                     self.dirty |= topic::VIEW;
@@ -539,17 +545,15 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::App(id, _) => self.drop_app(n, &id),
-            Grab::Metric(i, ..) => {
+            Grab::Metric(i, px, py) => {
                 let last = self.st.metric_drag.take();
                 self.st.metric_goal = None;
                 self.dirty |= topic::VIEW;
-                if let Some(target) = self.preview_target(n, i, x, y) {
-                    if let Some(mut drag) = last.filter(|_| !self.motion.reduced) {
-                        drag.over = Some(target);
-                        self.st.metric_merge = Some(MetricMerge { drag, start: Instant::now(), old: self.st.cfg.bar.clone() });
-                        self.after(Tick::MetricMerge, 16);
+                if let Some(edit) = &mut self.st.metric_edit {
+                    edit.drop_at(MetricDrag { source: i, dx: x - px, dy: y - py, over: None }, last, !self.motion.reduced);
+                    if !self.motion.reduced {
+                        self.after(Tick::MetricMerge, 10);
                     }
-                    self.set(|c| c.bar.join(i, target));
                 }
             }
             Grab::Island(i) => {
@@ -590,6 +594,9 @@ impl App {
             Grab::Metric(..) => {
                 self.st.metric_drag = None;
                 self.st.metric_goal = None;
+                if let Some(edit) = &mut self.st.metric_edit {
+                    edit.motion = None;
+                }
                 self.dirty |= topic::VIEW;
             }
             Grab::Island(..) => {
@@ -698,10 +705,6 @@ impl App {
         if pins != self.st.pins() {
             self.set(|c| c.bar.pins = Some(pins));
         }
-    }
-    fn preview_target(&self, n: usize, src: Island, x: f32, y: f32) -> Option<Island> {
-        let (slot, place) = self.screens[n].hit(&self.st, x, y)?;
-        self.screens[n].spot(slot, place?)?.0.metric.filter(|m| *m != src)
     }
     fn metric_target(&self, n: usize, i: Island, x: f32, y: f32) -> Option<Island> {
         if !i.groupable() {
@@ -911,6 +914,46 @@ impl App {
 
     // The keyboard.
 
+    fn active_edit_drop(&self) -> Option<smooth_core::config::Island> {
+        if self.st.metric_edit.is_none() || !matches!(self.grab, Grab::None) {
+            return None;
+        }
+        if let Some((h, slot, Place::Body(index))) = self.focus {
+            if let Some(n) = self.index(h) {
+                if let Some(id) = self.screens[n].spot(slot, Place::Body(index)).and_then(|(s, _)| s.metric) {
+                    return Some(id);
+                }
+            }
+        }
+        self.st.metric_edit.as_ref().and_then(|e| e.selected)
+    }
+
+    fn move_focused_drop(&mut self, dir: isize) -> bool {
+        let Some(id) = self.active_edit_drop() else { return false };
+        let animate = !self.motion.reduced;
+        let moved = self.st.metric_edit.as_mut().is_some_and(|e| e.move_step(id, dir, animate));
+        if moved {
+            if animate {
+                self.after(Tick::MetricMerge, 10);
+            }
+            self.dirty |= topic::VIEW;
+        }
+        true
+    }
+
+    fn toggle_focused_drop(&mut self) -> bool {
+        let Some(id) = self.active_edit_drop() else { return false };
+        let animate = !self.motion.reduced;
+        let changed = self.st.metric_edit.as_mut().is_some_and(|e| e.toggle_group(id, animate));
+        if changed {
+            if animate {
+                self.after(Tick::MetricMerge, 10);
+            }
+            self.dirty |= topic::VIEW;
+        }
+        true
+    }
+
     fn key_down(&mut self, k: u16) {
         self.end_peek();
         let k = VIRTUAL_KEY(k);
@@ -937,6 +980,17 @@ impl App {
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
+            VK_ESCAPE if self.st.metric_edit.is_some() => {
+                if matches!(self.grab, Grab::Metric(..)) {
+                    win::capture(None);
+                    self.let_go();
+                } else {
+                    self.act(Act::FinishMetrics(false), self.keyboard());
+                }
+                return;
+            }
+            VK_LEFT | VK_RIGHT if !menu && self.move_focused_drop(if k == VK_LEFT { -1 } else { 1 }) => return,
+            VK_SPACE if !menu && self.toggle_focused_drop() => return,
             VK_ESCAPE => {
                 match self.st.field {
                     Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {

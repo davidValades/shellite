@@ -15,6 +15,7 @@ use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -29,14 +30,308 @@ pub struct MetricDrag {
     pub over: Option<Island>,
 }
 
-pub struct MetricMerge {
-    pub drag: MetricDrag,
-    pub start: Instant,
-    pub old: smooth_core::config::Bar,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropTarget {
+    IntoGroup { group: usize, index: usize },
+    Standalone { group: usize },
 }
-impl MetricMerge {
+
+/// A draft lives only on the Bar page. Groups and order can be freely edited
+/// (reordered, merged, or separated one icon at a time) and committed with Done.
+pub struct MetricEdit {
+    pub groups: Vec<Vec<Island>>,
+    pub width: f32,
+    pub selected: Option<Island>,
+    pub motion: Option<(Instant, DropMotion)>,
+}
+
+#[derive(Clone)]
+pub enum DropMotion {
+    Open,
+    Close,
+    Lift,
+    /// Smooth transition from previous visual icon positions `(id, cx_offset, cy_offset)` to `self.groups`.
+    Morph {
+        from: Vec<(Island, f32, f32)>,
+    },
+}
+
+impl MetricEdit {
+    pub const STEP_IN: f32 = 40.;
+    pub const GROUP_GAP: f32 = 34.;
+    pub const MERGE_RADIUS: f32 = 25.;
+
+    pub fn new(bar: &smooth_core::config::Bar, width: f32, animate: bool) -> Self {
+        let groups: Vec<Vec<Island>> = bar.metric_groups().into_iter().map(|(id, _)| bar.members(id)).collect();
+        Self { groups, width, selected: None, motion: animate.then(|| (Instant::now(), DropMotion::Open)) }
+    }
+
+    pub fn ids(&self) -> Vec<Island> {
+        self.groups.iter().flatten().copied().collect()
+    }
+
+    pub fn is_grouped(&self, id: Island) -> bool {
+        self.groups.iter().any(|g| g.len() > 1 && g.contains(&id))
+    }
+
+    /// Horizontal offsets relative to `area.cx()` for any group layout.
+    pub fn centers_for(groups: &[Vec<Island>], width: f32) -> Vec<(Island, f32)> {
+        let mut raw = Vec::new();
+        let mut x = 0.;
+        for (gi, g) in groups.iter().enumerate() {
+            if gi > 0 {
+                x += Self::GROUP_GAP;
+            }
+            for (mi, &id) in g.iter().enumerate() {
+                if mi > 0 {
+                    x += Self::STEP_IN;
+                }
+                raw.push((id, x));
+            }
+        }
+        let span = raw.last().map_or(0., |&(_, end)| end);
+        let scale = if span > 0. { ((width - 64.) / span).min(1.) } else { 1. };
+        let half = span * scale * 0.5;
+        raw.into_iter().map(|(id, cx)| (id, cx * scale - half)).collect()
+    }
+
+    pub fn centers(&self) -> Vec<(Island, f32)> {
+        Self::centers_for(&self.groups, self.width)
+    }
+
+    pub fn center_of(&self, id: Island) -> Option<f32> {
+        self.centers().into_iter().find(|&(m, _)| m == id).map(|(_, x)| x)
+    }
+
     pub fn progress(&self) -> f32 {
-        (self.start.elapsed().as_secs_f32() / 0.34).min(1.)
+        self.motion.as_ref().map_or(1., |(start, action)| {
+            let duration = match action {
+                DropMotion::Lift => 0.105,
+                DropMotion::Morph { .. } => 0.26,
+                DropMotion::Open | DropMotion::Close => 0.24,
+            };
+            (start.elapsed().as_secs_f32() / duration).min(1.)
+        })
+    }
+
+    pub fn lift(&self, dx: f32) -> f32 {
+        if matches!(self.motion, Some((_, DropMotion::Lift))) {
+            let t = self.progress().max((dx.abs() / 22.).min(1.));
+            1. - (1. - t).powi(3)
+        } else {
+            1.
+        }
+    }
+
+    /// Groups with `src` removed (and any emptied group dropped).
+    pub fn without(groups: &[Vec<Island>], src: Island) -> Vec<Vec<Island>> {
+        groups
+            .iter()
+            .filter_map(|g| {
+                let kept: Vec<Island> = g.iter().copied().filter(|&m| m != src).collect();
+                (!kept.is_empty()).then_some(kept)
+            })
+            .collect()
+    }
+
+    /// Decide whether dragging `src` by `(dx, dy)` lands inside a group or as a standalone island.
+    pub fn preview_target(&self, src: Island, dx: f32, dy: f32) -> DropTarget {
+        let current = self.centers();
+        let orig_x = current.iter().find(|&&(m, _)| m == src).map_or(0., |&(_, x)| x);
+        let rest = Self::without(&self.groups, src);
+        if rest.is_empty() {
+            return DropTarget::Standalone { group: 0 };
+        }
+        // Keep each remaining icon's actual visual center from `current` so pointer
+        // targeting matches what the user sees on screen with zero recentering drift.
+        let mut group_spans: Vec<(f32, f32, Vec<f32>)> = Vec::with_capacity(rest.len());
+        for g in &rest {
+            let xs: Vec<f32> = g.iter().filter_map(|&m| current.iter().find(|&&(id, _)| id == m).map(|&(_, x)| x)).collect();
+            if let (Some(&left), Some(&right)) = (xs.first(), xs.last()) {
+                group_spans.push((left, right, xs));
+            }
+        }
+        let min_x = group_spans.first().map_or(0., |s| s.0);
+        let max_x = group_spans.last().map_or(0., |s| s.1);
+        let x = (orig_x + dx).clamp(min_x - 64., max_x + 64.);
+
+        // Pull vertically away (> 36 px) explicitly detaches into a standalone slot.
+        if dy.abs() < 36. {
+            let mut best: Option<(f32, usize, usize)> = None;
+            for (gi, (left, right, xs)) in group_spans.iter().enumerate() {
+                if x >= left - Self::MERGE_RADIUS && x <= right + Self::MERGE_RADIUS {
+                    let dist = if x < *left {
+                        left - x
+                    } else if x > *right {
+                        x - right
+                    } else {
+                        0.
+                    };
+                    let idx = xs.iter().take_while(|&&cx| cx < x).count();
+                    if best.is_none_or(|(d, _, _)| dist < d) {
+                        best = Some((dist, gi, idx));
+                    }
+                }
+            }
+            if let Some((_, group, index)) = best {
+                return DropTarget::IntoGroup { group, index };
+            }
+        }
+
+        // Otherwise land as a standalone island in the open gap / end slot.
+        let group = group_spans.iter().take_while(|(left, right, _)| (left + right) * 0.5 < x).count();
+        DropTarget::Standalone { group }
+    }
+
+    pub fn apply_target(groups: &[Vec<Island>], src: Island, target: DropTarget) -> Vec<Vec<Island>> {
+        let mut rest = Self::without(groups, src);
+        match target {
+            DropTarget::IntoGroup { group, index } => {
+                let gi = group.min(rest.len().saturating_sub(1));
+                if let Some(g) = rest.get_mut(gi) {
+                    let at = index.min(g.len());
+                    g.insert(at, src);
+                } else {
+                    rest.push(vec![src]);
+                }
+            }
+            DropTarget::Standalone { group } => {
+                let at = group.min(rest.len());
+                rest.insert(at, vec![src]);
+            }
+        }
+        rest
+    }
+
+    /// Compute the live visual positions `(id, cx_offset, cy_offset)` of every
+    /// icon while dragging `d`, showing neighboring slots opening for `d.source`.
+    pub fn drag_positions(&self, d: MetricDrag) -> Vec<(Island, f32, f32)> {
+        let target = self.preview_target(d.source, d.dx, d.dy);
+        let preview_groups = Self::apply_target(&self.groups, d.source, target);
+        let preview_centers = Self::centers_for(&preview_groups, self.width);
+        let orig_x = self.center_of(d.source).unwrap_or(0.);
+        let min_x = preview_centers.first().map_or(-200., |&(_, x)| x) - 24.;
+        let max_x = preview_centers.last().map_or(200., |&(_, x)| x) + 24.;
+        let drag_x = (orig_x + d.dx).clamp(min_x, max_x);
+        let lift = self.lift(d.dx);
+        let drag_y = match target {
+            DropTarget::IntoGroup { .. } => (-14. + d.dy * 0.45).clamp(-24., 18.) * lift,
+            DropTarget::Standalone { .. } => (d.dy * 0.65).clamp(-28., 28.),
+        };
+        preview_centers.into_iter().map(|(id, cx)| if id == d.source { (id, drag_x, drag_y) } else { (id, cx, 0.) }).collect()
+    }
+
+    pub fn drop_at(&mut self, drag: MetricDrag, last: Option<MetricDrag>, animate: bool) {
+        if !self.groups.iter().flatten().any(|&i| i == drag.source) {
+            return;
+        }
+        let target = self.preview_target(drag.source, drag.dx, drag.dy);
+        let from_positions = self.drag_positions(last.unwrap_or(drag));
+        self.groups = Self::apply_target(&self.groups, drag.source, target);
+        self.selected = Some(drag.source);
+        self.motion = animate.then(|| (Instant::now(), DropMotion::Morph { from: from_positions }));
+    }
+
+    /// Detach ONE specific icon from its group into its own adjacent island.
+    pub fn detach(&mut self, id: Island, animate: bool) -> bool {
+        let Some((gi, mi)) = self.groups.iter().enumerate().find_map(|(gi, g)| g.iter().position(|&m| m == id).map(|mi| (gi, mi))) else {
+            return false;
+        };
+        if self.groups[gi].len() <= 1 {
+            return false;
+        }
+        let from: Vec<_> = self.centers().into_iter().map(|(m, x)| (m, x, 0.)).collect();
+        self.groups[gi].remove(mi);
+        let insert_at = if mi == 0 { gi } else { gi + 1 };
+        self.groups.insert(insert_at, vec![id]);
+        self.selected = Some(id);
+        self.motion = animate.then(|| (Instant::now(), DropMotion::Morph { from }));
+        true
+    }
+
+    /// Toggle grouping for keyboard accessibility (`Space`): detach if grouped,
+    /// else merge into an adjacent island.
+    pub fn toggle_group(&mut self, id: Island, animate: bool) -> bool {
+        if self.is_grouped(id) {
+            return self.detach(id, animate);
+        }
+        let Some(gi) = self.groups.iter().position(|g| g.len() == 1 && g[0] == id) else { return false };
+        if self.groups.len() <= 1 {
+            return false;
+        }
+        let from: Vec<_> = self.centers().into_iter().map(|(m, x)| (m, x, 0.)).collect();
+        self.groups.remove(gi);
+        if gi > 0 {
+            self.groups[gi - 1].push(id);
+        } else {
+            self.groups[0].insert(0, id);
+        }
+        self.selected = Some(id);
+        self.motion = animate.then(|| (Instant::now(), DropMotion::Morph { from }));
+        true
+    }
+
+    pub fn group_all(&mut self, animate: bool) {
+        if self.groups.len() <= 1 {
+            return;
+        }
+        let from: Vec<_> = self.centers().into_iter().map(|(m, x)| (m, x, 0.)).collect();
+        let all = self.ids();
+        self.groups = vec![all];
+        self.motion = animate.then(|| (Instant::now(), DropMotion::Morph { from }));
+    }
+
+    pub fn split_all(&mut self, animate: bool) {
+        if self.groups.iter().all(|g| g.len() == 1) {
+            return;
+        }
+        let from: Vec<_> = self.centers().into_iter().map(|(m, x)| (m, x, 0.)).collect();
+        self.groups = self.ids().into_iter().map(|i| vec![i]).collect();
+        self.motion = animate.then(|| (Instant::now(), DropMotion::Morph { from }));
+    }
+
+    /// Move `id` one slot left or right across icons/groups (for arrow keys).
+    pub fn move_step(&mut self, id: Island, dir: isize, animate: bool) -> bool {
+        let Some((gi, mi)) = self.groups.iter().enumerate().find_map(|(gi, g)| g.iter().position(|&m| m == id).map(|mi| (gi, mi))) else {
+            return false;
+        };
+        let from: Vec<_> = self.centers().into_iter().map(|(m, x)| (m, x, 0.)).collect();
+        if dir < 0 {
+            if mi > 0 {
+                self.groups[gi].swap(mi, mi - 1);
+            } else if gi > 0 {
+                if self.groups[gi].len() > 1 {
+                    // Detach to the left edge between gi-1 and gi
+                    self.groups[gi].remove(0);
+                    self.groups.insert(gi, vec![id]);
+                } else {
+                    // Standalone: step across previous group
+                    self.groups.remove(gi);
+                    self.groups[gi - 1].push(id);
+                }
+            } else {
+                return false;
+            }
+        } else if dir > 0 {
+            if mi + 1 < self.groups[gi].len() {
+                self.groups[gi].swap(mi, mi + 1);
+            } else if gi + 1 < self.groups.len() {
+                if self.groups[gi].len() > 1 {
+                    self.groups[gi].remove(mi);
+                    self.groups.insert(gi + 1, vec![id]);
+                } else {
+                    self.groups.remove(gi);
+                    self.groups[gi].insert(0, id);
+                }
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        self.selected = Some(id);
+        self.motion = animate.then(|| (Instant::now(), DropMotion::Morph { from }));
+        true
     }
 }
 
@@ -252,6 +547,12 @@ pub enum Act {
     Reveal(String),
     Copy(String),
     Town(Town),
+    EditMetrics(f32),
+    FinishMetrics(bool),
+    SelectMetric(Island),
+    DetachMetric(Island),
+    GroupAllMetrics,
+    SplitAllMetrics,
     Set(Change),
     Autostart(bool),
     /// Sign in without Explorer.
@@ -447,9 +748,9 @@ pub struct State {
     pub pawn_value: Option<f32>,
     pub game_title: Option<String>,
     pub boosting: bool,
+    pub metric_edit: Option<MetricEdit>,
     pub metric_drag: Option<MetricDrag>,
     pub metric_goal: Option<(MetricDrag, Instant)>,
-    pub metric_merge: Option<MetricMerge>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -555,9 +856,9 @@ impl State {
             pawn_value: None,
             game_title: None,
             boosting: false,
+            metric_edit: None,
             metric_drag: None,
             metric_goal: None,
-            metric_merge: None,
             notes: vec![],
             notes_denied: false,
             toast: None,
@@ -651,6 +952,18 @@ impl State {
             }
         }
     }
+    /// A failed first load leaves the same placeholder on screen. A failed
+    /// reload, on the other hand, may have replaced a real picture.
+    pub fn put_icon(&self, key: String, picture: Option<Rc<Bitmap>>) -> bool {
+        let mut icons = self.icons.borrow_mut();
+        let cleared = icons.len() > 500;
+        if cleared {
+            icons.retain(|k, _| k.starts_with("tray:"));
+        }
+        let ready = picture.is_some();
+        let old = icons.insert(key, picture);
+        cleared || ready || old.flatten().is_some()
+    }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
         let (id, name) = (&n.aumid, &n.app);
@@ -676,11 +989,11 @@ impl State {
         b.all_screens && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
     }
     /// The app buttons of one screen.
-    pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
+    pub fn tasks_on(&self, monitor: isize) -> Cow<'_, [Task]> {
         if !self.own_only(monitor) {
-            return self.tasks.clone();
+            return Cow::Borrowed(&self.tasks);
         }
-        smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
+        Cow::Owned(smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor)))
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
@@ -827,6 +1140,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_change_of_picture_needs_a_redraw() {
+        let st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        assert!(!st.put_icon("a".into(), None));
+        assert!(st.icon("a").is_none() && st.wanted.borrow().is_empty());
+        assert!(st.put_icon("a".into(), Some(Bitmap::new(1, 1, vec![0; 4]))));
+        assert!(st.icon("a").is_some());
+        assert!(st.put_icon("a".into(), None));
+        assert!(!st.put_icon("a".into(), None));
+        st.icons.borrow_mut().extend((0..500).map(|i| (i.to_string(), None)));
+        assert!(st.put_icon("b".into(), None));
+        assert!(st.icon("a").is_none() && st.wanted.borrow().contains("a"));
+    }
+
+    #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.main = 1;
@@ -839,7 +1166,9 @@ mod tests {
         let shown = |st: &State, m| st.tasks_on(m).iter().map(|t| format!("{}{}", t.id, t.windows.len())).collect::<Vec<_>>().join(" ");
         let windows = |st: &State, id, m| st.windows_on(id, m).iter().map(|w| w.hwnd).collect::<Vec<_>>();
         assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a2 b1".into(), "pin0 a2 b1".into()));
+        assert!(matches!(st.tasks_on(2), Cow::Borrowed(_)));
         st.cfg.bar.apps_on = AppsOn::MainAndOwn;
+        assert!(matches!(st.tasks_on(1), Cow::Borrowed(_)));
         assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a2 b1".into(), "a1".into()));
         assert_eq!((windows(&st, "a", 1), windows(&st, "a", 2)), (vec![10, 11], vec![11]));
         assert_eq!(windows(&st, "b", 2), [12], "better the one elsewhere than a second one");

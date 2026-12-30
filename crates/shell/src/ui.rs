@@ -177,6 +177,8 @@ impl PartialEq for Drawn {
 pub struct Out {
     pub spots: Vec<Spot>,
     pub glyphs: Vec<glyph::Glyph>,
+    pub drops: Vec<(smooth_core::config::Island, Rect)>,
+    pub metric_frame: Option<Rect>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
     pub caret: Option<Rect>,
@@ -210,6 +212,7 @@ impl Out {
 
 pub struct Ui<'a, 'p> {
     pub animations: Option<&'a glyph::Animations>,
+    pub layered: bool,
     pub p: &'a mut Painter<'p>,
     pub st: &'a State,
     pub c: Palette,
@@ -236,7 +239,7 @@ pub enum Kind {
 
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
-        Ui { p, st, c: st.pal, out: Out::default(), ctx, animations: None }
+        Ui { p, st, c: st.pal, out: Out::default(), ctx, animations: None, layered: false }
     }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }

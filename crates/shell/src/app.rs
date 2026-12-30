@@ -39,6 +39,7 @@ pub enum Tick {
     Minute,
     Second,
     Stats,
+    Icons,
     /// Something the pill shows has run out.
     Pill,
     Windows,
@@ -168,6 +169,7 @@ pub struct App {
     pub shown: Shown,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
+    next_icons: Instant,
     pub unsaved: Unsaved,
     lister: wins::Lister,
     workspaces: os::desktops::Workspaces,
@@ -300,6 +302,7 @@ impl App {
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
+            next_icons: Instant::now(),
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             workspaces: Default::default(),
@@ -484,6 +487,10 @@ impl App {
     }
 
     fn refresh(&mut self, dirty: u32) {
+        if dirty & topic::ICONS != 0 {
+            self.cancel(Tick::Icons);
+            self.next_icons = Instant::now() + Duration::from_millis(16);
+        }
         let mut failed = false;
         for s in &mut self.screens {
             failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
@@ -585,6 +592,7 @@ impl App {
 
     fn tick(&mut self, t: Tick) {
         match t {
+            Tick::Icons => self.dirty |= topic::ICONS,
             Tick::Minute => {
                 self.st.now = util::local_now();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
@@ -672,27 +680,39 @@ impl App {
             Tick::Land => self.land(),
             Tick::Level => self.level(),
             Tick::MetricMerge => {
+                let editing = self.st.metric_edit.is_some();
+                let mut repaint = false;
                 if let (Some((goal, last)), Some(current)) = (self.st.metric_goal.take(), self.st.metric_drag.as_mut()) {
                     // Short, time-based tracking also fills in sparse mouse events.
                     let now = Instant::now();
-                    let k = 1. - (-now.duration_since(last).as_secs_f32() / 0.026).exp();
+                    let lag = if editing { 0.011 } else { 0.026 };
+                    let k = 1. - (-now.duration_since(last).as_secs_f32() / lag).exp();
                     current.dx += (goal.dx - current.dx) * k;
                     current.dy += (goal.dy - current.dy) * k;
                     current.over = None;
                     if (goal.dx - current.dx).hypot(goal.dy - current.dy) > 0.4 {
                         self.st.metric_goal = Some((goal, now));
-                        self.after(Tick::MetricMerge, 12);
+                        self.after(Tick::MetricMerge, if editing { 8 } else { 12 });
                     } else {
                         *current = goal;
                     }
-                    self.dirty |= topic::VIEW;
+                    repaint = true;
                 }
-                if let Some(merge) = &self.st.metric_merge {
-                    self.dirty |= topic::VIEW;
-                    if self.panel() == Some(&What::Settings(Page::Bar)) && merge.progress() < 1. {
-                        self.after(Tick::MetricMerge, 16);
+                if let Some(edit) = self.st.metric_edit.as_mut().filter(|e| e.motion.is_some()) {
+                    repaint = true;
+                    if edit.progress() < 1. {
+                        self.after(Tick::MetricMerge, 10);
                     } else {
-                        self.st.metric_merge = None;
+                        if matches!(edit.motion.take(), Some((_, DropMotion::Close))) {
+                            self.st.metric_edit = None;
+                        }
+                        self.dirty |= topic::VIEW;
+                    }
+                }
+                if repaint && self.dirty & topic::VIEW == 0 {
+                    let updated = editing && self.screens.iter_mut().any(|s| s.with(&self.st, self.motion, Slot::Sheet, |cx, panel| panel.page.liquid_frame(cx)) == Some(true));
+                    if !updated {
+                        self.dirty |= topic::VIEW;
                     }
                 }
             }
@@ -1259,12 +1279,11 @@ impl App {
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
-                // Whatever is still in use will be asked for again.
-                if st.icons.borrow().len() > 500 {
-                    st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
+                if st.put_icon(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra))) {
+                    // Show an isolated result immediately. Group a burst from the
+                    // loaders into one repaint per frame, without moving the deadline.
+                    self.at(Tick::Icons, self.next_icons);
                 }
-                st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
-                self.dirty |= topic::ICONS;
             }
             Msg::Apps(v, games) => {
                 let changed = st.known_games != games;
@@ -1996,6 +2015,9 @@ impl App {
             self.clear_programs();
         }
         let was = std::mem::take(&mut self.soft);
+        if what != What::Settings(Page::Bar) {
+            self.clear_metric_preview();
+        }
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
         self.shown.tip = None;
@@ -2034,6 +2056,7 @@ impl App {
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
         self.clear_programs();
+        self.clear_metric_preview();
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
@@ -2101,8 +2124,20 @@ impl App {
             _ => {}
         }
     }
+    fn clear_metric_preview(&mut self) {
+        self.st.metric_edit = None;
+        self.st.metric_drag = None;
+        self.st.metric_goal = None;
+        self.cancel(Tick::MetricMerge);
+        if matches!(self.grab, crate::input::Grab::Metric(..)) {
+            win::capture(None);
+            self.let_go();
+        }
+    }
+
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.clear_metric_preview();
         self.st.account_move = None;
         self.clear_tray_menu();
         self.close_menu();

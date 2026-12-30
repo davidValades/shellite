@@ -59,6 +59,8 @@ pub enum Place {
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
 struct Body {
     icons: Animations,
+    drops: Vec<Layer>,
+    liquid: Option<Layer>,
     clip: ContainerVisual,
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
@@ -95,6 +97,8 @@ impl Body {
         host.Children()?.InsertAtTop(&clip)?;
         Ok(Body {
             icons: Default::default(),
+            drops: Vec::new(),
+            liquid: None,
             clip,
             scroller,
             strips: BTreeMap::new(),
@@ -110,6 +114,72 @@ impl Body {
             scroll: 0.0,
             out: Out::default(),
         })
+    }
+    /// During a gesture only the preview moves. Keep its pixels separate
+    /// from the scrolled settings and its stationary accessibility targets.
+    fn paint_liquid(&mut self, cx: &Cx) -> Result<()> {
+        let area = self.out.metric_frame.filter(|r| r.bottom() > self.scroll && r.y < self.scroll + self.area.h);
+        let (Some(area), Some(edit)) = (area, &cx.st.metric_edit) else {
+            if let Some(old) = self.liquid.take() {
+                self.scroller.Children()?.Remove(&old.visual)?;
+            }
+            return Ok(());
+        };
+        if self.liquid.is_none() {
+            let layer = cx.gfx.layer()?;
+            self.scroller.Children()?.InsertAtTop(&layer.visual)?;
+            self.liquid = Some(layer);
+        }
+        let layer = self.liquid.as_ref().unwrap();
+        let k = cx.scale;
+        layer.visual.SetOffset(Vector3 { X: area.x * k, Y: area.y * k, Z: 0. })?;
+        layer.paint(area.w, area.h, k, |p| {
+            let mut ui = Ui::new(p, cx.st, cx.ctx);
+            views::settings::draw_editor(&mut ui, rect(0., 0., area.w, area.h), edit);
+        })
+    }
+
+    /// Only the visible editor gets layers. Keep the compositor's phase across
+    /// sensor updates and remove the layers when the preview scrolls away.
+    fn sync_drops(&mut self, cx: &Cx, repaint: bool) -> Result<()> {
+        if self.out.drops.is_empty() && self.drops.is_empty() {
+            return Ok(());
+        }
+        let visible = self.out.drops.first().is_some_and(|(_, r)| r.bottom() > self.scroll && r.y < self.scroll + self.area.h);
+        let count = if visible { self.out.drops.len() } else { 0 };
+        let kids = self.scroller.Children()?;
+        while self.drops.len() > count {
+            let layer = self.drops.pop().unwrap();
+            kids.Remove(&layer.visual)?;
+        }
+        let k = cx.scale;
+        for (index, &(id, r)) in self.out.drops.iter().take(count).enumerate() {
+            let fresh = index >= self.drops.len();
+            if fresh {
+                let layer = cx.gfx.layer()?;
+                let tilt = cx.gfx.compositor.CreateScalarKeyFrameAnimation()?;
+                let sign = if index % 2 == 0 { 1. } else { -1. };
+                for (t, angle) in [(0., -5.), (0.5, 5.), (1., -5.)] {
+                    tilt.InsertKeyFrame(t, angle * sign)?;
+                }
+                let ms = 238 + (index as u64 * 17) % 38;
+                tilt.SetDuration(smooth_compose::glass::span(Duration::from_millis(ms)))?;
+                tilt.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                layer.visual.StartAnimation(h!("RotationAngleInDegrees"), &tilt)?;
+                kids.InsertAtTop(&layer.visual)?;
+                self.drops.push(layer);
+            }
+            if repaint || fresh {
+                let layer = &self.drops[index];
+                layer.paint(r.w, r.h, k, |p| {
+                    let mut ui = Ui::new(p, cx.st, cx.ctx);
+                    views::bar::metric_icon(&mut ui, id, rect(0., 0., r.w, r.h), 21., 0.);
+                })?;
+                layer.visual.SetCenterPoint(Vector3 { X: r.w * k / 2., Y: (r.h / 2. + 5.) * k, Z: 0. })?;
+                layer.visual.SetOffset(Vector3 { X: r.x * k, Y: r.y * k, Z: 0. })?;
+            }
+        }
+        Ok(())
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -139,6 +209,7 @@ impl Body {
             l.paint(self.area.w, h, k, |p| {
                 p.inner(rect(0.0, -y, self.area.w, self.total), |p| {
                     let mut ui = Ui::new(p, cx.st, cx.ctx);
+                    ui.layered = true;
                     ui.animations = (cx.st.cfg.look.animated_icons && !cx.motion.reduced).then_some(&self.icons);
                     views::body(&mut ui, w);
                     *out = ui.out;
@@ -174,6 +245,8 @@ impl Body {
             }
         }
         self.icons.reconcile(&self.scroller, &self.out.glyphs)?;
+        self.sync_drops(cx, again)?;
+        self.paint_liquid(cx)?;
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
@@ -723,6 +796,10 @@ impl Page {
         let target = if y < source.r.y { rows.find(|s| s.r.bottom() >= y) } else { rows.rfind(|s| s.r.y <= y) }?;
         target.drag.as_deref().filter(|&t| t != id)
     }
+    pub fn liquid_frame(&mut self, cx: &Cx) -> bool {
+        self.body.as_mut().is_some_and(|b| b.out.metric_frame.is_some() && b.paint_liquid(cx).is_ok())
+    }
+
     pub fn spot(&self, p: Place) -> Option<&Spot> {
         match p {
             Place::Chrome(i) => self.out.spots.get(i),
@@ -954,7 +1031,14 @@ impl Surface {
             was.leave(out)?;
             self.old.push((was, Instant::now() + out));
         } else if sized || other || dirty & views::topics(cx.st, what) != 0 {
-            self.page.paint(cx, &self.glass, what, r, false)?;
+            // In Start only the scrolling list uses loaded pictures. Search
+            // results live in the chrome instead and have no scrolling body.
+            let icons_only = !sized && !other && *what == What::Start && dirty & views::topics(cx.st, what) == views::topic::ICONS;
+            if let Some(body) = self.page.body.as_mut().filter(|_| icons_only) {
+                body.paint(cx, what, true)?;
+            } else {
+                self.page.paint(cx, &self.glass, what, r, false)?;
+            }
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)

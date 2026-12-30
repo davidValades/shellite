@@ -1,7 +1,18 @@
 //! Reading the databases of other programs, with the SQLite that comes with Windows.
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::fs::File;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::time::SystemTime;
+use windows::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+
+/// Directory timestamps can lag while a writer keeps the WAL open. Ask the
+/// file for its current attributes without requesting access to its contents.
+pub(crate) fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let m = File::options().access_mode(FILE_READ_ATTRIBUTES.0).open(path).ok()?.metadata().ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
 
 #[link(name = "winsqlite3", kind = "raw-dylib")]
 extern "system" {
@@ -69,6 +80,19 @@ unsafe fn text(st: *mut c_void, i: c_int) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stamp_follows_a_live_writer_and_does_not_hold_the_file_open() {
+        let path = std::env::temp_dir().join(format!("shellite-stamp-{}-wal", std::process::id()));
+        let writer = File::create_new(&path).unwrap();
+        let initial = stamp(&path);
+        writer.set_len(4096).unwrap();
+        let grown = stamp(&path);
+        drop(writer);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(initial.unwrap().0, 0);
+        assert_eq!(grown.unwrap().0, 4096);
+        assert_eq!(stamp(&path), None);
+    }
     #[test]
     fn values_come_as_text() {
         let db = Db::open(Path::new(":memory:")).unwrap();

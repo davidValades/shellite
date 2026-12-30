@@ -90,7 +90,7 @@ impl App {
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::StartPin(id, on) => {
-                let mut v = crate::views::start::pinned(&self.st);
+                let mut v = crate::views::start::pinned(&self.st).to_vec();
                 v.retain(|p| *p != id);
                 if on {
                     v.push(id);
@@ -403,6 +403,62 @@ impl App {
                     self.st.account_move = Some(AccountMove { id, target: None, drag: None });
                 }
                 self.dirty |= topic::VIEW;
+            }
+            Act::EditMetrics(width) => {
+                self.st.metric_edit = Some(MetricEdit::new(&self.st.cfg.bar, width, !self.motion.reduced));
+                if !self.motion.reduced {
+                    self.after(Tick::MetricMerge, 16);
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::FinishMetrics(save) => {
+                if let Some(mut edit) = self.st.metric_edit.take() {
+                    if save {
+                        self.set(|c| c.bar.set_metric_groups(&edit.groups));
+                        if !self.motion.reduced {
+                            edit.selected = None;
+                            edit.motion = Some((Instant::now(), DropMotion::Close));
+                            self.st.metric_edit = Some(edit);
+                            self.after(Tick::MetricMerge, 16);
+                        }
+                    }
+                    self.show_focus(None);
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::SelectMetric(id) => {
+                if let Some(edit) = &mut self.st.metric_edit {
+                    edit.selected = if edit.selected == Some(id) { None } else { Some(id) };
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::DetachMetric(id) => {
+                if let Some(edit) = &mut self.st.metric_edit {
+                    if edit.detach(id, !self.motion.reduced) {
+                        if !self.motion.reduced {
+                            self.after(Tick::MetricMerge, 10);
+                        }
+                        self.dirty |= topic::VIEW;
+                    }
+                }
+            }
+            Act::GroupAllMetrics => {
+                if let Some(edit) = &mut self.st.metric_edit {
+                    edit.group_all(!self.motion.reduced);
+                    if !self.motion.reduced && edit.motion.is_some() {
+                        self.after(Tick::MetricMerge, 10);
+                    }
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::SplitAllMetrics => {
+                if let Some(edit) = &mut self.st.metric_edit {
+                    edit.split_all(!self.motion.reduced);
+                    if !self.motion.reduced && edit.motion.is_some() {
+                        self.after(Tick::MetricMerge, 10);
+                    }
+                    self.dirty |= topic::VIEW;
+                }
             }
             Act::Set(f) => self.set(|c| f(c)),
             Act::Autostart(on) => {

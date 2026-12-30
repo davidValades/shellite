@@ -47,6 +47,9 @@ pub fn run(args: &[String]) -> Result<()> {
         if name == "icon-motion" {
             return icon_motion(&gfx, args.get(1).map_or(".", String::as_str), scale, has("calm"));
         }
+        if name == "performance-seq" {
+            return performance_seq(&gfx, args.get(1).map_or(".", String::as_str), scale, !has("light"), val("accent").and_then(Color::parse));
+        }
         if name == "close-motion" {
             // Transparent hover layers for a private desktop, where Windows has no pointer.
             let dir = std::path::Path::new(args.get(1).map_or(".", String::as_str));
@@ -151,6 +154,207 @@ fn icon_motion(gfx: &Gfx, dir: &str, scale: f32, calm: bool) -> Result<()> {
     Ok(())
 }
 
+/// Real frame-by-frame capture of the unified performance-island editor:
+/// Enter Edit -> select GPU -> Separate only GPU -> drag GPU to merge -> drag Memory out to split -> Done.
+fn performance_seq(gfx: &Rc<Gfx>, dir: &str, scale: f32, dark: bool, accent: Option<Color>) -> Result<()> {
+    let dir = std::path::Path::new(dir);
+    std::fs::create_dir_all(dir)?;
+    let mut st = demo(dark, None, accent);
+    st.cfg.bar.order.extend([Island::Graphics, Island::Game]);
+    let ctx = Ctx { apps: 10, monitor: 1, w: 1920., h: 1080. };
+    let what = What::Settings(Page::Bar);
+    let (pw, ph) = views::size(&st, &gfx.shared, ctx, &what);
+    let (w, h) = ((pw * scale).ceil() as u32, (ph * scale).ceil() as u32);
+    let radius = views::radius(&what, ph);
+
+    let ease = |t: f32| {
+        let t = t.clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let mut frame_idx = 0usize;
+    let mut meta_frames: Vec<serde_json::Value> = Vec::new();
+
+    let mut snap = |st: &State, cx: f32, cy: f32, click: bool, save: bool| -> Result<Out> {
+        let mut out = Out::default();
+        let bgra = gfx.offscreen(w, h, scale, |p| {
+            p.inner(rect(0., 0., pw, ph), |p| {
+                let mut ui = Ui::new(p, st, ctx);
+                views::draw(&mut ui, &what);
+                out = ui.out;
+            });
+            if let Some((a, bh)) = out.body {
+                p.clip(a);
+                p.inner(rect(a.x, a.y, a.w, bh), |p| {
+                    let mut ui = Ui::new(p, st, ctx);
+                    views::body(&mut ui, &what);
+                    for s in ui.out.spots {
+                        out.spots.push(Spot { r: s.r.offset(a.x, a.y), ..s });
+                    }
+                });
+                p.unclip();
+            }
+        })?;
+        if save {
+            let fname = format!("f{frame_idx:03}.png");
+            os::image::save_png(&dir.join(&fname), &Pixels { w, h, bgra })?;
+            meta_frames.push(serde_json::json!({
+                "file": fname,
+                "cx": cx * scale,
+                "cy": cy * scale,
+                "click": click,
+            }));
+            frame_idx += 1;
+        }
+        Ok(out)
+    };
+
+    // Helper to locate a spot center by predicate.
+    let find_spot = |out: &Out, pred: &dyn Fn(&Spot) -> bool| -> (f32, f32) { out.spots.iter().find(|s| pred(s)).map_or((pw * 0.5, ph * 0.35), |s| (s.r.cx(), s.r.cy())) };
+
+    // Probe initial layout to discover exact button coordinates without saving.
+    let probe = snap(&st, pw * 0.5, ph * 0.5, false, false)?;
+    let edit_btn = find_spot(&probe, &|s| matches!(s.act, Act::EditMetrics(_)));
+
+    // 1) Calm read-only preview -> glide cursor to Edit button and click (18 frames)
+    for i in 0..18 {
+        let u = ease(i as f32 / 14.);
+        let cx = lerp(pw * 0.52, edit_btn.0, u);
+        let cy = lerp(ph * 0.55, edit_btn.1, u);
+        snap(&st, cx, cy, i == 16, true)?;
+    }
+
+    // Enter unified Edit mode
+    let edit_w = 612.;
+    st.metric_edit = Some(MetricEdit::new(&st.cfg.bar, edit_w, false));
+    let out_edit = snap(&st, edit_btn.0, edit_btn.1, false, true)?;
+    let gpu_pos = find_spot(&out_edit, &|s| s.metric == Some(Island::Graphics));
+
+    // 2) Glide cursor to GPU icon and click to select ONLY GPU (18 frames)
+    for i in 1..18 {
+        let u = ease(i as f32 / 13.);
+        let cx = lerp(edit_btn.0, gpu_pos.0, u);
+        let cy = lerp(edit_btn.1, gpu_pos.1, u);
+        if i == 14 {
+            st.metric_edit.as_mut().unwrap().selected = Some(Island::Graphics);
+        }
+        snap(&st, cx, cy, i == 14, true)?;
+    }
+
+    // Discover the floating Separate chip right below GPU
+    let out_sel = snap(&st, gpu_pos.0, gpu_pos.1, false, true)?;
+    let sep_btn = find_spot(&out_sel, &|s| matches!(s.act, Act::DetachMetric(Island::Graphics)));
+
+    // 3) Pause briefly so selection ring + Separate chip are crystal clear, then click Separate (18 frames)
+    for i in 1..18 {
+        let u = ease((i as f32 - 4.) / 10.);
+        let cx = lerp(gpu_pos.0, sep_btn.0, u);
+        let cy = lerp(gpu_pos.1, sep_btn.1, u);
+        snap(&st, cx, cy, i == 15, true)?;
+    }
+
+    // 4) Detach ONLY GPU with real 14-frame liquid morph interpolation!
+    let edit = st.metric_edit.as_mut().unwrap();
+    let from_detach: Vec<_> = edit.centers().into_iter().map(|(m, x)| (m, x, 0.)).collect();
+    edit.detach(Island::Graphics, false);
+    for i in 0..16 {
+        let frac = (i as f32 / 13.).min(1.);
+        if frac < 1. {
+            let elapsed = Duration::from_secs_f32(frac * 0.26);
+            st.metric_edit.as_mut().unwrap().motion = Some((Instant::now() - elapsed, DropMotion::Morph { from: from_detach.clone() }));
+        } else {
+            st.metric_edit.as_mut().unwrap().motion = None;
+        }
+        snap(&st, sep_btn.0, sep_btn.1, false, true)?;
+    }
+
+    // Find new detached GPU position and CPU/Memory midpoint for drag-to-merge
+    let out_det = snap(&st, sep_btn.0, sep_btn.1, false, true)?;
+    let gpu_det = find_spot(&out_det, &|s| s.metric == Some(Island::Graphics));
+    let cpu_pos = find_spot(&out_det, &|s| s.metric == Some(Island::Cpu));
+    let mem_pos = find_spot(&out_det, &|s| s.metric == Some(Island::Memory));
+    let merge_x = (cpu_pos.0 + mem_pos.0) * 0.5 + 4.;
+    let dx_merge = merge_x - gpu_det.0;
+
+    // 5) Move cursor back onto detached GPU, drag it smoothly into [CPU | MEM | TEMP] to show real liquid bridge (42 frames)
+    for i in 0..10 {
+        let u = ease(i as f32 / 9.);
+        snap(&st, lerp(sep_btn.0, gpu_det.0, u), lerp(sep_btn.1, gpu_det.1, u), i == 9, true)?;
+    }
+    for i in 0..24 {
+        let u = ease(i as f32 / 22.);
+        let dx = dx_merge * u;
+        let dy = -6. * (std::f32::consts::PI * u).sin();
+        st.metric_drag = Some(MetricDrag { source: Island::Graphics, dx, dy, over: None });
+        snap(&st, gpu_det.0 + dx, gpu_det.1 + dy, false, true)?;
+    }
+    // Drop GPU into group and morph smoothly into settled capsule
+    let last_drag = st.metric_drag.take().unwrap();
+    let from_merge = st.metric_edit.as_ref().unwrap().drag_positions(last_drag);
+    st.metric_edit.as_mut().unwrap().drop_at(last_drag, Some(last_drag), false);
+    for i in 0..12 {
+        let frac = (i as f32 / 10.).min(1.);
+        if frac < 1. {
+            st.metric_edit.as_mut().unwrap().motion = Some((Instant::now() - Duration::from_secs_f32(frac * 0.26), DropMotion::Morph { from: from_merge.clone() }));
+        } else {
+            st.metric_edit.as_mut().unwrap().motion = None;
+        }
+        snap(&st, merge_x, gpu_det.1, false, true)?;
+    }
+
+    // 6) Grab Memory and drag it smoothly out into the open gap past Temperature -> real liquid neck stretches & snaps! (44 frames)
+    let out_m = snap(&st, merge_x, gpu_det.1, false, true)?;
+    let mem_now = find_spot(&out_m, &|s| s.metric == Some(Island::Memory));
+    let dx_split = 108.;
+    for i in 0..10 {
+        let u = ease(i as f32 / 9.);
+        snap(&st, lerp(merge_x, mem_now.0, u), lerp(gpu_det.1, mem_now.1, u), i == 9, true)?;
+    }
+    for i in 0..24 {
+        let u = ease(i as f32 / 22.);
+        let dx = dx_split * u;
+        let dy = -5. * (std::f32::consts::PI * u).sin();
+        st.metric_drag = Some(MetricDrag { source: Island::Memory, dx, dy, over: None });
+        snap(&st, mem_now.0 + dx, mem_now.1 + dy, false, true)?;
+    }
+    let last_split = st.metric_drag.take().unwrap();
+    let from_split = st.metric_edit.as_ref().unwrap().drag_positions(last_split);
+    st.metric_edit.as_mut().unwrap().drop_at(last_split, Some(last_split), false);
+    for i in 0..12 {
+        let frac = (i as f32 / 10.).min(1.);
+        if frac < 1. {
+            st.metric_edit.as_mut().unwrap().motion = Some((Instant::now() - Duration::from_secs_f32(frac * 0.26), DropMotion::Morph { from: from_split.clone() }));
+        } else {
+            st.metric_edit.as_mut().unwrap().motion = None;
+        }
+        snap(&st, mem_now.0 + dx_split, mem_now.1, false, true)?;
+    }
+
+    // 7) Glide to Finish editing (Listo) and commit cleanly to the calm read-only bar preview (20 frames)
+    let out_done = snap(&st, mem_now.0 + dx_split, mem_now.1, false, true)?;
+    let done_btn = find_spot(&out_done, &|s| matches!(s.act, Act::FinishMetrics(true)));
+    for i in 0..12 {
+        let u = ease(i as f32 / 10.);
+        snap(&st, lerp(mem_now.0 + dx_split, done_btn.0, u), lerp(mem_now.1, done_btn.1, u), i == 11, true)?;
+    }
+    if let Some(edit) = st.metric_edit.take() {
+        st.cfg.bar.set_metric_groups(&edit.groups);
+    }
+    for _ in 0..10 {
+        snap(&st, done_btn.0, done_btn.1, false, true)?;
+    }
+
+    let doc = serde_json::json!({
+        "width": w,
+        "height": h,
+        "radius": radius * scale,
+        "frames": meta_frames,
+    });
+    std::fs::write(dir.join("seq.json"), doc.to_string())?;
+    views::welcome::forget_mark();
+    Ok(())
+}
+
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
@@ -242,11 +446,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.pawn_installed = name == "pawnio-ready";
             What::Settings(Page::Bar)
         }
+        "performance-edit" | "performance-selected" | "performance-drag" => {
+            st.cfg.bar.order.extend([Island::Graphics, Island::Game]);
+            let mut edit = MetricEdit::new(&st.cfg.bar, 612., false);
+            if name == "performance-selected" {
+                edit.selected = Some(Island::Graphics);
+            }
+            st.metric_edit = Some(edit);
+            st.metric_drag = (name == "performance-drag").then_some(MetricDrag { source: Island::Cpu, dx: 96., dy: -4., over: None });
+            What::Settings(Page::Bar)
+        }
         "performance-merge" | "performance-separated" => {
             st.cfg.bar.order.extend([Island::Graphics, Island::GpuTemperature, Island::Game]);
             st.gpu_temperatures.push_back(0.65);
             st.cfg.bar.groups.clear();
-            st.metric_drag = (name == "performance-merge").then_some(MetricDrag { source: Island::Cpu, dx: 28., dy: -3., over: None });
+            let edit = MetricEdit::new(&st.cfg.bar, 612., false);
+            st.metric_edit = Some(edit);
+            st.metric_drag = (name == "performance-merge").then_some(MetricDrag { source: Island::Cpu, dx: 44., dy: -3., over: None });
             What::Settings(Page::Bar)
         }
         "performance-single" => {

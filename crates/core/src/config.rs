@@ -233,8 +233,88 @@ impl Bar {
     pub fn metric_groups(&self) -> Vec<(Island, usize)> {
         self.order.iter().copied().filter(|i| i.groupable() && self.leader(*i) == *i).map(|i| (i, self.members(i).len())).collect()
     }
+    /// Enabled drops, in the same order as the preview (including unavailable sensors).
+    pub fn metric_order(&self) -> Vec<Island> {
+        self.metric_groups().into_iter().flat_map(|(id, _)| self.members(id)).collect()
+    }
+
+    /// Keep group boundaries and the positions of unrelated islands. The owner
+    /// occupies the group's slot on the bar even if the gamepad is drawn first.
+    pub fn set_metric_order(&mut self, ids: &[Island]) {
+        let old = self.metric_order();
+        if old == ids || old.len() != ids.len() || !old.iter().all(|i| ids.contains(i)) {
+            return;
+        }
+        let mut slots = Vec::new();
+        let mut at = 0;
+        for (owner, n) in self.metric_groups() {
+            let before = self.members(owner);
+            let after = &ids[at..at + n];
+            at += n;
+            let leader = after.iter().copied().find(|i| i.metric()).unwrap_or(after[0]);
+            slots.push((owner, leader));
+            slots.extend(before.into_iter().filter(|i| *i != owner).zip(after.iter().copied().filter(|i| *i != leader)));
+        }
+        for m in self.groups.iter_mut().flatten() {
+            if let Some(index) = old.iter().position(|i| i == m) {
+                *m = ids[index];
+            }
+        }
+        for item in &mut self.order {
+            if let Some((_, new)) = slots.iter().find(|(old, _)| old == item) {
+                *item = *new;
+            }
+        }
+    }
+
+    /// Apply a full draft of ordered metric groups (reordering, merging and
+    /// detaching in one step) while keeping unrelated bar islands in place.
+    pub fn set_metric_groups(&mut self, groups: &[Vec<Island>]) {
+        if groups.iter().any(Vec::is_empty) {
+            return;
+        }
+        let flat: Vec<Island> = groups.iter().flatten().copied().collect();
+        let old = self.metric_order();
+        if flat.len() != old.len() || !old.iter().all(|i| flat.contains(i)) {
+            return;
+        }
+        let mut unique = std::collections::HashSet::with_capacity(flat.len());
+        if !flat.iter().all(|i| unique.insert(*i)) {
+            return;
+        }
+        self.groups = groups.iter().filter(|g| g.len() > 1).cloned().collect();
+        let mut ordered = Vec::with_capacity(flat.len());
+        for g in groups {
+            let leader = g.iter().copied().find(|x| x.metric()).unwrap_or(g[0]);
+            ordered.push(leader);
+            ordered.extend(g.iter().copied().filter(|x| *x != leader));
+        }
+        let mut next = ordered.into_iter();
+        for item in &mut self.order {
+            if item.groupable() {
+                if let Some(replacement) = next.next() {
+                    *item = replacement;
+                }
+            }
+        }
+    }
+
+    pub fn group_metrics(&mut self) {
+        let mut group = self.metric_order();
+        group.extend(Island::ALL.iter().copied().filter(|i| i.groupable() && !self.order.contains(i)));
+        self.groups = vec![group];
+    }
+
+    pub fn split_metrics(&mut self) {
+        let ids = self.metric_order();
+        self.groups.clear();
+        self.set_metric_order(&ids);
+    }
+
     pub fn leader(&self, i: Island) -> Island {
-        self.groups.iter().find(|g| g.contains(&i)).and_then(|g| g.iter().find(|x| self.order.contains(x))).copied().unwrap_or(i)
+        let Some(group) = self.groups.iter().find(|g| g.contains(&i)) else { return i };
+        let enabled = || group.iter().copied().filter(|x| self.order.contains(x));
+        enabled().find(|x| x.metric()).or_else(|| enabled().next()).unwrap_or(i)
     }
     pub fn members(&self, i: Island) -> Vec<Island> {
         self.groups.iter().find(|g| g.contains(&i)).map(|g| g.iter().copied().filter(|x| self.order.contains(x)).collect()).unwrap_or_else(|| vec![i])
@@ -250,8 +330,11 @@ impl Bar {
             return;
         }
         let mut group = self.members(dst);
+        let onto_gamepad = group == [Island::Game];
         group.extend(self.members(src));
-        group.sort_by_key(|i| *i == Island::Game);
+        if onto_gamepad {
+            group.rotate_left(1);
+        }
         self.groups.retain(|g| !g.contains(&src) && !g.contains(&dst));
         self.groups.push(group);
     }
@@ -538,7 +621,6 @@ impl Config {
                     false
                 }
             });
-            g.sort_by_key(|i| *i == Island::Game);
         }
         self.bar.groups.retain(|g| g.len() > 1);
         // A language this version does not have, from a newer one or a typo, follows the system.
@@ -714,6 +796,52 @@ mod performance_tests {
         c.bar.separate(Game);
         c.bar.order.retain(|i| *i != Game);
         assert!(!Config::parse(&toml::to_string(&c).unwrap()).bar.order.contains(&Game));
+    }
+    #[test]
+    fn edited_drops_survive_reload_with_gamepad_first() {
+        let mut c = Config::default();
+        c.bar.order = vec![Pill, Cpu, Apps, Game, Memory, Status, Graphics, Temperature];
+        c.bar.groups = vec![vec![Cpu, GpuTemperature, Game], vec![Graphics, Temperature]];
+        let ids = [Game, Graphics, Temperature, Memory, Cpu];
+        c.bar.set_metric_order(&ids);
+        let mut b = Config::parse(&toml::to_string(&c).unwrap()).bar;
+        assert_eq!(b.metric_order(), ids);
+        assert_eq!(b.leader(Game), Graphics);
+        assert_eq!(b.groups[0], [Game, GpuTemperature, Graphics]);
+        assert_eq!(b.order, [Pill, Graphics, Apps, Game, Temperature, Status, Memory, Cpu]);
+        b.split_metrics();
+        assert_eq!(b.metric_order(), ids);
+        b.group_metrics();
+        assert_eq!(b.metric_order(), ids);
+    }
+    #[test]
+    fn metric_edit_ignores_stale_or_invalid_order() {
+        let mut b = Bar { order: vec![Cpu, Memory, Game], groups: vec![vec![Cpu, Game]], ..Bar::default() };
+        let old = b.clone();
+        for ids in [&[Cpu, Memory][..], &[Memory, Memory, Cpu], &[Game, Memory, Disk]] {
+            b.set_metric_order(ids);
+            assert_eq!(b, old);
+        }
+    }
+    #[test]
+    fn set_metric_groups_merges_splits_and_reorders_atomically() {
+        let mut b = Bar { order: vec![Pill, Cpu, Memory, Disk, Graphics, Game, Status], groups: vec![vec![Cpu, Memory, Graphics]], ..Bar::default() };
+        // Detach only Graphics (non-leader) and merge Game ahead of Cpu.
+        b.set_metric_groups(&[vec![Game, Cpu, Memory], vec![Graphics]]);
+        assert_eq!(b.metric_groups(), [(Cpu, 3), (Graphics, 1)]);
+        assert_eq!(b.members(Cpu), [Game, Cpu, Memory]);
+        assert_eq!(b.members(Graphics), [Graphics]);
+        assert_eq!(b.order[0], Pill);
+        assert_eq!(b.order[3], Disk);
+        assert_eq!(b.order[6], Status);
+        // Reject stale/empty/duplicate drafts without mutating.
+        let snapshot = b.clone();
+        b.set_metric_groups(&[vec![Cpu, Memory], vec![]]);
+        assert_eq!(b, snapshot);
+        b.set_metric_groups(&[vec![Cpu, Cpu, Memory, Graphics]]);
+        assert_eq!(b, snapshot);
+        b.set_metric_groups(&[vec![Cpu, Memory]]);
+        assert_eq!(b, snapshot);
     }
     #[test]
     fn legacy_cooling_is_read_as_temperature() {

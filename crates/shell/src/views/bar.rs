@@ -49,8 +49,9 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
     }
     /// Text in the space `like` would take, so that the island does not twitch with every digit.
     fn sized(&mut self, s: &str, like: &str, size: f32, weight: u16, col: Color) {
-        let w = self.sh.measure(s, size, weight, None).0.max(self.sh.measure(like, size, weight, None).0).ceil() + 1.0;
-        self.add(w, |ui, r| ui.text(s, r, size, weight, col));
+        let w = self.sh.measure(s, size, weight, None).0;
+        let w = if s == like { w } else { w.max(self.sh.measure(like, size, weight, None).0) };
+        self.add(w.ceil() + 1.0, |ui, r| ui.text(s, r, size, weight, col));
     }
     fn icon(&mut self, glyph: char, size: f32, col: Color) {
         self.add(size + 2.0, |ui, r| ui.glyph(glyph, r, size, col));
@@ -426,8 +427,27 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.x = 6.;
             }
             let gap = if compact { 3. } else { 7. };
-            for (index, m) in members.iter().copied().filter(|x| x.metric() && st.available(*x)).enumerate() {
-                if index > 0 {
+            let attached = members.iter().any(|m| m.metric() && st.available(*m));
+            let mut previous = None;
+            for m in members.iter().copied().filter(|x| st.available(*x)) {
+                let last = previous.replace(m);
+                if m == Island::Game {
+                    if last.is_some() {
+                        f.gap(4.);
+                    }
+                    f.add(if attached { 32. } else { 22. }, |ui, r| {
+                        ui.glyph(g::GAME, r, 19., if st.game_title.is_some() { c.good } else { c.dim });
+                        if i != Island::Game {
+                            let spot = ui.spot(r.inset(-3., 0.), tr("Game mode"), 14., Act::Toggle(What::Widget(Island::Game)));
+                            spot.detail = st.game_title.clone().unwrap_or_default();
+                            spot.alt = Act::Open(What::Menu(Menu::Bar));
+                        }
+                    });
+                    continue;
+                }
+                if last == Some(Island::Game) {
+                    f.gap(4.);
+                } else if last.is_some() {
                     f.gap(gap);
                     f.add(1., |ui, r| ui.p.fill(r.inset(0., 11.), 0., c.track));
                     f.gap(gap)
@@ -450,20 +470,6 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.add(43., |ui, r| ui.p.chart(r.inset(0., 10.), &history(st, m, CHART), 1.5, col, true));
                 f.gap(4.);
                 f.sized(&metric_value(st, m), if thermal { "100 °C" } else { "100%" }, 12., 600, c.text);
-            }
-            if members.contains(&Island::Game) {
-                let attached = members.iter().any(|m| m.metric() && st.available(*m));
-                if attached {
-                    f.gap(4.);
-                }
-                f.add(if attached { 32. } else { 22. }, |ui, r| {
-                    ui.glyph(g::GAME, r, 19., if st.game_title.is_some() { c.good } else { c.dim });
-                    if i != Island::Game {
-                        let spot = ui.spot(r.inset(-3., 0.), tr("Game mode"), 14., Act::Toggle(What::Widget(Island::Game)));
-                        spot.detail = st.game_title.clone().unwrap_or_default();
-                        spot.alt = Act::Open(What::Menu(Menu::Bar));
-                    }
-                });
             }
             if compact {
                 f.gap(if i == Island::Game { 12. } else { 6. });

@@ -3,6 +3,19 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.4
+
+### Performance islands
+
+- Editing, grouping and separating performance islands now happen inside one Edit mode in Settings → Bar. Outside Edit mode, the preview stays calm and nothing moves by accident.
+- Click any icon in a group to select that exact icon and separate it with the Separate button underneath, or press Space. Dragging an icon onto another group merges them with a live liquid preview, and dragging into an open gap detaches it into its own island.
+- Use Finish editing to apply all changes at once, or Cancel / Escape to discard them.
+
+### Idle efficiency
+
+- Checking Windows notification and agent databases now reads file attributes without opening database contents, reducing idle overhead.
+- Start skips drawing and resolving custom icons for app tiles outside the visible scroll strip.
+
 ## 0.3.3
 
 ### AI limits

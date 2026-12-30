@@ -368,35 +368,39 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Bar => {
+            let editing = st.metric_edit.is_some();
+            let header = rect(l.a.x + 4., l.a.y + 5., l.a.w - 8., 30.);
             l.section(tr("Islands"));
             let enabled = cfg.bar.order.iter().filter(|i| i.groupable()).count();
-            let groups = cfg.bar.order.iter().filter(|i| i.groupable() && cfg.bar.leader(**i) == **i).count();
-            l.choose(
-                tr("Performance"),
-                "",
-                &[
-                    (
-                        tr("Group").into(),
-                        groups == 1 && enabled > 1,
-                        Act::Set(Rc::new(|c| c.bar.groups = vec![vec![Island::Cpu, Island::Memory, Island::Temperature, Island::Graphics, Island::GpuTemperature, Island::Game]])),
-                    ),
-                    (tr("Separate").into(), groups == enabled, Act::Set(Rc::new(|c| c.bar.groups.clear()))),
-                ],
-            );
-            l.note(tr("Drop one performance island onto another to combine them."));
+            if !l.dry && enabled >= 2 {
+                let mut row = header;
+                let label = if editing { tr("Finish editing") } else { tr("Edit") };
+                let width = l.ui.p.measure(label, 13., 600) + 48.;
+                let (icon, kind, act) = if editing { (g::CHECK, Kind::Primary, Act::FinishMetrics(true)) } else { (g::EDIT, Kind::Normal, Act::EditMetrics(l.a.w)) };
+                l.ui.button(row.cut_right(width), Some(icon), label, kind, act);
+                if editing {
+                    let width = l.ui.p.measure(tr("Cancel"), 13., 600) + 30.;
+                    l.ui.button(row.cut_right(width), None, tr("Cancel"), Kind::Quiet, Act::FinishMetrics(false));
+                }
+            }
+            if let Some(edit) = &st.metric_edit {
+                let all_grouped = edit.groups.len() == 1 && enabled > 1;
+                let all_separated = edit.groups.iter().all(|g| g.len() == 1);
+                l.choose(tr("Performance"), "", &[(tr("Group").into(), all_grouped, Act::GroupAllMetrics), (tr("Separate").into(), all_separated, Act::SplitAllMetrics)]);
+                l.note(tr("Drag the icons or use the left and right arrow keys to reorder them."));
+            }
             l.metric_preview();
+            let controls = l.ui.out.spots.len();
             for i in Island::ALL.iter().copied().filter(|i| i.groupable()).chain(Island::ALL.iter().copied().filter(|i| !i.groupable() && !i.fixed() && *i != Island::Tray)) {
                 let on = cfg.bar.order.contains(&i);
-                let grouped = on && i.groupable() && cfg.bar.members(i).len() > 1;
                 let label = if i == Island::Game { tr("Gamepad") } else { island_name(i) };
                 let sub = if on && !st.available(i) { tr("Not available") } else { "" };
-                let separate = tr("Separate");
-                let width = if grouped { l.ui.p.measure(separate, 12., 500) + 26. } else { 0. };
-                if let Some(r) = l.card(label, sub, 0.0, 62. + width) {
+                let top = l.a.y;
+                if let Some(r) = l.card(label, sub, 0.0, 62.) {
                     l.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, label, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
-                    if grouped {
-                        l.ui.button(rect(r.right() - ROW_PAD - 56. - width, r.cy() - 15., width, 30.), None, separate, Kind::Normal, Act::Set(Rc::new(move |c| c.bar.separate(i))));
-                    }
+                }
+                if editing {
+                    l.dim_controls(controls, top);
                 }
             }
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
@@ -693,93 +697,171 @@ fn short_url(u: &str) -> String {
 }
 
 impl List<'_, '_, '_> {
+    fn dim_controls(&mut self, from: usize, top: f32) {
+        if !self.dry {
+            self.ui.out.spots.truncate(from);
+            self.ui.p.fill(rect(self.a.x, top + 3., self.a.w, self.a.y - top - 6.), ROW_RADIUS, self.ui.c.solid.alpha(0.4));
+        }
+    }
+
     fn metric_preview(&mut self) {
-        let area = self.a.cut_top(66.);
+        let editing = self.ui.st.metric_edit.is_some();
+        let area = self.a.cut_top(if editing { 116. } else { 72. });
         if self.dry {
             return;
         }
         let ui = &mut self.ui;
+        if let Some(edit) = &ui.st.metric_edit {
+            return edit_preview(ui, area, edit);
+        }
+        // Outside Edit mode, the preview is a calm read-only mirror of the bar.
         let bar = &ui.st.cfg.bar;
-        let held = ui.st.metric_drag;
         let groups = bar.metric_groups();
-        let mut chips = preview_layout(area, &groups);
-        for &(i, r) in &chips {
-            let spot = ui.spot(r, island_name(i), 20., Act::Set(Rc::new(move |cfg| cfg.bar.separate(i))));
-            spot.metric = Some(i);
-            spot.tip = Some(bar.members(i).iter().map(|m| island_name(*m)).collect::<Vec<_>>().join(" · "));
-        }
-        // Keep the exact drag geometry on the first frame after release. Both
-        // halves flow into the new group while the other pills slide into place.
-        let merge = ui.st.metric_merge.as_ref();
-        let before = merge.map_or(bar, |m| &m.old);
-        let drag = held.or_else(|| merge.map(|m| m.drag));
-        let phase = merge.map_or(0., MetricMerge::progress);
-        let settle = smooth(phase);
-        let original = preview_layout(area, &before.metric_groups());
-        let mut pair = None;
-        if let Some(d) = drag {
-            if let Some(&(_, origin)) = original.iter().find(|p| p.0 == d.source) {
-                let mut moving = origin.offset(d.dx, d.dy.clamp(-11., 11.));
-                moving.x = moving.x.clamp(area.x, (area.right() - moving.w).max(area.x));
-                ui.p.stroke(origin, 20., 1., ui.c.accent.alpha(0.25 * (1. - settle)));
-                let gap = |r: Rect| (moving.cx() - r.cx()).abs() - (moving.w + r.w) * 0.5;
-                let near = original.iter().filter(|(i, r)| *i != d.source && gap(*r) < 24. && d.dy.abs() < 32.).min_by(|a, b| gap(a.1).total_cmp(&gap(b.1)));
-                let hit = original.iter().find(|p| Some(p.0) == d.over).or(near);
-                if let Some(&(dst, target)) = hit {
-                    let owner = bar.leader(dst);
-                    if let Some(&(_, end)) = chips.iter().find(|p| p.0 == owner) {
-                        let amount = smooth((24. - gap(target)) / 56.);
-                        let left = moving.cx() < target.cx();
-                        let (l, r) = if left { (moving, target) } else { (target, moving) };
-                        let (l, r, waist) = liquid_pair(l, r, end, amount, phase);
-                        let (src_box, dst_box) = if left { (l, r) } else { (r, l) };
-                        let cross = smooth(1. - (moving.cx() - target.cx()).abs() / ((moving.w + target.w) * 0.5 - 32.).max(1.));
-                        pair = Some((d.source, dst, src_box, dst_box, end, waist, cross));
-                    }
-                }
-                if pair.is_none() {
-                    if let Some(k) = chips.iter().position(|p| p.0 == d.source) {
-                        chips.remove(k);
-                        chips.push((d.source, moving));
-                    }
-                }
-            }
-        }
-        for (i, mut r) in chips {
-            if pair.is_some_and(|(a, b, ..)| i == a || i == b) {
-                continue;
-            }
-            if merge.is_some() {
-                if let Some((_, prev)) = original.iter().find(|p| p.0 == i) {
-                    r = r.offset((prev.cx() - r.cx()) * (1. - settle), 0.);
-                }
-            }
-            let active = held.is_some_and(|d| d.source == i);
-            let fill = if active { ui.c.card.mix(ui.c.accent, 0.16) } else { ui.c.card };
-            ui.p.fill(r, r.h / 2., fill);
+        for (i, r) in preview_layout(area, &groups) {
+            ui.p.fill(r, r.h / 2., ui.c.card);
             ui.p.stroke(r, r.h / 2., 1., ui.c.text.alpha(0.12));
             for (m, cell) in cells(bar, i, r) {
                 super::bar::metric_icon(ui, m, cell, 18., 0.);
             }
         }
-        if let Some((src, dst, a, b, end, waist, cross)) = pair {
-            let (left, right) = if a.cx() < b.cx() { (a, b) } else { (b, a) };
-            let tint = (0.16 + waist * 0.84) * (1. - settle);
-            let color = ui.c.card.mix(ui.c.accent, tint);
-            ui.p.joined_pills(left, right, waist, color);
-            let final_cells = cells(bar, bar.leader(dst), end);
-            for (id, r) in [(src, a), (dst, b)] {
-                for (m, mut cell) in cells(before, id, r) {
-                    // Arc past one another instead of exchanging icon slots in a single frame.
-                    let arc = if id == src { -9. } else { 9. };
-                    let mid = (left.x + right.right()) * 0.5;
-                    cell = cell.offset((mid - r.cx()) * cross, arc * cross);
-                    if let Some((_, to)) = final_cells.iter().find(|p| p.0 == m) {
-                        cell = cell.offset((to.cx() - cell.cx()) * settle, (to.cy() - cell.cy()) * settle + arc * (1. - cross) * (phase * std::f32::consts::PI).sin());
-                    }
-                    super::bar::metric_icon(ui, m, cell, 18., tint);
-                }
+    }
+}
+
+fn drop_row_y(area: Rect) -> f32 {
+    area.y + 44.
+}
+
+fn edit_preview(ui: &mut Ui, area: Rect, edit: &MetricEdit) {
+    let centers = edit.centers();
+    if centers.is_empty() {
+        return;
+    }
+    let active = edit.motion.is_some() || ui.st.metric_drag.is_some();
+    let closing = matches!(edit.motion, Some((_, DropMotion::Close)));
+    let row_y = drop_row_y(area);
+    let mut detach_chip: Option<(Island, f32, String)> = None;
+
+    for (index, &(id, cx)) in centers.iter().enumerate() {
+        let r = rect(area.cx() + cx - 21., row_y - 21., 42., 42.);
+        let name = if id == Island::Game { tr("Gamepad") } else { island_name(id) };
+        if !closing {
+            let spot = ui.spot(r, name, 21., Act::SelectMetric(id));
+            spot.metric = Some(id);
+            spot.glow = None;
+            spot.tip = Some(name.into());
+            spot.detail = format!("{} / {}", index + 1, centers.len());
+            if !active && edit.selected == Some(id) && edit.is_grouped(id) {
+                detach_chip = Some((id, r.cx(), name.into()));
             }
+        }
+        if !active && ui.animations.is_some() {
+            ui.out.drops.push((id, r));
+        }
+    }
+    if active && ui.layered {
+        ui.out.metric_frame = Some(area);
+    } else {
+        draw_editor(ui, area, edit);
+    }
+    // Option B: explicit Separate pill directly beneath the selected grouped icon.
+    if let Some((id, cx, name)) = detach_chip {
+        let label = tr("Separate");
+        let w = ui.p.measure(label, 12., 600) + 26.;
+        let h = 28.;
+        let x = (cx - w * 0.5).clamp(area.x + 4., (area.right() - w - 4.).max(area.x + 4.));
+        let y = (row_y + 30.).min(area.bottom() - h - 4.);
+        let chip = rect(x, y, w, h);
+        ui.button(chip, None, label, Kind::Normal, Act::DetachMetric(id));
+        if let Some(spot) = ui.out.spots.last_mut() {
+            spot.tip = Some(format!("{label} · {name}"));
+        }
+    }
+}
+
+pub(crate) fn draw_editor(ui: &mut Ui, area: Rect, edit: &MetricEdit) {
+    let target_centers = edit.centers();
+    if target_centers.is_empty() {
+        return;
+    }
+    let progress = edit.progress();
+    let open = match &edit.motion {
+        Some((_, DropMotion::Open)) => smooth(progress),
+        Some((_, DropMotion::Close)) => 1. - smooth(progress),
+        _ => 1.,
+    };
+    let blend = |a: f32, b: f32| a + (b - a) * open;
+    let c = ui.c;
+    let fill = c.card.mix(c.solid.mix(c.accent, 0.16), open);
+    let rim = c.text.alpha(0.12).mix(c.accent.alpha(0.63), open);
+    let side = blend(40., 42.);
+    let row_y = drop_row_y(area);
+
+    // Resolve each icon's current visual (cx_offset, cy_offset) and lift factor.
+    let mut positions: Vec<(Island, f32, f32, f32)> = if let Some(d) = ui.st.metric_drag {
+        let lift = edit.lift(d.dx);
+        edit.drag_positions(d).into_iter().map(|(id, x, y)| (id, x, y, if id == d.source { lift } else { 0. })).collect()
+    } else if let Some((_, DropMotion::Morph { from })) = &edit.motion {
+        let t = smooth(progress);
+        target_centers
+            .iter()
+            .map(|&(id, tx)| {
+                let (fx, fy) = from.iter().find(|&&(m, _, _)| m == id).map_or((tx, 0.), |&(_, x, y)| (x, y));
+                let cx = fx + (tx - fx) * t;
+                let cy = fy * (1. - t);
+                (id, cx, cy, 0.)
+            })
+            .collect()
+    } else {
+        target_centers.iter().map(|&(id, x)| (id, x, 0., 0.)).collect()
+    };
+
+    // Subtle open/close morph between calm bar preview pills and edit drops.
+    let mut water: Vec<(Rect, f32)> = Vec::with_capacity(positions.len() * 2);
+    if open < 1. {
+        let bar = &ui.st.cfg.bar;
+        let calm_area = rect(area.x, row_y - 36., area.w, 72.);
+        let mut calm_cells = Vec::new();
+        for (owner, pill) in preview_layout(calm_area, &bar.metric_groups()) {
+            water.push((pill, 1. - open));
+            calm_cells.extend(cells(bar, owner, pill));
+        }
+        for (id, cx, cy, _) in &mut positions {
+            if let Some((_, cell)) = calm_cells.iter().find(|&&(m, _)| m == *id) {
+                let calm_cx = cell.cx() - area.cx();
+                *cx = blend(calm_cx, *cx);
+                *cy = blend(cell.cy() - row_y, *cy);
+            }
+        }
+    }
+
+    // Draw destination guide ring when dragging into a standalone gap.
+    if let Some(d) = ui.st.metric_drag {
+        let target = edit.preview_target(d.source, d.dx, d.dy);
+        if matches!(target, DropTarget::Standalone { .. }) {
+            let preview_groups = MetricEdit::apply_target(&edit.groups, d.source, target);
+            if let Some((_, slot_x)) = MetricEdit::centers_for(&preview_groups, edit.width).into_iter().find(|&(m, _)| m == d.source) {
+                let guide = rect(area.cx() + slot_x - 21., row_y - 21., 42., 42.);
+                ui.p.stroke(guide, 21., 1.5, c.accent.alpha(0.45));
+            }
+        }
+    }
+
+    let rects: Vec<(Island, Rect, f32)> = positions.iter().map(|&(id, cx, cy, lift)| (id, rect(area.cx() + cx - side * 0.5, row_y + cy - side * 0.5, side, side), lift)).collect();
+    water.extend(rects.iter().map(|&(_, r, _)| (r, open)));
+    ui.p.liquid(&water, fill, rim);
+
+    // Highlight the currently selected icon inside Edit mode.
+    if open >= 0.99 && ui.st.metric_drag.is_none() {
+        if let Some(sel) = edit.selected {
+            if let Some(&(_, r, _)) = rects.iter().find(|&&(id, _, _)| id == sel) {
+                ui.p.stroke(r.inset(-3.5, -3.5), 24.5, 2., c.accent.alpha(0.95));
+            }
+        }
+    }
+
+    if ui.out.drops.is_empty() {
+        for &(id, r, lift) in &rects {
+            super::bar::metric_icon(ui, id, r, blend(18., 21.) + lift * 2., 0.);
         }
     }
 }
@@ -794,29 +876,6 @@ fn cells(bar: &Bar, id: Island, r: Rect) -> Vec<(Island, Rect)> {
     let n = members.len();
     let w = (r.w / n as f32).min(38.);
     members.into_iter().zip(r.center(w * n as f32, r.h).columns(n, 0.)).collect()
-}
-
-// The two inner rounded ends share a waist. Stop their overlap at the
-// combined padding so icons never stack while the pointer crosses the target.
-fn liquid_pair(mut l: Rect, mut r: Rect, end: Rect, pull: f32, phase: f32) -> (Rect, Rect, f32) {
-    let t = smooth(phase);
-    let overlap = (l.right() - r.x - 32.).max(0.);
-    let share = (r.w - 32.) / (l.w + r.w - 64.).max(1.);
-    l.x -= overlap * share;
-    r.x += overlap * (1. - share);
-    let waist = pull + (1. - pull) * smooth(phase * 1.6);
-    let swell = 2.4 * (std::f32::consts::PI * waist).sin() + 2.6 * (phase * std::f32::consts::TAU).sin() * (1. - phase);
-    let blend = |a: f32, b: f32| a + (b - a) * t;
-    let y = (l.cy() + r.cy()) * 0.5;
-    let x0 = blend(l.x, end.x);
-    let x1 = blend(r.right(), end.right());
-    let scale = (end.w + 32.) / (l.w + r.w);
-    let lh = blend(l.cy() + (y - l.cy()) * pull, end.cy());
-    let rh = blend(r.cy() + (y - r.cy()) * pull, end.cy());
-    let h = 40. + 2. * swell;
-    let lw = blend(l.w, l.w * scale);
-    let rw = blend(r.w, r.w * scale);
-    (rect(x0, lh - h * 0.5, lw, h), rect(x1 - rw, rh - h * 0.5, rw, h), waist)
 }
 
 fn preview_layout(area: Rect, groups: &[(Island, usize)]) -> Vec<(Island, Rect)> {
@@ -838,23 +897,72 @@ fn preview_layout(area: Rect, groups: &[(Island, usize)]) -> Vec<(Island, Rect)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn liquid_drop_settles_exactly_on_the_combined_capsule() {
-        let a = rect(70., 11., 70., 40.);
-        let b = rect(126., 13., 108., 40.);
-        let end = rect(20., 13., 146., 40.);
-        let mut prev = liquid_pair(a, b, end, 0.65, 0.);
-        for frame in 1..=60 {
-            let pair = liquid_pair(a, b, end, 0.65, frame as f32 / 60.);
-            assert!((pair.0.x - prev.0.x).abs() < 3.);
-            assert!((pair.1.right() - prev.1.right()).abs() < 3.);
-            assert!(pair.2 >= prev.2);
-            prev = pair;
-        }
-        assert_eq!(prev.0.x, end.x);
-        assert_eq!(prev.1.right(), end.right());
-        assert_eq!(prev.2, 1.);
+    fn detach_separates_only_the_exact_selected_icon() {
+        use Island::*;
+        let bar = Bar { order: vec![Cpu, Memory, Temperature, Graphics, Game], groups: vec![vec![Cpu, Memory, Temperature, Graphics]], ..Bar::default() };
+        let mut edit = MetricEdit::new(&bar, 612., false);
+        assert_eq!(edit.groups, vec![vec![Cpu, Memory, Temperature, Graphics], vec![Game]]);
+
+        // Detaching Graphics (last member, NOT leader) must detach ONLY Graphics!
+        assert!(edit.detach(Graphics, false));
+        assert_eq!(edit.groups, vec![vec![Cpu, Memory, Temperature], vec![Graphics], vec![Game]]);
+        assert_eq!(edit.selected, Some(Graphics));
+
+        // Detaching Memory (middle member) must detach ONLY Memory, leaving Cpu and Temperature grouped!
+        assert!(edit.detach(Memory, false));
+        assert_eq!(edit.groups, vec![vec![Cpu, Temperature], vec![Memory], vec![Graphics], vec![Game]]);
+
+        // Detaching an already-standalone icon is a no-op.
+        assert!(!edit.detach(Game, false));
     }
+
+    #[test]
+    fn drag_reorders_merges_and_separates_in_one_unified_draft() {
+        use Island::*;
+        let mut bar = Bar { order: vec![Cpu, Memory, Disk, Graphics, Game], groups: vec![vec![Cpu, Memory]], ..Bar::default() };
+        let original = bar.clone();
+        let mut edit = MetricEdit::new(&bar, 612., false);
+        assert_eq!(edit.groups, vec![vec![Cpu, Memory], vec![Graphics], vec![Game]]);
+
+        // 1) Drag Graphics left onto Cpu/Memory -> merges into [Cpu, Memory, Graphics]
+        let dx_to_mem = edit.center_of(Memory).unwrap() - edit.center_of(Graphics).unwrap() + 10.;
+        edit.drop_at(MetricDrag { source: Graphics, dx: dx_to_mem, dy: 0., over: None }, None, false);
+        assert_eq!(edit.groups, vec![vec![Cpu, Memory, Graphics], vec![Game]]);
+
+        // 2) Drag Memory far right past Game -> detaches Memory as its own island at the end
+        edit.drop_at(MetricDrag { source: Memory, dx: 400., dy: 0., over: None }, None, false);
+        assert_eq!(edit.groups, vec![vec![Cpu, Graphics], vec![Game], vec![Memory]]);
+
+        // Draft has NOT mutated bar until Finish editing commits!
+        assert_eq!(bar, original);
+
+        // Commit draft atomically
+        bar.set_metric_groups(&edit.groups);
+        assert_eq!(bar.metric_groups(), [(Cpu, 2), (Game, 1), (Memory, 1)]);
+        assert_eq!(bar.members(Cpu), [Cpu, Graphics]);
+        assert_eq!(bar.order[2], Disk);
+    }
+
+    #[test]
+    fn keyboard_arrows_and_space_edit_draft_cleanly() {
+        use Island::*;
+        let bar = Bar { order: vec![Cpu, Memory, Graphics], groups: vec![vec![Cpu, Memory]], ..Bar::default() };
+        let mut edit = MetricEdit::new(&bar, 612., false);
+        // Move Memory left swaps with Cpu inside group
+        assert!(edit.move_step(Memory, -1, false));
+        assert_eq!(edit.groups, vec![vec![Memory, Cpu], vec![Graphics]]);
+        // Space on Cpu detaches ONLY Cpu
+        assert!(edit.toggle_group(Cpu, false));
+        assert_eq!(edit.groups, vec![vec![Memory], vec![Cpu], vec![Graphics]]);
+        // Group all & split all work on draft
+        edit.group_all(false);
+        assert_eq!(edit.groups, vec![vec![Memory, Cpu, Graphics]]);
+        edit.split_all(false);
+        assert_eq!(edit.groups, vec![vec![Memory], vec![Cpu], vec![Graphics]]);
+    }
+
     #[test]
     fn preview_has_a_single_target_per_enabled_group() {
         use Island::*;
