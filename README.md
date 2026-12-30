@@ -112,6 +112,20 @@ Type a name, press **Enter** and confirm, or cancel with **Esc**. The current br
 
 ## Measured
 
+### 29–30 December 2026 (David's PC)
+
+Figures measured on 29 and 30 December 2026 on a single PC, David's: they are a reference for that machine, not a promise for every computer. Lower is better. The bars are to scale within each row.
+
+| Measure | Shellite | Explorer | Multiplier |
+| --- | --- | --- | ---: |
+| Folder navigation | █ **14 ms** | ████████████████████████ **335 ms** | **24× faster** |
+| Resident RAM, the bar | ██ **~20 MB** | ████████████████████████ **206 MB** | **~10× less** |
+| Idle CPU | ███████ **0.033%** (full bar) | ████████████████████████ **0.114%** (integrated session) | **3.5× less** |
+
+The bar executable is **4.98 MB** in **0.3.2**.
+
+### Previous full measurement (28 December 2026)
+
 On 28 December 2026 we tested Windows Explorer and a 0.2.0 build, then Shellite 0.1.1 on the same PC.
 The table shows medians. Lower is better. **The 0.2.0 build predates the README reader and the final folder icon.**
 Its memory figures exclude the cost of the new reader.

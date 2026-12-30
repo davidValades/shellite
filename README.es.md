@@ -112,6 +112,20 @@ Escribe el nombre, pulsa **Intro** y confirma, o cancela con **Esc**. La rama ac
 
 ## Medido
 
+### 29–30 de diciembre de 2026 (PC de David)
+
+Cifras medidas el 29 y el 30 de diciembre de 2026 en un solo PC, el de David: son una referencia de esa máquina, no una promesa para cualquier equipo. Menos es mejor. Las barras están a escala dentro de cada fila.
+
+| Medida | Shellite | Explorer | Multiplicador |
+| --- | --- | --- | ---: |
+| Navegación entre carpetas | █ **14 ms** | ████████████████████████ **335 ms** | **24× más rápido** |
+| RAM residente de la barra | ██ **~20 MB** | ████████████████████████ **206 MB** | **~10× menos** |
+| CPU en reposo | ███████ **0,033 %** (barra completa) | ████████████████████████ **0,114 %** (sesión integrada) | **3,5× menos** |
+
+El ejecutable de la barra ocupa **4,98 MB** en la **0.3.2**.
+
+### Medición anterior completa (28 de diciembre de 2026)
+
 El 28 de diciembre de 2026 probamos el Explorador de Windows y una compilación de la 0.2.0. Después probamos la 0.1.1
 en el mismo ordenador. La tabla muestra medianas. Menos es mejor. **La 0.2.0 medida es anterior al lector de README
 y al icono definitivo de las carpetas.** Las cifras de memoria excluyen el consumo del nuevo lector.
