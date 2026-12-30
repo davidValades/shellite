@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.5
+
+### Performance islands
+
+- In Settings → Bar, grouped performance indicators now share a smooth capsule with subtle dividers, while separated indicators sit as distinct circles with clear space between them.
+- Dragging an indicator into or out of a group still stretches and pinches a liquid bridge smoothly, and the destination ring only appears when dropping would move it to a new slot.
+
 ## 0.3.4
 
 ### Performance islands

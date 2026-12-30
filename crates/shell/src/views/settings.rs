@@ -720,7 +720,12 @@ impl List<'_, '_, '_> {
         for (i, r) in preview_layout(area, &groups) {
             ui.p.fill(r, r.h / 2., ui.c.card);
             ui.p.stroke(r, r.h / 2., 1., ui.c.text.alpha(0.12));
-            for (m, cell) in cells(bar, i, r) {
+            let cells = cells(bar, i, r);
+            for pair in cells.windows(2) {
+                let x = (pair[0].1.right() + pair[1].1.x) * 0.5;
+                ui.p.fill(rect(x - 0.5, r.cy() - 9., 1., 18.), 0., ui.c.track);
+            }
+            for (m, cell) in cells {
                 super::bar::metric_icon(ui, m, cell, 18., 0.);
             }
         }
@@ -834,21 +839,27 @@ pub(crate) fn draw_editor(ui: &mut Ui, area: Rect, edit: &MetricEdit) {
         }
     }
 
-    // Draw destination guide ring when dragging into a standalone gap.
+    // Draw destination guide ring when dragging into a new standalone gap.
     if let Some(d) = ui.st.metric_drag {
         let target = edit.preview_target(d.source, d.dx, d.dy);
         if matches!(target, DropTarget::Standalone { .. }) {
             let preview_groups = MetricEdit::apply_target(&edit.groups, d.source, target);
-            if let Some((_, slot_x)) = MetricEdit::centers_for(&preview_groups, edit.width).into_iter().find(|&(m, _)| m == d.source) {
-                let guide = rect(area.cx() + slot_x - 21., row_y - 21., 42., 42.);
-                ui.p.stroke(guide, 21., 1.5, c.accent.alpha(0.45));
+            if preview_groups != edit.groups {
+                if let Some((_, slot_x)) = MetricEdit::centers_for(&preview_groups, edit.width).into_iter().find(|&(m, _)| m == d.source) {
+                    let guide = rect(area.cx() + slot_x - 21., row_y - 21., 42., 42.);
+                    ui.p.stroke(guide, 21., 1.5, c.accent.alpha(0.45));
+                }
             }
         }
     }
 
     let rects: Vec<(Island, Rect, f32)> = positions.iter().map(|&(id, cx, cy, lift)| (id, rect(area.cx() + cx - side * 0.5, row_y + cy - side * 0.5, side, side), lift)).collect();
-    water.extend(rects.iter().map(|&(_, r, _)| (r, open)));
+    let shapes = editor_shapes(&edit.groups, &rects, side, open, ui.st.metric_drag.map(|d| d.source));
+    water.extend(shapes.water);
     ui.p.liquid(&water, fill, rim);
+    for (bar, alpha) in shapes.dividers {
+        ui.p.fill(bar, 0., c.text.alpha(0.13 * alpha));
+    }
 
     // Highlight the currently selected icon inside Edit mode.
     if open >= 0.99 && ui.st.metric_drag.is_none() {
@@ -864,6 +875,50 @@ pub(crate) fn draw_editor(ui: &mut Ui, area: Rect, edit: &MetricEdit) {
             super::bar::metric_icon(ui, id, r, blend(18., 21.) + lift * 2., 0.);
         }
     }
+}
+
+struct EditorShapes {
+    water: Vec<(Rect, f32)>,
+    dividers: Vec<(Rect, f32)>,
+}
+
+fn editor_shapes(groups: &[Vec<Island>], rects: &[(Island, Rect, f32)], side: f32, open: f32, dragged: Option<Island>) -> EditorShapes {
+    let mut water = Vec::with_capacity(rects.len() * 2);
+    let mut dividers = Vec::new();
+    let base_groups = dragged.map_or_else(|| groups.to_vec(), |src| MetricEdit::without(groups, src));
+    for g in &base_groups {
+        let members: Vec<Rect> = g.iter().filter_map(|&m| rects.iter().find(|&&(id, _, _)| id == m).map(|&(_, r, _)| r)).collect();
+        let mut start = 0;
+        while start < members.len() {
+            let mut end = start;
+            while end + 1 < members.len() && (members[end + 1].cx() - members[end].cx()).abs() < 52. && (members[end + 1].cy() - members[end].cy()).abs() < 4. {
+                end += 1;
+            }
+            let run = &members[start..=end];
+            if run.len() >= 2 {
+                let max_gap = run.windows(2).map(|w| (w[1].cx() - w[0].cx()).abs()).fold(0., f32::max);
+                let u = ((48. - max_gap) / 10.).clamp(0., 1.);
+                if u < 1. {
+                    water.extend(run.iter().map(|&r| (r, open * (1. - u))));
+                }
+                if u > 0. {
+                    let (left, right) = (run[0].x, run.last().unwrap().right());
+                    water.push((rect(left, run[0].y, right - left, side), open * u));
+                    for pair in run.windows(2) {
+                        let x = (pair[0].cx() + pair[1].cx()) * 0.5;
+                        dividers.push((rect(x - 0.5, run[0].cy() - 10., 1., 20.), open * u));
+                    }
+                }
+            } else {
+                water.push((run[0], open));
+            }
+            start = end + 1;
+        }
+    }
+    if let Some(src) = dragged.and_then(|s| rects.iter().find(|&&(id, _, _)| id == s).map(|&(_, r, _)| r)) {
+        water.push((src, open));
+    }
+    EditorShapes { water, dividers }
 }
 
 fn smooth(t: f32) -> f32 {
@@ -979,5 +1034,38 @@ mod tests {
         assert!(joined.iter().find(|(m, _)| *m == Memory).unwrap().1.w > initial[0].1.w);
         b.separate(Cpu);
         assert_eq!(preview_layout(area, &b.metric_groups()), initial);
+    }
+
+    #[test]
+    fn separated_islands_stay_apart_with_a_standalone_drop_gap() {
+        use Island::*;
+        let mut bar = Bar { order: vec![Cpu, Memory, Temperature, Graphics, GpuTemperature, Game], groups: vec![], ..Bar::default() };
+        let edit = MetricEdit::new(&bar, 612., false);
+        let centers = edit.centers();
+        assert_eq!(centers.len(), 6);
+        for pair in centers.windows(2) {
+            assert!(pair[1].1 - pair[0].1 >= 64., "separated centers too close: {} vs {}", pair[0].1, pair[1].1);
+        }
+
+        bar.order = vec![Cpu, Memory, Graphics, Game];
+        bar.groups = vec![vec![Cpu, Memory], vec![Graphics, Game]];
+        let edit = MetricEdit::new(&bar, 612., false);
+        let mem_x = edit.center_of(Memory).unwrap();
+        let gpu_x = edit.center_of(Graphics).unwrap();
+        let game_x = edit.center_of(Game).unwrap();
+        assert!(gpu_x - mem_x > edit.center_of(Memory).unwrap() - edit.center_of(Cpu).unwrap() + 20.);
+        let mid_gap_dx = (mem_x + gpu_x) * 0.5 - game_x;
+        assert_eq!(edit.preview_target(Game, mid_gap_dx, 0.), DropTarget::Standalone { group: 1 });
+
+        bar.groups = vec![vec![Cpu, Memory, Temperature]];
+        bar.order = vec![Cpu, Memory, Temperature, Graphics, Game];
+        let edit = MetricEdit::new(&bar, 612., false);
+        let rects: Vec<_> = edit.centers().into_iter().map(|(id, cx)| (id, rect(306. + cx - 21., 23., 42., 42.), 0.)).collect();
+        let shapes = editor_shapes(&edit.groups, &rects, 42., 1., None);
+        assert_eq!(shapes.water.len(), 3);
+        assert!((shapes.water[0].0.w - (2. * MetricEdit::STEP_IN + 42.)).abs() < 0.01);
+        assert_eq!(shapes.water[1].0.w, 42.);
+        assert_eq!(shapes.water[2].0.w, 42.);
+        assert_eq!(shapes.dividers.len(), 2);
     }
 }

@@ -462,7 +462,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.bar.groups.clear();
             let edit = MetricEdit::new(&st.cfg.bar, 612., false);
             st.metric_edit = Some(edit);
-            st.metric_drag = (name == "performance-merge").then_some(MetricDrag { source: Island::Cpu, dx: 44., dy: -3., over: None });
+            st.metric_drag = (name == "performance-merge").then_some(MetricDrag { source: Island::Cpu, dx: 26., dy: -2., over: None });
             What::Settings(Page::Bar)
         }
         "performance-single" => {

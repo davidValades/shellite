@@ -57,9 +57,9 @@ pub enum DropMotion {
 }
 
 impl MetricEdit {
-    pub const STEP_IN: f32 = 40.;
-    pub const GROUP_GAP: f32 = 34.;
-    pub const MERGE_RADIUS: f32 = 25.;
+    pub const STEP_IN: f32 = 38.;
+    pub const GROUP_GAP: f32 = 70.;
+    pub const MERGE_RADIUS: f32 = 24.;
 
     pub fn new(bar: &smooth_core::config::Bar, width: f32, animate: bool) -> Self {
         let groups: Vec<Vec<Island>> = bar.metric_groups().into_iter().map(|(id, _)| bar.members(id)).collect();
