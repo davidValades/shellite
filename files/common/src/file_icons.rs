@@ -83,7 +83,17 @@ pub fn small_icons() -> isize {
     thread_local! { static IL: Cell<isize> = const { Cell::new(0) }; }
     if IL.get() == 0 {
         let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
-        IL.set(unsafe { SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) } as isize);
+        // Ask for the image list of a generic folder without resolving a drive or its custom icon.
+        IL.set(unsafe { SHGetFileInfoW(w("x").as_ptr(), 0x10, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) } as isize);
     }
     IL.get()
+}
+
+#[test]
+fn generic_folder_returns_the_same_small_image_list_as_an_existing_folder() {
+    let dir = std::env::temp_dir();
+    let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+    let list = unsafe { SHGetFileInfoW(w(&dir.to_string_lossy()).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) };
+    assert_ne!(list, 0);
+    assert_eq!(small_icons(), list as isize);
 }

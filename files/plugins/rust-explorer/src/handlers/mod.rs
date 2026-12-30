@@ -53,7 +53,10 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
         labels::reload(); // before the pane and the tabs are painted
         // desktop mode has no tab bar / address bar: the null handles are harmless to every SendMessage below
         let (mut tab, mut edit) = (0 as HWND, 0 as HWND);
+        let mut first_folder = None;
         if !desk() {
+            // Read while creating the controls. A spare has no command line to read until ahead::wait returns.
+            if !ahead::running() { first_folder = Some(listing::prepare_start(h)); }
             ui::dark_title(h);
             // the chrome (tabs, toolbar, address pill) is one painted window; the address box is a real edit inside its pill
             tab = CreateWindowExW(0, w("RxChrome").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
@@ -92,7 +95,6 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             THUMBS.store(thumbs, Relaxed);
             compact::set(compact_marker().exists());
             ui::checks::load();
-            load_show_hidden();
             ST.with_borrow_mut(|st| st.thumbs = thumbs);
             // the same columns, in the same order, as Explorer's details view
             col(list, 0, ui::name_label(), ui::sc(360));
@@ -136,7 +138,8 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             classic::start(h);
         } else {
             SetTimer(h, 11, 1500, None); // refresh_if_changed
-            listing::start(h);
+            let show = first_folder.unwrap_or_else(|| listing::prepare_start(h));
+            show();
         }
         0
 }

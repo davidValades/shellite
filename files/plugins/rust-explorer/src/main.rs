@@ -153,7 +153,7 @@ fn main() {
     if !bin && !new_window && !desktop && !ahead && single_marker().exists() && startup::hand_over_start() { return; }
     if !bin && !desktop && !ahead && ahead::tell() { return; }
     sh::init();
-    if !bin { pins::import_explorer_once(&pins::known_folders()); }
+    if !bin { pins::import_explorer_once(); }
     unsafe {
         // DPI awareness is declared in the manifest. The screen DPI is just the startup default.
         ui::init_scale();

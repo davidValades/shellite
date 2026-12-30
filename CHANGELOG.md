@@ -7,6 +7,7 @@ those who use Shellite: what they will notice, in plain words.
 
 ### Performance and notifications
 
+- New windows start reading the folder while the file manager builds the view. Preloaded windows pick up changes to the hidden files setting when you open them.
 - The file manager loads thumbnails when you need them and frees their memory when you return to Details view.
 - Minimized windows pause background work and refresh when you restore them. Changes to the contents of an existing file can take up to six seconds to appear in a background window.
 - The bar redraws less often while idle and skips network readings when the network indicator is hidden.

@@ -73,11 +73,15 @@ fn soon<T>(rx: Receiver<T>, wait: std::time::Duration) -> Result<Option<T>, ()> 
     }
 }
 
-/// Runs `work` on a worker: its answer if it comes at once, None if it will be posted as WM_ROWS. Err: no worker.
-pub(crate) fn on_worker<T: Send + 'static>(h: HWND, work: impl FnOnce() -> T + Send + 'static, answer: fn(T) -> Answer) -> Result<Option<T>, ()> {
+fn spawn_worker<T: Send + 'static>(h: HWND, work: impl FnOnce() -> T + Send + 'static, answer: fn(T) -> Answer) -> Result<Receiver<T>, ()> {
     let (hw, (tx, rx)) = (h as isize, sync_channel(0));
     std::thread::Builder::new().spawn(move || hand_over(tx, work(), |v| _ = wm::ROWS.post(hw, answer(v)))).map_err(|_| ())?;
-    soon(rx, WAIT)
+    Ok(rx)
+}
+
+/// Runs `work` on a worker: its answer if it comes at once, None if it will be posted as WM_ROWS. Err: no worker.
+pub(crate) fn on_worker<T: Send + 'static>(h: HWND, work: impl FnOnce() -> T + Send + 'static, answer: fn(T) -> Answer) -> Result<Option<T>, ()> {
+    soon(spawn_worker(h, work, answer)?, WAIT)
 }
 
 /// Goes to `dir` as the user browses. A plain folder is read on a worker; one that takes long leaves the old folder on screen,
@@ -106,17 +110,20 @@ pub(crate) fn go_tab(h: HWND, i: usize, then: impl FnOnce() + 'static) {
     let _ = open(h, To::Tab(i), dir, Box::new(then));
 }
 
-/// Shows the folder the window was started with. Even telling a file from a folder asks the disk, so all of it is done on a
-/// worker: the window is up at once.
-pub(crate) fn start(h: HWND) {
+/// Start reading now, but deliver the rows only once the window can display them. The zero-capacity
+/// channel keeps even a fast answer on the worker until then. Building the window counts towards WAIT.
+pub(crate) fn prepare_start(h: HWND) -> impl FnOnce() {
+    load_show_hidden(); // the setting can change while a preloaded window waits for a folder
     let request = wm::NETWORK_NAV.bump();
+    let started = std::time::Instant::now();
     let work = move || {
         let (dir, pick) = window_target();
         let dir = folder_path::normalize(dir);
         let read = if ui_only(&dir) { Read { dir, seen: None, sort: (0, true), rows: Err(None), gone: false } } else { read(dir) };
         Opened { request, to: To::Start(pick), read }
     };
-    match on_worker(h, work, Answer::Opened) {
+    let pending = spawn_worker(h, work, Answer::Opened);
+    move || match pending.and_then(|rx| soon(rx, WAIT.saturating_sub(started.elapsed()))) {
         Ok(Some(o)) => opened(h, o),
         Ok(None) => { show_loading(h, folder_path::normalize(start_path())); LOADING.set(Some(request)); }
         Err(()) => load(h, window_target().0),
@@ -261,6 +268,15 @@ fn opened(h: HWND, o: Opened) {
         }
     }
     then_of(o.request)();
+}
+
+#[test]
+fn a_slow_folder_is_posted_when_window_creation_used_the_wait_budget() {
+    let (tx, rx) = sync_channel(0);
+    assert_eq!(soon(rx, WAIT.saturating_sub(WAIT)).unwrap(), None);
+    let mut posted = None;
+    hand_over(tx, 7, |v| posted = Some(v));
+    assert_eq!(posted, Some(7));
 }
 
 #[test]

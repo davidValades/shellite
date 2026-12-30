@@ -99,17 +99,19 @@ pub fn load(folders: &[KnownFolder]) -> Vec<PathBuf> {
 /// Fills a missing Quick access list from Windows Explorer's own pinned folders (#1109): Explorer's
 /// pins first, in Explorer's order, then the built-in folders not among them. Runs only while there
 /// is no list file yet, so a list the user already has (and every later edit) stays untouched.
-pub fn import_explorer_once(folders: &[KnownFolder]) {
+pub fn import_explorer_once() {
     let Ok(file) = file() else { return; };
     if file.exists() { return; }
-    let _ = import_explorer(&file, folders);
+    // The pane resolves the known folders itself. Only look them up here for a real import.
+    let imported = crate::explorer_pins::pinned_folders();
+    if imported.is_empty() { return; }
+    let _ = import_explorer(&file, imported, &known_folders());
 }
 
-fn import_explorer(file: &Path, folders: &[KnownFolder]) -> io::Result<()> {
+fn import_explorer(file: &Path, imported: Vec<PathBuf>, folders: &[KnownFolder]) -> io::Result<()> {
     // Another window may have started at the same time; only one of us writes the first list.
     let _guard = EditLock::acquire()?;
     if file.exists() { return Ok(()); }
-    let imported = crate::explorer_pins::pinned_folders();
     let mut paths = Vec::<PathBuf>::new();
     for path in imported {
         let Some(path) = normalize(&path) else { continue };
@@ -233,6 +235,22 @@ mod tests {
     fn folders() -> [KnownFolder; 2] {
         [KnownFolder { path: r"C:\Users\ex\Desktop".into(), label: "Desktop", glyph: "" },
             KnownFolder { path: r"D:\My Pictures".into(), label: "Pictures", glyph: "" }]
+    }
+
+    #[test]
+    fn import_keeps_explorer_order_and_respects_another_windows_saved_list() {
+        let dir = env::temp_dir().join(format!("rx-import-pins-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("pins.txt");
+        let folders = folders();
+        import_explorer(&file, vec![r"E:\Work".into(), r"d:\my pictures".into()], &folders).unwrap();
+        assert_eq!(read(&file, &folders).unwrap(), [PathBuf::from(r"E:\Work"), r"d:\my pictures".into(), folders[0].path.clone()]);
+        // A second process can finish reading Explorer's pins after the first window removed all pins.
+        write_list(&file, &[]).unwrap();
+        import_explorer(&file, vec![r"E:\Other".into()], &folders).unwrap();
+        assert!(read(&file, &folders).unwrap().is_empty());
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

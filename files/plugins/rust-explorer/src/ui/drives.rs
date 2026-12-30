@@ -21,7 +21,7 @@ pub(crate) fn wsl_distros() -> Vec<String> {
     out
 }
 
-pub(crate) struct Drive { pub(crate) root: String, pub(crate) title: String, pub(crate) kind: &'static str, pub(crate) cap: Option<(u64, u64)>, pub(crate) icon: SHSTOCKICONID, pub(crate) sys: i32 } // sys: the row's icon in the system image list (the drive's own, else the stock one), -1 = none
+pub(crate) struct Drive { pub(crate) root: String, pub(crate) title: String, pub(crate) kind: &'static str, pub(crate) cap: Option<(u64, u64)>, pub(crate) icon: SHSTOCKICONID, pub(crate) sys: Option<i32> }
 
 thread_local! {
     pub(crate) static DRIVES: RefCell<Vec<Drive>> = const { RefCell::new(Vec::new()) };
@@ -70,11 +70,7 @@ pub(crate) fn drive_inventory() -> Vec<Drive> {
                 }
             }
             let name = if label.is_empty() { kind } else { &label };
-            // The drive's own icon, as Explorer shows it (Windows logo on the system drive, Google Drive, a stick's autorun icon).
-            // A network drive keeps the stock icon: asking the shell about a dead share can stall the UI.
-            let sys = if icon == SIID_DRIVENET { -1 } else { own_icon(&path) };
-            let sys = if sys >= 0 { sys } else { stock_icon(icon) };
-            drives.push(Drive { root, title: format!("{name} ({letter}:)"), kind, cap, icon, sys });
+            drives.push(Drive { root, title: format!("{name} ({letter}:)"), kind, cap, icon, sys: None });
         }
     }
     drives
@@ -163,15 +159,34 @@ pub(crate) fn stock_icon(id: SHSTOCKICONID) -> i32 {
     if unsafe { SHGetStockIconInfo(id, SHGSI_SYSICONINDEX, &mut info) } >= 0 { info.iSysImageIndex } else { -1 }
 }
 
-/// The icon a drive row shows: its own, else the stock icon of its kind (both looked up once, in drive_inventory).
-pub(crate) fn drive_icon(d: &Drive) -> i32 { d.sys }
+/// Only This PC needs these icons. The sidebar draws glyphs or has its own icon worker.
+/// A mapped drive always uses the stock icon so the shell never has to open a disconnected share.
+fn drive_icon(root: &str, kind: SHSTOCKICONID) -> i32 {
+    if kind != SIID_DRIVENET {
+        let icon = own_icon(&w(root));
+        if icon >= 0 { return icon; }
+    }
+    stock_icon(kind)
+}
 
 pub(crate) use winrust_common::file_icons::small_icons;
 
 pub fn drive_rows() -> Vec<Row> {
-    DRIVES.with_borrow(|drives| drives.iter().map(|d| {
-        Row { display_date: None, name: d.root.clone(), dir: true, size: 0, time: 0, icon: drive_icon(d), thumb: -1, hdr: false, grp: -1 }
-    }).collect())
+    drive_rows_with(drive_icon)
+}
+
+fn drive_rows_with(mut lookup: impl FnMut(&str, SHSTOCKICONID) -> i32) -> Vec<Row> {
+    // Shell calls may pump messages. Release the borrow first and cache only for this inventory.
+    let inventory = INVENTORY.get();
+    let drives: Vec<_> = DRIVES.with_borrow(|v| v.iter().map(|d| (d.root.clone(), d.icon, d.sys)).collect());
+    drives.into_iter().enumerate().map(|(i, (name, kind, sys))| {
+        let icon = sys.unwrap_or_else(|| {
+            let icon = lookup(&name, kind);
+            if inventory == INVENTORY.get() { DRIVES.with_borrow_mut(|v| v[i].sys = Some(icon)); }
+            icon
+        });
+        Row { display_date: None, name, dir: true, size: 0, time: 0, icon, thumb: -1, hdr: false, grp: -1 }
+    }).collect()
 }
 
 /// Title, kind and (free, total) bytes of the drive with root `root`, from the last drive_inventory.
@@ -234,8 +249,20 @@ mod share_title_tests {
 }
 
 #[cfg(test)]
-mod capacity_tests {
+mod drive_tests {
     use super::{Drive, update_capacity};
+
+    #[test]
+    fn this_pc_resolves_icons_once_per_inventory_even_if_a_drive_letter_is_reused() {
+        let replace = || super::set_drives(vec![drive("X:\\", None)]);
+        replace();
+        assert_eq!(super::drive_rows_with(|root, _| { assert_eq!(root, "X:\\"); 7 })[0].icon, 7);
+        assert_eq!(super::drive_rows_with(|_, _| panic!("already cached"))[0].icon, 7);
+        replace();
+        super::drive_rows_with(|_, _| { replace(); 11 }); // a device change while the shell was looking up the icon
+        assert_eq!(super::drive_rows_with(|_, _| 13)[0].icon, 13);
+        super::set_drives(Vec::new());
+    }
 
     #[test]
     fn late_capacity_cannot_replace_the_new_drives_free_space() {
@@ -249,7 +276,7 @@ mod capacity_tests {
     }
 
     fn drive(root: &str, cap: Option<(u64, u64)>) -> Drive {
-        Drive { root: root.into(), title: String::new(), kind: "", cap, icon: 0, sys: -1 }
+        Drive { root: root.into(), title: String::new(), kind: "", cap, icon: 0, sys: None }
     }
 
     #[test]
