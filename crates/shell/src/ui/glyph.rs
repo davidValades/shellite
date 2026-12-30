@@ -29,15 +29,16 @@ impl Glyph {
 
     fn bitmap(self, icon: Icon, frame: usize) -> Rc<smooth_compose::Bitmap> {
         let c = self.color;
+        let bgra = [c.b, c.g, c.r, c.a].map(|v| (v * 255.).round() as u8);
         let mut data = vec![0; SIDE * SIDE * 4];
-        icon.pixels(frame, [c.b, c.g, c.r, c.a].map(|v| (v * 255.).round() as u8), &mut data);
+        icon.pixels(frame, bgra, &mut data);
         smooth_compose::Bitmap::new(SIDE as u32, SIDE as u32, data)
     }
 
     pub fn preview(self, p: &Painter, t: f32, calm: bool) {
         if let Some(icon) = self.artwork() {
             let frame = (t.clamp(0., 1.) * STEPS as f32).round() as usize;
-            p.image(&self.bitmap(icon, frame), self.r.center(self.size, self.size), 0., 1.);
+            p.image_fit(&self.bitmap(icon, frame), self.r.center(self.size, self.size), 1.);
         } else {
             let g = gesture(self.ch);
             self.draw(p, g.pose(g.sample(calm, t, 0.), self.size));
@@ -46,7 +47,10 @@ impl Glyph {
 
     pub fn still(self, p: &Painter) {
         if let Some(icon) = self.artwork() {
-            p.image(&self.bitmap(icon, 0), self.r.center(self.size, self.size), 0., 1.);
+            let c = self.color;
+            let bgra = [c.b, c.g, c.r, c.a].map(|v| (v * 255.).round() as u8);
+            let bmp = p.shared().cached_still((self.ch as u64, bgra), || self.bitmap(icon, 0));
+            p.image_fit(&bmp, self.r.center(self.size, self.size), 1.);
         } else {
             p.icon(self.ch, self.r, self.size, self.color)
         }
@@ -60,7 +64,7 @@ impl Glyph {
             for i in 0..STEPS {
                 let d = self.size * k;
                 let pad = (side - d) / 2.;
-                p.image(&self.bitmap(icon, i + 1), Rect { x: pad, y: pad + i as f32 * side, w: d, h: d }, 0., 1.);
+                p.image_fit(&self.bitmap(icon, i + 1), Rect { x: pad, y: pad + i as f32 * side, w: d, h: d }, 1.);
             }
         })?;
         layer.visual.SetSize(Vector2 { X: side, Y: side })?;

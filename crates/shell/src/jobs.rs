@@ -39,7 +39,7 @@ pub enum Msg {
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     /// Latest completed sensor sample, if any.
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<os::sensors::Reading>),
+    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<os::sensors::Reading>, bool),
     ProgramMemory(Arc<Targets>, Vec<Option<u64>>),
     /// Whether signing in without Explorer could be switched.
     Desktop(Result<(), String>),
@@ -214,8 +214,10 @@ pub enum Processes {
 pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
+    pub network: bool,
     pub cpu_temperature: bool,
     pub graphics: bool,
+    pub gpu_panel: bool,
     pub gpu_temperature: bool,
     pub processes: Option<Processes>,
 }
@@ -225,7 +227,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let (tx, rx) = channel::<StatsAsk>();
     // Driver calls and initial performance-counter discovery can take seconds.
     // Keep at most one pending request and one reply, with no UI timer of their own.
-    let (send, requests) = std::sync::mpsc::sync_channel::<(bool, bool, bool)>(1);
+    let (send, requests) = std::sync::mpsc::sync_channel::<(bool, bool, bool, bool)>(1);
     let (results, receive) = std::sync::mpsc::sync_channel(1);
     thread("sensors", move || {
         let mut sensors = os::sensors::Sensors::default();
@@ -243,8 +245,8 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             } else {
                 requests.recv().ok()
             };
-            let Some((cpu, gpu, temp)) = request else { break };
-            let _ = results.try_send(sensors.sample(cpu, gpu, temp));
+            let Some((cpu, gpu, temp, panel)) = request else { break };
+            let _ = results.try_send(sensors.sample_visible(cpu, gpu, temp, panel));
         }
     });
     let link = link.clone();
@@ -256,9 +258,9 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             }
             let sample = receive.try_recv().ok();
             if ask.cpu_temperature || ask.graphics || ask.gpu_temperature {
-                let _ = send.try_send((ask.cpu_temperature, ask.graphics, ask.gpu_temperature));
+                let _ = send.try_send((ask.cpu_temperature, ask.graphics, ask.gpu_temperature, ask.gpu_panel));
             }
-            let now = s.sample(ask.disks, ask.disk_activity);
+            let now = s.sample_visible(ask.disks, ask.disk_activity, ask.network);
             let list = match ask.processes {
                 Some(Processes::Cpu) => Some(s.top(6, false)),
                 Some(Processes::Memory) => Some(s.top(6, true)),
@@ -276,7 +278,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
                 }
             };
             // Together: every message can wake up the interface.
-            link.send(Msg::Stats(now, list, sample));
+            link.send(Msg::Stats(now, list, sample, ask.network));
         }
     });
     tx
@@ -470,7 +472,8 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         let claude = app.is_some();
         let mut all = vec![];
         if cfg.claude {
-            all.extend(std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)));
+            static CLAUDE: PlanCache = PlanCache::new();
+            all.extend(CLAUDE.get(&f, 0, || Some(usage::claude(&std::fs::read_to_string(&f).ok()?, age(&f)?))));
             all.extend(app.and_then(claude_app));
         }
         let home = cfg.codex.then(codex_home).flatten();
@@ -479,7 +482,8 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             all.extend(codex(home.join("sessions"), codex_since));
         }
         let files = t3_files();
-        let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
+        static PROVIDERS: PlanCache = PlanCache::new();
+        let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| PROVIDERS.get(f, 0, || Some(usage::t3(&std::fs::read_to_string(f).ok()?)))).collect();
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
@@ -540,6 +544,41 @@ fn claude_app(f: Dated) -> Option<Plan> {
     }
     usage::claude_app(&kept.as_ref()?.1, os::util::now())
 }
+// Keep the small parsed result, never a copy of session contents. A missing
+// reading is cacheable, but a failed read or concurrent rewrite is not.
+struct PlanCache(Mutex<Vec<CachedPlan>>);
+struct CachedPlan {
+    path: PathBuf,
+    stamp: (std::time::SystemTime, u64),
+    fallback: i64,
+    plan: Option<Plan>,
+}
+impl PlanCache {
+    const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+    fn get(&self, path: &std::path::Path, fallback: i64, read: impl FnOnce() -> Option<Option<Plan>>) -> Option<Plan> {
+        let stamp = || {
+            let meta = path.metadata().ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        };
+        let Some(before) = stamp() else { return read()? };
+        if let Some(hit) = self.0.lock().unwrap().iter().find(|p| p.path == path && p.stamp == before && p.fallback == fallback) {
+            return hit.plan.clone();
+        }
+        let plan = read()?;
+        if stamp() == Some(before) {
+            let mut entries = self.0.lock().unwrap();
+            entries.retain(|p| p.path != path);
+            if entries.len() == 32 {
+                entries.remove(0);
+            }
+            entries.push(CachedPlan { path: path.into(), stamp: before, fallback, plan: plan.clone() });
+        }
+        plan
+    }
+}
+
 fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")))
 }
@@ -556,14 +595,17 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
     let mut files: Vec<_> = days.take(6).flat_map(|d| newest(&d)).filter_map(|f| Some((age(&f)?, f))).collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
     files.truncate(5);
-    usage::newest_codex(&files, since, |f| {
-        // The limits are repeated all the time, so the end of the file is enough.
-        let mut f = std::fs::File::open(f).ok()?;
-        let len = f.metadata().ok()?.len();
-        f.seek(SeekFrom::Start(len.saturating_sub(512 << 10))).ok()?;
-        let mut b = vec![];
-        f.read_to_end(&mut b).ok()?;
-        Some(b)
+    static SESSIONS: PlanCache = PlanCache::new();
+    usage::newest_codex_plan(&files, since, |f, fallback| {
+        SESSIONS.get(f, fallback, || {
+            // The limits are repeated all the time, so the end of the file is enough.
+            let mut f = std::fs::File::open(f).ok()?;
+            let len = f.metadata().ok()?.len();
+            f.seek(SeekFrom::Start(len.saturating_sub(512 << 10))).ok()?;
+            let mut b = Vec::with_capacity(len.min(512 << 10) as usize);
+            f.take(512 << 10).read_to_end(&mut b).ok()?;
+            Some(usage::codex(&String::from_utf8_lossy(&b), fallback))
+        })
     })
 }
 
@@ -617,4 +659,25 @@ pub fn pawn(link: &Link, installed: bool) -> Option<std::sync::mpsc::SyncSender<
         link.send(Msg::Pawn(run().map(|_| None).map_err(|e| e.to_string())));
     });
     Some(tx)
+}
+
+#[cfg(test)]
+mod plan_cache_tests {
+    use super::*;
+    #[test]
+    fn unchanged_files_reuse_readings_but_changes_and_sign_ins_do_not() {
+        let path = std::env::temp_dir().join(format!("shellite-plan-cache-{}", std::process::id()));
+        std::fs::write(&path, "abc").unwrap();
+        let cache = PlanCache::new();
+        let plan = |seen| Some(Some(Plan { seen, ..Default::default() }));
+        assert!(cache.get(&path, 1, || None).is_none());
+        assert_eq!(cache.get(&path, 1, || plan(1)).unwrap().seen, 1);
+        assert_eq!(cache.get(&path, 1, || panic!("reread unchanged file")).unwrap().seen, 1);
+        assert_eq!(cache.get(&path, 0, || plan(2)).unwrap().seen, 2);
+        std::fs::write(&path, "abcdef").unwrap();
+        assert!(cache.get(&path, 0, || Some(None)).is_none());
+        assert!(cache.get(&path, 0, || panic!("reread empty result")).is_none());
+        std::fs::remove_file(&path).unwrap();
+        assert!(cache.get(&path, 0, || None).is_none());
+    }
 }

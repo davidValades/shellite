@@ -162,8 +162,9 @@ struct Desk {
     count: usize,
     /// For which set of screens they have been put back.
     placed: String,
+    saved: Option<session::Places>,
 }
-thread_local!(static DESK: RefCell<Desk> = const { RefCell::new(Desk { paper: None, icons: None, count: 0, placed: String::new() }) });
+thread_local!(static DESK: RefCell<Desk> = const { RefCell::new(Desk { paper: None, icons: None, count: 0, placed: String::new(), saved: None }) });
 
 fn arrangements() -> std::path::PathBuf {
     util::data_dir().join("desktop.json")
@@ -183,19 +184,34 @@ fn keep_icons() {
     if !steady {
         return;
     }
-    let mut all: session::Arrangements = smooth_core::store::load(&arrangements());
     if !placed {
+        let mut all: session::Arrangements = smooth_core::store::load(&arrangements());
         if let Some(kept) = all.get(&screens) {
             icons.put_back(kept, size);
         }
-        DESK.with_borrow_mut(|d| d.placed = screens);
+        DESK.with_borrow_mut(|d| {
+            d.saved = all.remove(&screens);
+            d.placed = screens;
+        });
         return;
     }
     let now: session::Places = now.into_iter().collect();
-    if all.get(&screens) != Some(&now) {
-        all.insert(screens, now);
-        let _ = smooth_core::store::save(&arrangements(), &all);
+    if DESK.with_borrow(|d| d.saved.as_ref() == Some(&now)) {
+        return;
     }
+    // Merge with the other monitor layouts only on a change. Retry a failed save on the next tick.
+    if let Some(saved) = save_places(&arrangements(), screens, now) {
+        DESK.with_borrow_mut(|d| d.saved = Some(saved));
+    }
+}
+
+fn save_places(path: &std::path::Path, screens: String, now: session::Places) -> Option<session::Places> {
+    let mut all: session::Arrangements = smooth_core::store::load(path);
+    if all.get(&screens) != Some(&now) {
+        all.insert(screens, now.clone());
+        smooth_core::store::save(path, &all).ok()?;
+    }
+    Some(now)
 }
 
 /// One picture across all screens, instead of one on each.
@@ -765,6 +781,20 @@ pub fn startup() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn moving_icons_preserves_the_other_screen_layout() {
+        let path = std::env::temp_dir().join(format!("shellite-places-{}.json", std::process::id()));
+        let first = session::Places::from([("a".into(), (1, 2))]);
+        let moved = session::Places::from([("a".into(), (3, 4))]);
+        save_places(&path, "one".into(), first.clone()).unwrap();
+        save_places(&path, "two".into(), first.clone()).unwrap();
+        assert_eq!(save_places(&path, "one".into(), moved.clone()), Some(moved.clone()));
+        let all: session::Arrangements = smooth_core::store::load(&path);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(all["one"], moved);
+        assert_eq!(all["two"], first);
+    }
+
     #[test]
     fn the_only_file_manager_is_ours() {
         let dir = std::env::temp_dir().join(format!("shellite-beside-{}", std::process::id()));

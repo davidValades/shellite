@@ -36,6 +36,8 @@ pub struct TextStyle {
 
 type Key = (u32, u16, Align, bool, bool);
 
+type StillCache = Vec<((u64, [u8; 4]), Rc<Bitmap>)>;
+
 /// Fonts; the same for every device.
 pub struct Shared {
     dwrite: IDWriteFactory,
@@ -47,6 +49,7 @@ pub struct Shared {
     /// Figures of equal width, so clocks and percentages do not wobble.
     tabular: IDWriteTypography,
     widths: RefCell<Widths>,
+    stills: RefCell<StillCache>,
     /// Texts that did not fit where they were drawn, once somebody asked for them.
     cut: RefCell<Option<std::collections::BTreeSet<String>>>,
 }
@@ -65,6 +68,7 @@ impl Shared {
                 dwrite,
                 tabular,
                 widths: Default::default(),
+                stills: Default::default(),
                 cut: Default::default(),
                 formats: Default::default(),
                 family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())),
@@ -177,7 +181,23 @@ impl Shared {
                 .count()
         }
     }
+    /// Cache small resting glyph bitmaps on the device owner so COM textures
+    /// drop with `Gfx` instead of during process-exit TLS teardown.
+    pub fn cached_still(&self, key: (u64, [u8; 4]), make: impl FnOnce() -> Rc<Bitmap>) -> Rc<Bitmap> {
+        let mut cache = self.stills.borrow_mut();
+        if let Some((_, bmp)) = cache.iter().find(|(k, _)| *k == key) {
+            return bmp.clone();
+        }
+        let bmp = make();
+        if cache.len() >= 96 {
+            cache.drain(..32);
+        }
+        cache.push((key, bmp.clone()));
+        bmp
+    }
 }
+
+type GpuMip = (u64, u8, u32, u32, ID2D1Bitmap1);
 
 /// An image in main memory; uploaded once per device.
 pub struct Bitmap {
@@ -185,14 +205,37 @@ pub struct Bitmap {
     pub h: u32,
     /// Premultiplied BGRA.
     pub bgra: Vec<u8>,
-    gpu: RefCell<Option<(u64, ID2D1Bitmap1)>>,
+    gpu: RefCell<([Option<GpuMip>; 2], usize)>,
 }
 
 impl Bitmap {
     pub fn new(w: u32, h: u32, bgra: Vec<u8>) -> Rc<Bitmap> {
         assert_eq!(bgra.len(), (w * h * 4) as usize);
-        Rc::new(Bitmap { w, h, bgra, gpu: RefCell::new(None) })
+        Rc::new(Bitmap { w, h, bgra, gpu: RefCell::new(([None, None], 0)) })
     }
+}
+
+fn half_box(w: u32, h: u32, src: &[u8]) -> (u32, u32, Vec<u8>) {
+    let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+    let (w, h) = (w as usize, h as usize);
+    let mut out = vec![0u8; (nw * nh * 4) as usize];
+    for y in 0..nh as usize {
+        let dst = &mut out[y * nw as usize * 4..(y + 1) * nw as usize * 4];
+        for (x, px) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            for c in 0..4 {
+                let mut sum = 0u16;
+                let mut count = 0u16;
+                for sy in y * 2..(y * 2 + 2).min(h) {
+                    for sx in x * 2..(x * 2 + 2).min(w) {
+                        sum += src[(sy * w + sx) * 4 + c] as u16;
+                        count += 1;
+                    }
+                }
+                px[c] = ((sum + count / 2) / count) as u8;
+            }
+        }
+    }
+    (nw, nh, out)
 }
 
 pub struct Painter<'a> {
@@ -468,18 +511,29 @@ impl<'a> Painter<'a> {
             self.dc.DrawText(glyph.encode_utf16(&mut buf), &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
-    fn upload(&self, b: &Bitmap) -> Option<ID2D1Bitmap1> {
+    fn upload_mip(&self, b: &Bitmap, px_w: f32, px_h: f32) -> Option<(ID2D1Bitmap1, u32, u32)> {
         let gen = self.gfx.generation();
-        if let Some((g, x)) = b.gpu.borrow().as_ref() {
-            if *g == gen {
-                return Some(x.clone());
-            }
+        let (mut level, mut mw, mut mh) = (0u8, b.w, b.h);
+        while level < 4 && mw >= 4 && mh >= 4 && mw.div_ceil(2) as f32 >= px_w && mh.div_ceil(2) as f32 >= px_h {
+            level += 1;
+            mw = mw.div_ceil(2);
+            mh = mh.div_ceil(2);
         }
+        if let Some((_, _, w, h, x)) = b.gpu.borrow().0.iter().flatten().find(|(g, l, _, _, _)| *g == gen && *l == level) {
+            return Some((x.clone(), *w, *h));
+        }
+        let mut owned = Vec::new();
+        let (mut cw, mut ch) = (b.w, b.h);
+        for step in 0..level {
+            let src = if step == 0 { b.bgra.as_slice() } else { owned.as_slice() };
+            (cw, ch, owned) = half_box(cw, ch, src);
+        }
+        let pixels = if level == 0 { b.bgra.as_slice() } else { owned.as_slice() };
         let made = unsafe {
             self.dc.CreateBitmap(
-                D2D_SIZE_U { width: b.w, height: b.h },
-                Some(b.bgra.as_ptr() as _),
-                b.w * 4,
+                D2D_SIZE_U { width: cw, height: ch },
+                Some(pixels.as_ptr() as _),
+                cw * 4,
                 &D2D1_BITMAP_PROPERTIES1 {
                     pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
                     dpiX: 96.0,
@@ -489,20 +543,23 @@ impl<'a> Painter<'a> {
             )
         }
         .ok()?;
-        *b.gpu.borrow_mut() = Some((gen, made.clone()));
-        Some(made)
+        let mut slots = b.gpu.borrow_mut();
+        let idx = slots.1;
+        slots.0[idx] = Some((gen, level, cw, ch, made.clone()));
+        slots.1 = idx ^ 1;
+        Some((made, cw, ch))
     }
     /// The image covering `a` (cropped, never stretched), with rounded corners.
     pub fn image(&self, b: &Bitmap, a: Rect, radius: f32, opacity: f32) {
         if !self.sees(a) {
             return;
         }
-        let Some(img) = self.upload(b) else { return };
-        let k = (a.w / b.w as f32).max(a.h / b.h as f32);
-        let (w, h) = (b.w as f32 * k, b.h as f32 * k);
-        let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: a.cx() - w / 2.0, M32: a.cy() - h / 2.0 };
+        let k0 = (a.w / b.w as f32).max(a.h / b.h as f32);
+        let Some((img, _, _)) = self.upload_mip(b, b.w as f32 * k0 * self.scale, b.h as f32 * k0 * self.scale) else { return };
+        let (w, h) = (b.w as f32 * k0, b.h as f32 * k0);
+        let m = Matrix3x2 { M11: k0, M12: 0.0, M21: 0.0, M22: k0, M31: a.cx() - w / 2.0, M32: a.cy() - h / 2.0 };
         unsafe {
-            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
             let bp = D2D1_BRUSH_PROPERTIES { opacity, transform: m };
             if let Ok(br) = self.dc.CreateBitmapBrush(&img, Some(&props), Some(&bp)) {
                 self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: radius, radiusY: radius }, &br);
@@ -514,10 +571,11 @@ impl<'a> Painter<'a> {
         if !self.sees(a) {
             return;
         }
-        let Some(img) = self.upload(b) else { return };
         let k = (a.w / b.w as f32).min(a.h / b.h as f32);
-        let to = r(a.center(b.w as f32 * k, b.h as f32 * k));
-        unsafe { self.dc.DrawBitmap(&img, Some(&to), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
+        let (dw, dh) = (b.w as f32 * k, b.h as f32 * k);
+        let Some((img, _, _)) = self.upload_mip(b, dw * self.scale, dh * self.scale) else { return };
+        let to = r(a.center(dw, dh));
+        unsafe { self.dc.DrawBitmap(&img, Some(&to), opacity, D2D1_INTERPOLATION_MODE_LINEAR, None, None) }
     }
     /// Draw inside `r` as if it were a painter of its own.
     pub fn inner(&mut self, r: Rect, draw: impl FnOnce(&mut Painter)) {
@@ -544,8 +602,8 @@ impl<'a> Painter<'a> {
     }
     /// Black pixels of a rounded, blurred box: the shadow texture.
     pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
-        let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(None) };
-        if let Some(img) = self.upload(&b) {
+        let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(([None, None], 0)) };
+        if let Some((img, _, _)) = self.upload_mip(&b, w as f32, h as f32) {
             unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale))), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
         }
     }
@@ -556,5 +614,22 @@ impl Drop for Painter<'_> {
         while !self.clips.is_empty() {
             self.unclip();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::half_box;
+
+    #[test]
+    fn half_box_keeps_odd_edges() {
+        let src = [
+            0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, //
+            12, 12, 12, 12, 16, 16, 16, 16, 20, 20, 20, 20, //
+            24, 24, 24, 24, 28, 28, 28, 28, 32, 32, 32, 32,
+        ];
+        let (w, h, out) = half_box(3, 3, &src);
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(out, [8, 8, 8, 8, 14, 14, 14, 14, 26, 26, 26, 26, 32, 32, 32, 32]);
     }
 }

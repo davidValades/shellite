@@ -3,6 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.1
+
+### Performance and notifications
+
+- The file manager loads thumbnails when you need them and frees their memory when you return to Details view.
+- Minimized windows pause background work and refresh when you restore them. Changes to the contents of an existing file can take up to six seconds to appear in a background window.
+- The bar redraws less often while idle and skips network readings when the network indicator is hidden.
+- If the Windows notification database is unavailable, the notification count can take up to six seconds to update. Opening the panel requests a fresh count immediately.
+- Shellite packs icons, animations and translations more tightly to make the download smaller.
+
 ## 0.3.0
 
 ### Performance islands

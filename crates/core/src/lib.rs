@@ -28,7 +28,7 @@ pub mod tray_menu;
 pub mod usage;
 pub mod widgets;
 
-pub use smooth_shapes::{color, geom, rect, Rect};
+pub use smooth_shapes::{color, geom, pack, rect, Rect};
 
 /// The one place the product name lives.
 pub const APP: &str = "Shellite";

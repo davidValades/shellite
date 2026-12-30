@@ -188,15 +188,20 @@ pub fn claude(json: &str, seen: i64) -> Option<Plan> {
 /// Session files arrive in descending modification order. A later write can be
 /// unrelated to limits, so compare the readings themselves until no newer one can fit.
 pub fn newest_codex<T>(files: &[(i64, T)], signed_in: Option<i64>, read: impl Fn(&T) -> Option<Vec<u8>>) -> Option<Plan> {
+    newest_codex_plan(files, signed_in, |file, fallback| codex(&String::from_utf8_lossy(&read(file)?), fallback))
+}
+
+/// Also used by the desktop worker with cached, parsed readings. Account and
+/// freshness checks still run on every refresh, including cache hits.
+pub fn newest_codex_plan<T>(files: &[(i64, T)], signed_in: Option<i64>, read: impl Fn(&T, i64) -> Option<Plan>) -> Option<Plan> {
     let mut best: Option<Plan> = None;
     for (at, file) in files {
         if signed_in.is_some_and(|t| *at <= t) || best.as_ref().is_some_and(|p| p.seen >= *at) {
             break;
         }
-        let Some(bytes) = read(file) else { continue };
         // File timestamps alone cannot establish which side of a sign-in a reading belongs to.
         let fallback = if signed_in.is_some() { 0 } else { *at };
-        let Some(plan) = codex(&String::from_utf8_lossy(&bytes), fallback) else { continue };
+        let Some(plan) = read(file, fallback) else { continue };
         if signed_in.is_some_and(|t| plan.seen <= t) {
             continue;
         }

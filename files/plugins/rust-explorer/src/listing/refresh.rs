@@ -17,7 +17,6 @@ pub(crate) struct Changed { view: View, now: Option<SystemTime>, rows: Vec<Row>,
 
 thread_local! {
     static LAST_NETWORK_SCAN: Cell<Option<Instant>> = const { Cell::new(None) };
-    static LAST_LOOK: Cell<Option<Instant>> = const { Cell::new(None) }; // when the local folder was last read for files changed in place
     static SHOWN: Cell<(u32, u64)> = const { Cell::new((0, 0)) }; // the listing and the `print` its rows were compared with last
 }
 static LOOK_MS: AtomicU32 = AtomicU32::new(0); // how long reading the folder took then
@@ -56,22 +55,38 @@ pub(super) fn gone(dir: &Path) -> bool {
 }
 
 /// A local poll job dispatched to the single reusable poll worker so timer 11 does not spawn a new OS thread every 1.5s.
-struct LocalPoll { _guard: ScanGuard<'static>, view: View, look: bool, shown: (u32, u64), hw: isize, seen: Option<SystemTime> }
+struct LocalPoll { _guard: ScanGuard<'static>, view: View, foreground: bool, shown: (u32, u64), hw: isize, seen: Option<SystemTime> }
 
-fn run_local_poll(job: LocalPoll) {
-    let LocalPoll { _guard, view, look, shown, hw, seen } = job;
+// Only slow down full scans after an unchanged fingerprint. The directory timestamp is
+// still checked every tick, including in background windows (create, delete, rename).
+#[derive(Default)]
+struct FileChecks { last: Option<(u32, Instant, bool)> }
+
+impl FileChecks {
+    fn due(&self, era: u32, foreground: bool, now: Instant, took_ms: u32) -> bool {
+        let Some((previous, last, unchanged)) = self.last else { return true };
+        if previous != era { return true; }
+        if unchanged && !foreground && now.duration_since(last) < Duration::from_secs(6) { return false; }
+        look_due(Some(last), now, took_ms)
+    }
+}
+
+fn run_local_poll(job: LocalPoll, checks: &mut FileChecks) {
+    let LocalPoll { _guard, view, foreground, shown, hw, seen } = job;
     if !wm::LISTING.is_live(view.era) { return; }
     let start = Instant::now();
     let now = changed_at(&view.dir);
-    if now.is_some() && now == seen && !look { return; }
+    if now.is_some() && now == seen && !checks.due(view.era, foreground, start, LOOK_MS.load(Relaxed)) { return; }
     let updates = !desk() && now.is_some() && now == seen;
     if updates {
         if shown.0 == view.era && file_print(&view.dir, None) == Some(shown.1) {
+            checks.last = Some((view.era, start, true));
             LOOK_MS.store(start.elapsed().as_millis() as u32, Relaxed);
             return;
         }
         let mut rows = Vec::new();
         let Some(print) = file_print(&view.dir, Some(&mut rows)) else { return };
+        checks.last = Some((view.era, start, false));
         LOOK_MS.store(start.elapsed().as_millis() as u32, Relaxed);
         if wm::LISTING.is_live(view.era) {
             let _ = wm::ROWS.post(hw, Answer::Changed(Changed { view, now, rows, network: false, in_place: Some(print) }));
@@ -101,7 +116,8 @@ fn send_local_poll(job: LocalPoll) {
     if slot.is_none() {
         let (tx, rx) = sync_channel::<LocalPoll>(1);
         if std::thread::Builder::new().name("local-poll".into()).spawn(move || {
-            while let Ok(job) = rx.recv() { run_local_poll(job); }
+            let mut checks = FileChecks::default();
+            while let Ok(job) = rx.recv() { run_local_poll(job, &mut checks); }
         }).is_ok() { *slot = Some(tx); }
     }
     if let Some(tx) = slot.as_ref() && matches!(tx.try_send(job), Err(TrySendError::Disconnected(_))) {
@@ -155,14 +171,15 @@ pub(crate) unsafe fn refresh_if_changed(h: HWND) { unsafe {
     // a running copy / move / delete already owns the disks and reloads the list when it posts WM_JOB
     if RENAMING.load(Relaxed) || jobs::busy() || super::loading() { return; }
     let dir = cur_dir();
-    if IsIconic(h) == 0 && IsWindowVisible(h) != 0 { ask_capacity(h); }
+    if IsIconic(h) != 0 || IsWindowVisible(h) == 0 { return; }
+    ask_capacity(h);
     if ui::searching() || no_folder(&dir) || sh::is_portable(&dir) || unc_server(&dir).is_some() { return; }
     let Some(network) = network_path(&dir, ui::known_local_drive) else { return; };
     let now = Instant::now();
     if network && !network_due(LAST_NETWORK_SCAN.get(), now) { return; }
     let zip = in_zip();
     if !network && zip { return; }
-    if !network && IsIconic(h) == 0 { super::size_watch::refresh(h, &dir); }
+    if !network { super::size_watch::refresh(h, &dir); }
     let Some(guard) = ScanGuard::claim(if network { &NETWORK_BUSY } else { &LOCAL_BUSY }) else { return; };
     if network {
         LAST_NETWORK_SCAN.set(Some(now));
@@ -170,13 +187,12 @@ pub(crate) unsafe fn refresh_if_changed(h: HWND) { unsafe {
         ABSORB_POLLS.set(0);
         SEEN_CHANGE.set(None);
     }
-    let look = !network && IsIconic(h) == 0 && look_due(LAST_LOOK.get(), now, LOOK_MS.load(Relaxed));
-    if look { LAST_LOOK.set(Some(now)); }
     let shown = SHOWN.get();
     let view = View { era: wm::LISTING.current(), dir, sort: sorted_by() };
     let (hw, seen) = (h as isize, SEEN_CHANGE.get());
     if !network {
-        send_local_poll(LocalPoll { _guard: guard, view, look, shown, hw, seen });
+        let foreground = GetForegroundWindow() == h;
+        send_local_poll(LocalPoll { _guard: guard, view, foreground, shown, hw, seen });
         return;
     }
     let _ = std::thread::Builder::new().spawn(move || {
@@ -343,6 +359,24 @@ mod tests {
         assert!(gone(&dir) && gone(&dir.join("inside")));
         let free = ('D'..='Z').rev().map(|d| PathBuf::from(format!(r"{d}:\"))).find(|root| !root.exists());
         if let Some(root) = free { assert!(!gone(&root) && !gone(&root.join("dir"))); }
+    }
+
+    #[test]
+    fn only_a_quiet_background_listing_skips_file_checks() {
+        let start = Instant::now();
+        let tick = start + Duration::from_millis(1500);
+        let mut checks = FileChecks::default();
+        assert!(checks.due(1, false, tick, 0));
+        checks.last = Some((1, start, true));
+        for ms in [1500, 3000, 4500] {
+            assert!(!checks.due(1, false, start + Duration::from_millis(ms), 0));
+        }
+        assert!(checks.due(1, false, start + Duration::from_secs(6), 0));
+        assert!(checks.due(1, true, tick, 0));
+        assert!(checks.due(2, false, tick, 9000));
+        assert!(!checks.due(1, false, start + Duration::from_secs(6), 100));
+        checks.last = Some((1, start, false));
+        assert!(checks.due(1, false, tick, 0));
     }
 
     #[test]

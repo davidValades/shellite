@@ -91,7 +91,7 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
 /// The mark of the app: a window under the shell of a crab.
 pub fn mark(ui: &Ui, r: Rect) {
     const SIDE: u32 = 96;
-    let m = MARK.with_borrow_mut(|m| m.get_or_insert_with(|| Bitmap::new(SIDE, SIDE, include_bytes!("../../res/mark.bgra").to_vec())).clone());
+    let m = MARK.with_borrow_mut(|m| m.get_or_insert_with(|| Bitmap::new(SIDE, SIDE, smooth_core::pack::inflate(include_bytes!(concat!(env!("OUT_DIR"), "/mark.z"))).unwrap())).clone());
     ui.p.image_fit(&m, r, 1.0);
 }
 thread_local!(static MARK: RefCell<Option<Rc<Bitmap>>> = const { RefCell::new(None) });

@@ -46,6 +46,8 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     if it.mask & LVIF_IMAGE != 0 && *thumbs && !drives && !viewmode::compact_icon() {
                         let no_thumbs = icons_only::on();
                         if !no_thumbs {
+                            static LOADERS: std::sync::Once = std::sync::Once::new();
+                            LOADERS.call_once(|| sh::start_thumbs(h as isize));
                             if r.thumb < 0 { look_soon(list, i); }
                             ask_picture(dir, r, i);
                         }

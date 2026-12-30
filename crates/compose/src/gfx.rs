@@ -17,12 +17,12 @@ use windows::UI::Composition::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
 pub struct Gfx {
+    pub shared: Rc<Shared>,
     pub compositor: Compositor,
     pub factory: ID2D1Factory1,
     device: RefCell<ID2D1Device>,
     d3d: RefCell<ID3D11Device>,
     surfaces: CompositionGraphicsDevice,
-    pub shared: Rc<Shared>,
     /// Bumped when the graphics device is replaced; every surface must be painted again.
     generation: Cell<u64>,
 }

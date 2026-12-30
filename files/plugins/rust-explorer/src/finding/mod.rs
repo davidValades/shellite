@@ -216,7 +216,7 @@ pub(super) fn reset_thumbs() {
     crate::desk_thumbs::reset(); // desktop pictures belong to the old listing too
     let (himl, ghiml) = ST.with_borrow(|st| (st.himl, st.ghiml));
     unsafe {
-        ImageList_Remove(himl as _, -1);
+        if himl != 0 { ImageList_Remove(himl as _, -1); }
         if ghiml != 0 { ImageList_Remove(ghiml as _, -1); }
     }
     listing::pictures::forget();

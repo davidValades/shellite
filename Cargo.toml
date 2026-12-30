@@ -5,7 +5,7 @@ members = ["crates/*"]
 exclude = ["files"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.90"
 license = "GPL-3.0-only"
@@ -58,7 +58,7 @@ features = [
 [profile.release]
 lto = "fat"
 codegen-units = 1
-opt-level = "s"
+opt-level = "z"
 panic = "unwind"
 strip = true
 

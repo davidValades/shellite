@@ -1,6 +1,7 @@
 // Design sources. t=0 is the resting glyph. Positive t runs through one gesture.
 import { Resvg } from "@resvg/resvg-js";
 import { svgPathProperties } from "svg-path-properties";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { writeFileSync } from "node:fs";
 const icons = new Map();
 function add(id, name, draw) {
@@ -1162,26 +1163,13 @@ add(125, "Thermometer", (t) => {
 });
 
 const out = new URL("../../crates/motion/src/", import.meta.url);
-// Zero runs cover most of a mask. Alternate skips and nonzero spans.
-// Store absolute offsets so a one-shot gesture never scans other icons.
-function pack(data) {
-  const bytes = [];
-  for (let i = 0; i < data.length;) {
-    const first = i;
-    while (i < data.length && data[i] === 0 && i - first < 255) i++;
-    bytes.push(i - first);
-    const start = i;
-    while (i < data.length && data[i] !== 0 && i - start < 255) i++;
-    bytes.push(i - start, ...data.subarray(start, i));
-  }
-  return Buffer.from(bytes);
-}
-const frames = [],
-  index = [],
-  seen = new Map();
-let offset = icons.size * 19 * 4;
+// Block zero contains the 125 resting masks. Each other block is one
+// independently seekable gesture. Neighbouring frames share the dictionary.
+const stills = [];
+const gestures = [];
 if (icons.size !== 125) throw Error("Missing artwork");
 for (let id = 1; id <= icons.size; id++) {
+  const frames = [];
   const { name, draw } = icons.get(id);
   for (let f = 0; f <= 18; f++) {
     let art = draw(f / 18);
@@ -1198,17 +1186,21 @@ for (let id = 1; id <= icons.size; id++) {
     const data = Buffer.alloc(800);
     for (let j = 0; j < 800; j++) data[j] = (pixels[j * 8] & 240) | (pixels[j * 8 + 4] >> 4);
     if (!f && !data.some(Boolean)) throw Error("Empty " + name);
-    const key = data.toString("base64");
-    if (!seen.has(key)) {
-      const packed = pack(data);
-      seen.set(key, offset);
-      frames.push(packed);
-      offset += packed.length;
-    }
-    index.push(seen.get(key));
+    (f ? frames : stills).push(data);
   }
+  gestures.push(Buffer.concat(frames));
 }
-const offsets = Buffer.alloc(index.length * 4);
-index.forEach((v, i) => offsets.writeUInt32LE(v, i * 4));
-writeFileSync(new URL("icons.bin", out), Buffer.concat([offsets, ...frames]));
-console.log(icons.size, frames.length);
+const blocks = [Buffer.concat(stills), ...gestures].map((data) => {
+  const packed = deflateRawSync(data, { level: 9 });
+  if (!inflateRawSync(packed).equals(data)) throw Error("Icon round trip failed");
+  return packed;
+});
+const offsets = Buffer.alloc((blocks.length + 1) * 4);
+let offset = offsets.length;
+blocks.forEach((block, i) => {
+  offsets.writeUInt32LE(offset, i * 4);
+  offset += block.length;
+});
+offsets.writeUInt32LE(offset, blocks.length * 4);
+writeFileSync(new URL("icons.bin", out), Buffer.concat([offsets, ...blocks]));
+console.log(icons.size, offset);

@@ -142,12 +142,6 @@ fn list(v: &'static str) -> Vec<&'static str> {
     v.split('|').map(str::trim).collect()
 }
 
-/// The `key = value` lines that begin with `@`, or the others.
-fn lines(source: &'static str, head: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
-    let lines = source.lines().skip_while(move |l| !head && l.starts_with('@')).take_while(move |l| !head || l.starts_with('@'));
-    lines.filter_map(|l| l.trim_start_matches('@').split_once(" = ")).map(|(k, v)| (k, v.trim()))
-}
-
 impl Head {
     fn parse(source: &'static str) -> Head {
         let mut c = Head {
@@ -165,7 +159,7 @@ impl Head {
             units: vec![],
             words: Words::default(),
         };
-        for (key, value) in lines(source, true) {
+        for (key, value) in source.lines().filter_map(|line| line.strip_prefix('@')?.split_once(" = ")).map(|(k, v)| (k, v.trim())) {
             match key {
                 "name" => c.name = value,
                 "tags" => c.tags = list(value),
@@ -200,7 +194,9 @@ impl Head {
 }
 impl Texts {
     fn parse(source: &'static str) -> Texts {
-        let (forms, one): (Vec<_>, Vec<_>) = lines(source, false).partition(|(k, _)| k.contains('|'));
+        static KEYS: OnceLock<String> = OnceLock::new();
+        let keys = KEYS.get_or_init(|| String::from_utf8(smooth_shapes::pack::inflate(include_bytes!(concat!(env!("OUT_DIR"), "/keys.deflate"))).unwrap()).unwrap());
+        let (forms, one): (Vec<_>, Vec<_>) = keys.lines().zip(source.lines().map(str::trim)).partition(|(k, _)| k.contains('|'));
         Texts { one: one.into_iter().collect(), forms: forms.into_iter().map(|(k, v)| (k, list(v))).collect() }
     }
 }
@@ -208,20 +204,25 @@ impl Texts {
 pub struct Locale {
     /// What the settings file and `--render` call it, such as `pl`.
     pub code: &'static str,
-    source: &'static str,
+    header: &'static str,
+    compressed: &'static [u8],
+    body: OnceLock<String>,
     /// Read when they are needed: of most languages that is only the head, to find the one Windows is in.
     head: OnceLock<Head>,
     texts: OnceLock<Texts>,
 }
 impl Locale {
-    const fn new(code: &'static str, source: &'static str) -> Locale {
-        Locale { code, source, head: OnceLock::new(), texts: OnceLock::new() }
+    const fn new(code: &'static str, header: &'static str, compressed: &'static [u8]) -> Locale {
+        Locale { code, header, compressed, body: OnceLock::new(), head: OnceLock::new(), texts: OnceLock::new() }
     }
     fn head(&self) -> &Head {
-        self.head.get_or_init(|| Head::parse(self.source))
+        self.head.get_or_init(|| Head::parse(self.header))
     }
-    fn texts(&self) -> &Texts {
-        self.texts.get_or_init(|| Texts::parse(self.source))
+    fn body(&self) -> &str {
+        self.body.get_or_init(|| String::from_utf8(smooth_shapes::pack::inflate(self.compressed).unwrap()).unwrap())
+    }
+    fn texts(&'static self) -> &'static Texts {
+        self.texts.get_or_init(|| Texts::parse(self.body()))
     }
     pub fn words(&self) -> &Words {
         &self.head().words
@@ -234,7 +235,11 @@ impl Locale {
 
 macro_rules! languages {
     ($($code:literal)*) => {
-        static LOCALES: [Locale; [$($code),*].len()] = [$(Locale::new($code, include_str!(concat!("lang/", $code, ".txt")))),*];
+        static LOCALES: [Locale; [$($code),*].len()] = [$(Locale::new(
+            $code, include_str!(concat!(env!("OUT_DIR"), "/", $code, ".head")), include_bytes!(concat!(env!("OUT_DIR"), "/", $code, ".deflate"))
+        )),*];
+        #[cfg(test)]
+        static ORIGINAL: &[&str] = &[$(include_str!(concat!("lang/", $code, ".txt"))),*];
     };
 }
 // English first, then by name. A new language is added here and gets its file in `lang/`.
@@ -484,17 +489,19 @@ mod tests {
             assert!(w.short.iter().all(|s| w.days.iter().any(|d| d.contains(s))) && w.at.iter().all(|a| w.joiners.contains(a)), "{}: @add_short or @add_at", l.code);
         }
         let first = find("pl").unwrap().texts();
-        for l in LOCALES.iter().skip(1) {
+        for (l, original) in LOCALES.iter().zip(ORIGINAL).skip(1) {
             let c = l.texts();
             let mut lines = HashSet::new();
-            for line in l.source.lines().filter(|l| !l.starts_with('@')) {
+            for line in original.lines().filter(|l| !l.starts_with('@')) {
                 let (key, value) = line.split_once(" = ").expect("invalid translation entry");
                 assert!(lines.insert(key), "{}: duplicate key: {key}", l.code);
                 assert!(!value.trim().is_empty(), "{}: empty translation: {key}", l.code);
                 if key.contains('|') {
+                    assert_eq!(c.forms[key], list(value));
                     assert_eq!(c.forms[key].len(), l.head().rule.forms(), "{}: forms of {key}", l.code);
                     assert!(c.forms[key].iter().all(|f| !f.is_empty()), "{}: empty form of {key}", l.code);
                 } else {
+                    assert_eq!(c.one[key], value.trim());
                     assert_eq!(key.matches("{}").count(), value.matches("{}").count(), "{}: placeholders: {key}", l.code);
                 }
             }

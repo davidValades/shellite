@@ -1,11 +1,26 @@
 //! Gives the program its icon, its manifest and what Explorer says about it.
+#[path = "../shapes/src/deflate.rs"]
+mod deflate;
+#[path = "../shapes/src/pack.rs"]
+mod pack;
+
+fn store(name: &str, data: &[u8]) {
+    let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let bytes = deflate::deflate(data);
+    assert_eq!(pack::inflate(&bytes).as_deref(), Some(data));
+    std::fs::write(dir.join(name), bytes).unwrap();
+}
+
 fn main() {
+    println!("cargo:rerun-if-changed=../shapes/src/deflate.rs");
+    println!("cargo:rerun-if-changed=../shapes/src/pack.rs");
+    store("mark.z", include_bytes!("res/mark.bgra"));
     println!("cargo:rerun-if-env-changed=SHELLITE_TEMPERATURE_EXE");
     println!("cargo:rustc-check-cfg=cfg(temperature_package)");
     if let Some(path) = std::env::var_os("SHELLITE_TEMPERATURE_EXE") {
         let path = std::fs::canonicalize(path).expect("build shellite-temperature first");
         println!("cargo:rerun-if-changed={}", path.display());
-        println!("cargo:rustc-env=SHELLITE_TEMPERATURE_EXE={}", path.display());
+        store("reader.z", &std::fs::read(path).unwrap());
         println!("cargo:rustc-cfg=temperature_package");
     }
     println!("cargo:rerun-if-changed=res");
