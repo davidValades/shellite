@@ -204,7 +204,7 @@ unsafe fn targets_in(items: &IShellItemArray) -> Result<Vec<shellite_ahead::rout
 fn a_shortcut_shows_its_file_in_the_folder() {
     use shellite_ahead::route::Route;
     unsafe { OleInitialize(None).unwrap() };
-    let dir = std::env::temp_dir().join(format!("shellite-target-{}", std::process::id()));
+    let dir = crate::util::long_temp().join(format!("shellite-target-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (file, gone) = (dir.join("a, b.txt"), dir.join("gone.txt"));
     for f in [&file, &gone] {

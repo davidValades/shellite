@@ -1124,7 +1124,7 @@ mod tests {
     #[test]
     fn native_files_on_private_desktop() {
         let name = format!("ShelliteFiles-{}", std::process::id());
-        let dir = std::env::temp_dir().join(&name);
+        let dir = crate::util::long_temp().join(&name);
         fs::create_dir(&dir).unwrap();
         let path = dir.clone();
         let result = std::thread::spawn(move || unsafe {

@@ -447,6 +447,13 @@ pub fn give_back() {
     }
 }
 
+/// The temporary folder by its long name, the one Windows answers with. `TEMP` may hold a short one, as on GitHub.
+#[cfg(test)]
+pub(crate) fn long_temp() -> std::path::PathBuf {
+    let full = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    full.to_string_lossy().trim_start_matches(r"\\?\").into()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

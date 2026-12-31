@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn watch_recovers_a_missing_parent_and_ignores_siblings() {
-        let root = std::env::temp_dir().join(format!("ShelliteRoots-{}", std::process::id()));
+        let root = crate::util::long_temp().join(format!("ShelliteRoots-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let desktop = root.join("Cloud").join("Desktop");
         let wake = unsafe { Owned::new(CreateEventW(None, false, false, None).unwrap()) };

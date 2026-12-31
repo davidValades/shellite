@@ -120,7 +120,7 @@ fn files_between_processes() {
     });
     let owner = target.map_or_else(std::process::id, |(pid, _)| pid);
     let name = format!("ShelliteTransfer-{owner}");
-    let dir = std::env::temp_dir().join(&name);
+    let dir = crate::util::long_temp().join(&name);
     let name = HSTRING::from(name);
     unsafe {
         if let Some((_, token)) = target {

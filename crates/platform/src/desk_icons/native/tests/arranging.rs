@@ -79,7 +79,7 @@ fn menu_lines(m: HMENU) -> Vec<(String, u32, HMENU)> {
 #[test]
 fn arranging_on_private_desktop() {
     let id = format!("ShelliteArrange-{}", std::process::id());
-    let base = std::env::temp_dir().join(&id);
+    let base = crate::util::long_temp().join(&id);
     fs::create_dir(&base).unwrap();
     let path = base.clone();
     let result = std::thread::spawn(move || unsafe {
