@@ -10,7 +10,7 @@
 
 <p align="center">Versión en desarrollo · 25 segundos · <a href="docs/images/dark.jpg">Imagen fija</a> · <a href="docs/demo/README.md">Cómo se hizo</a></p>
 
-> **Estado: 0.2, un experimento.** De momento lo usa una sola persona a diario.
+> **Estado: 0.3.7, un experimento.** De momento lo usa una sola persona a diario.
 > Arranca junto a Explorer. Prescindir de Explorer es un ajuste, y viene apagado.
 > Los programas aún no están firmados ([política de firma](docs/CODE-SIGNING.md), en inglés). Windows Defender ha parado uno mientras ocupaba el sitio de Explorer.
 
