@@ -10,7 +10,7 @@
 
 <p align="center">Development preview · 25 seconds · <a href="docs/images/dark.jpg">Still image</a> · <a href="docs/demo/README.md">How it was made</a></p>
 
-> **State: 0.3.7, an experiment.** It is one person's daily computer so far. Expect rough edges.
+> **State: 0.3.8, an experiment.** It is one person's daily computer so far. Expect rough edges.
 > It starts next to Explorer. Doing without Explorer is a switch, and it is off.
 > The programs are not signed yet ([code signing policy](docs/CODE-SIGNING.md)). Windows Defender has stopped one while it took the place of Explorer.
 
@@ -111,6 +111,21 @@ Type a name, press **Enter** and confirm, or cancel with **Esc**. The current br
 > Projects somewhere else? Set the environment variable `SHELLITE_REPOS` to their folder.
 
 ## Measured
+
+### 0.3.8 in place of Explorer, at rest
+
+The whole session on 31 December 2026, first with Shellite 0.3.8 as the shell and then with Windows Explorer. Medians of five series of 60 seconds without touching the computer. Lower is better.
+
+| Measure | Shellite | Explorer |
+| --- | ---: | ---: |
+| Resident private memory, the shell alone | **47 MB** | 109 MB |
+| Resident private memory, with Start, Search and Widgets of Windows | **258 MB** | 317 MB |
+| CPU of the shell alone, of one core | 0.15% | **0.08%** |
+| Disk reads and writes of the shell alone | 0 | 0 |
+| Processes of the shell alone | 7 | **2** |
+
+The CPU figures vary more between series than they differ from each other. Other programs kept the computer at about 11% in both halves, so it was not fully idle. It is one computer, David's.
+The Windows parts for Start, Search and Widgets stay in memory without Explorer, too. That is why the whole saves about 59 MB and not more.
 
 ### 0.3.7 “Optimium” vs Explorer
 
@@ -254,7 +269,7 @@ copy files\target\release\rust-explorer.exe target\release\shellite-files.exe
 
 ## Privacy
 
-No telemetry and no account. A few times a day Shellite asks GitHub whether there is a new version; you can turn that off. Everything
+No account. [Optional statistics](tools/telemetry/README.md) are off by default. In supported builds, Privacy lets you share a random identifier, version and feature switches once a day. CPU, memory and crash indicators are separate choices. A few times a day Shellite asks GitHub whether there is a new version; you can turn that off. Everything
 else that talks to the network does so only once you switch it on: weather, calendars, GitHub activity, the limits of AI plans, and the
 optional read-only desktop widgets for Mail, GitHub and Calendar (whose OAuth tokens are encrypted locally with Windows DPAPI and only
 queried while a widget panel is open).

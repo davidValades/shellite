@@ -138,8 +138,8 @@ pub(crate) fn link_path(lnk: &Path) -> Option<PathBuf> {
 
 /// Opens a folder window on `target`'s folder with it selected (the file manager's own `/select` command line).
 pub(crate) fn show_in_folder(target: &Path) {
-    use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).raw_arg(format!("/select,\"{}\"", target.display())).spawn();
+    let target = target.to_owned();
+    std::thread::spawn(move || { let _ = ahead::open(&target, shellite_ahead::Open::Select); });
 }
 
 /// "Copy as path" as Explorer writes it: quoted, one per line.

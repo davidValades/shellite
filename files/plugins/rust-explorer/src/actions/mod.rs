@@ -247,6 +247,9 @@ fn shell_open(h: HWND, p: PathBuf) {
         let run_as = lnk && open::link_runas(&path);
         // a normal shortcut to a folder is that folder: Windows would open it in its own Explorer (#2455)
         let folder_target = (lnk && !run_as).then(|| link_path(&path).filter(|t| t.is_dir())).flatten();
+        if lnk && !run_as && folder_target.is_none() {
+            if let Some(route) = namespace::shortcut(&path) { dispatch::open(route); return; }
+        }
         match open::plan_open(lnk, run_as, folder_target) {
             open::OpenPlan::Folder(dir) => {
                 if on_desk { return folder::open_desk_folder(hw as HWND, dir); }

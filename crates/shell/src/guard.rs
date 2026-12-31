@@ -26,11 +26,18 @@ pub fn detach(pid: u32) {
     spawn("--watch", pid);
 }
 
+pub fn restore(reason: &'static str, code: Option<u32>) {
+    if taskbar::hidden() {
+        taskbar::restore();
+        crate::recovery::record(reason, if taskbar::hidden() { "taskbar-pending" } else { "taskbar-restored" }, code);
+    }
+}
+
 /// The guard itself.
 pub fn watch(pid: u32) {
     let code = unsafe {
         let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return taskbar::restore();
+            return restore("guard-open", None);
         };
         // Holds almost nothing in memory while it waits.
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
@@ -43,7 +50,7 @@ pub fn watch(pid: u32) {
     };
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
-        taskbar::restore();
+        restore("guard-exit", Some(code.0));
     }
     let second = Duration::from_secs(1);
     std::thread::sleep(second * 2);
@@ -51,9 +58,8 @@ pub fn watch(pid: u32) {
     // Come back after a crash, but not in circles, and not when somebody ended it on purpose.
     let (code, lived) = code;
     if (code == PANIC || code >= 0xC000_0000) && lived > 60 {
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = Command::new(exe).spawn();
-        }
+        let started = std::env::current_exe().and_then(|exe| Command::new(exe).spawn()).is_ok();
+        crate::recovery::record("guard-crash", if started { "restart" } else { "restart-failed" }, Some(code));
         return;
     }
     // Explorer itself may be down, or just starting. Wait until there is a taskbar to give back,
@@ -65,6 +71,7 @@ pub fn watch(pid: u32) {
         std::thread::sleep(second);
         taskbar::restore();
         if !taskbar::hidden() {
+            crate::recovery::record("guard-retry", "taskbar-restored", Some(code));
             std::thread::sleep(second * 2);
             taskbar::settle();
         }

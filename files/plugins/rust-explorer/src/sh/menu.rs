@@ -27,6 +27,21 @@ impl MenuTarget {
     fn intercept_properties(&self) -> bool {
         match self { Self::Selection(paths) => !paths.is_empty(), Self::FolderBg(_) => true }
     }
+    /// The command of ours for a verb of the shell that would start Explorer. On the desktop they stay with the shell.
+    fn ours(&self, verb: &str, desktop: bool) -> Option<u32> {
+        let Self::Selection(paths) = self else { return None };
+        if desktop || paths.is_empty() { return None; }
+        let folder = |p: &PathBuf| p.is_dir()
+            || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && p.is_file()
+            || crate::link_path(p).is_some_and(|t| t.is_dir());
+        match (verb, paths.as_slice()) {
+            ("open", all) if all.iter().all(folder) => Some(crate::MENU_OPEN),
+            ("explore" | "opennewwindow" | "opennewprocess", all) if all.iter().all(|p| p.is_dir()) => Some(crate::MENU_NEW_WINDOW),
+            ("opennewtab", [p]) if p.is_dir() => Some(crate::MENU_OPEN_TAB),
+            ("opencontaining", [p]) if crate::link_target(p).is_some() => Some(crate::MENU_LOCATION),
+            _ => None,
+        }
+    }
     fn invoke_dir(&self) -> Option<&Path> {
         match self { Self::Selection(_) => None, Self::FolderBg(dir) => Some(dir.as_path()) }
     }
@@ -60,6 +75,7 @@ unsafe fn show_inline(hwnd: HWND, target: &MenuTarget, extra: &[(u32, &str)], pt
             if target.intercept_properties() && command_verb(&cm, id).as_deref() == Some("properties") {
                 return Ok(MenuChoice::Custom(crate::MENU_PROPERTIES));
             }
+            if let Some(own) = command_verb(&cm, id).and_then(|v| target.ours(&v, desktop)) { return Ok(MenuChoice::Custom(own)); }
             let verb = if undoable { command_verb(&cm, id) } else { None };
             match verb.as_deref() {
                 Some("delete") => return Ok(MenuChoice::Delete),
@@ -232,6 +248,11 @@ pub(super) fn show_target(h: *mut c_void, target: MenuTarget, extra: &[(u32, &st
                 signal(Ok(MenuChoice::Custom(crate::MENU_PROPERTIES)));
                 return;
             }
+            if let Some(own) = command_verb(&cm, id).and_then(|v| target.ours(&v, desktop)) {
+                if GetForegroundWindow() == host { let _ = SetForegroundWindow(HWND(main_raw as *mut c_void)); }
+                signal(Ok(MenuChoice::Custom(own)));
+                return;
+            }
             let verb = if undoable { command_verb(&cm, id) } else { None };
             let intercepted = match verb.as_deref() {
                 Some("delete") => Some(MenuChoice::Delete),
@@ -331,6 +352,40 @@ mod menu_hang_tests {
             loaded.ok().unwrap();
             assert!(menu_items > 0);
         }
+    }
+
+    #[test]
+    fn verbs_that_start_explorer_are_ours() {
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+        super::super::init();
+        let d = std::env::temp_dir().join(format!("rx-own-verbs-{}", std::process::id()));
+        let (dir, zip, text) = (d.join("a, b"), d.join("c.ZIP"), d.join("d.txt"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in [&zip, &text] { std::fs::write(f, b"").unwrap(); }
+        let link = |name: &str, to: &Path| unsafe {
+            let at = d.join(name);
+            let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            l.SetPath(&HSTRING::from(to)).unwrap();
+            l.cast::<IPersistFile>().unwrap().Save(&HSTRING::from(at.as_path()), true).unwrap();
+            at
+        };
+        let (to_dir, to_text, dead) = (link("dir.lnk", &dir), link("text.lnk", &text), link("dead.lnk", &d.join("gone.txt")));
+        let ours = |verb: &str, paths: &[&PathBuf]| MenuTarget::Selection(paths.iter().map(|p| (*p).clone()).collect()).ours(verb, false);
+        assert_eq!(ours("open", &[&dir, &zip, &to_dir]), Some(crate::MENU_OPEN));
+        for verb in ["explore", "opennewwindow", "opennewprocess"] {
+            assert_eq!(ours(verb, &[&dir]), Some(crate::MENU_NEW_WINDOW));
+            assert_eq!(ours(verb, &[&dir, &text]), None);
+        }
+        assert_eq!(ours("opennewtab", &[&dir]), Some(crate::MENU_OPEN_TAB));
+        assert_eq!(ours("opencontaining", &[&to_text]), Some(crate::MENU_LOCATION));
+        // the shell keeps what is for another program, what it has to explain and everything on the desktop
+        for (verb, p) in [("open", &text), ("open", &to_text), ("open", &dead), ("opencontaining", &dead), ("opencontaining", &text), ("edit", &dir)] {
+            assert_eq!(ours(verb, &[p]), None, "{verb} {p:?}");
+        }
+        assert_eq!(ours("open", &[]), None);
+        assert_eq!(MenuTarget::Selection(vec![dir.clone()]).ours("open", true), None);
+        assert_eq!(MenuTarget::FolderBg(dir.clone()).ours("open", false), None);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

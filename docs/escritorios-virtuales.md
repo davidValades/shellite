@@ -1,9 +1,10 @@
 # Escritorios virtuales
 
-Shellite agrupa las ventanas de la barra de tareas cuando ocupa el lugar de Explorer. Con Explorer como escritorio, los cuatro atajos siguen en manos de Windows. Win+Tab conserva su vista de ventanas del escritorio actual.
+Shellite agrupa las ventanas de la barra de tareas cuando ocupa el lugar de Explorer. Con Explorer como escritorio, los atajos siguen en manos de Windows.
 
 | Atajo | Resultado |
 | --- | --- |
+| Win+Tab | Abre o cierra la vista de ventanas y escritorios de Shellite. |
 | Win+Ctrl+D | Añade un escritorio vacío al final y lo activa. |
 | Win+Ctrl+← o → | Pasa al vecino sin dar la vuelta en los extremos. |
 | Win+Ctrl+F4 | Une las ventanas al vecino de la izquierda, o al de la derecha si se cierra el primero. El último escritorio se conserva. |
@@ -20,18 +21,30 @@ Antes de ocultar se guarda de forma atómica la unión de las ventanas ya oculta
 
 Si falla la escritura se cancela la operación y se intenta devolver lo que ya estaba oculto. La salida normal, el inicio de la siguiente instancia y el supervisor después de la salida del proceso recuperan las ventanas. El supervisor lo hace antes de reintentar o devolver el escritorio a Explorer. Si Explorer se hace cargo mientras Shellite sigue abierto, se comprueba su identidad al recibir avisos de la barra. Si falta el archivo se buscan las marcas en el escritorio Win32 actual. No hay sondeo periódico.
 
-Después de una recuperación se empieza con un solo escritorio. Si una aplicación está bloqueada, el aviso de mostrar puede quedar pendiente hasta que responda. Si se terminan a la vez Shellite y su supervisor, hace falta otro arranque de Shellite para ejecutar la recuperación.
+La recuperación comprueba también las marcas cuando el archivo existe pero está incompleto. Si encuentra ventanas ocultas, registra el motivo y el resultado en `recovery.log`. Después de una recuperación se empieza con un solo escritorio. Si una aplicación está bloqueada, el aviso de mostrar puede quedar pendiente hasta que responda. Si se terminan a la vez Shellite y su supervisor, hace falta otro arranque de Shellite para ejecutar la recuperación.
 
-## Datos para la futura vista
+## Win+Tab
 
-La apariencia queda pendiente de los dibujos de David. La vista necesitará una instantánea coherente al abrirse y tras cada cambio.
+La vista nativa sigue la [maqueta interactiva](win-tab.html). Muestra primero las ventanas del escritorio activo y luego las de los demás escritorios, identificadas por número, título e icono. La búsqueda abarca todos los grupos. Solo se piden miniaturas en directo para el escritorio activo. La franja inferior muestra hasta tres iconos por escritorio. Un escritorio vacío también se puede seleccionar.
 
-- Lista ordenada de escritorios, incluidos los vacíos, índice activo y número de ventanas por escritorio. Los índices de `Desktops::groups()` y `current()` empiezan en cero y cambian al cerrar un grupo.
-- Por ventana, identificador vigente, escritorio, aplicación, título, icono, monitor, estado minimizado y si tiene el foco. La lista visible de la barra solo contiene el grupo activo. Para los demás habrá que conservar o consultar esos datos mientras la ventana siga existiendo.
-- Acciones disponibles según la posición y el número de grupos. Para mover una ventana sin cambiar de escritorio existe `Command::Move(ventana, destino)`. Habrá que validar el destino y la ventana con la instantánea vigente.
-- Actualizaciones al aparecer, cerrarse o reaparecer una ventana y al crear, activar, cerrar o mover. Se pueden usar los avisos de ventanas que ya recibe Shellite y refrescar los grupos mientras la vista esté abierta.
+- Haz clic en una ventana o pulsa Intro para activarla. Esc o Win+Tab cierra la vista. Las flechas y Tab recorren las ventanas. Escribe para filtrar por título o aplicación.
+- Selecciona un escritorio en la franja o pulsa Mayús+← o Mayús+→. «Nuevo escritorio» crea uno vacío y lo activa.
+- Arrastra una ventana a otro escritorio o a «Nuevo escritorio» para moverla con sus diálogos sin cambiar de grupo. También puedes usar los tres puntos, el botón derecho o Mayús+F10. Esc cancela el arrastre. Al activar una ventana de otro grupo o solicitar su cierre, Shellite cambia primero a ese escritorio para que los diálogos sean visibles.
+- La cruz de un escritorio reúne sus ventanas con las del vecino. La cruz de una ventana o Supr solicita su cierre a la aplicación, que puede pedir guardar los cambios.
+
+La vista se actualiza al recibir avisos de ventanas. Si una ventana deja de aparecer en los resultados o su identificador pasa a otro proceso, Shellite cancela el arrastre y cierra el menú de esa ventana. Solo pide miniaturas para la página visible, con un máximo de 24. Al cerrarla deja de solicitarlas. Quedan pendientes la comprobación visual en una sesión real con varias pantallas y la comparación de rendimiento con la versión anterior.
 
 ## Prueba aislada
+
+`cargo run --locked -p smooth-platform --example isolated -- --workspace-actions` comprueba la recuperación y las operaciones de Win+Tab con ventanas Win32 de prueba y diálogos anidados. Omite las mediciones y las pruebas de menús.
+
+`cargo test --locked -p smooth-shell overview_` comprueba que la pérdida de foco de otra pantalla no cierre Win+Tab y que un gesto no pase a otro proceso si Windows reutiliza un identificador. También prueba la acción del menú para mover una ventana con dos diálogos de A a C mientras B sigue activo. Un PID obsoleto cancela el traslado.
+
+La prueba `overview_on_private_desktop_with_mixed_dpi` usa un escritorio Win32 oculto con dos monitores simulados al 100 % y al 150 %. Cambia el foco entre sus ventanas de entrada. Comprueba los destinos de arrastre en el monitor izquierdo, con coordenadas negativas. Envía a la ventana de prueba un movimiento sobre el otro monitor y comprueba que Windows libera la captura del ratón al cancelar. También registra una miniatura en DWM, la retira para mostrar el menú, la recupera y comprueba su liberación al cerrar la vista. No envía pulsaciones ni mueve el puntero. Falta validar el foco y el arrastre con pantallas físicas.
+
+El proveedor de UI Automation expone el foco, la selección y el rectángulo de la ventana elegida. La prueba consulta esas propiedades con una ventana local y otra de un grupo inactivo. El nombre accesible de esta última incluye el número de escritorio. Queda por probar con Narrador en una sesión real.
+
+Desde la raíz del repositorio, `shellite --render overview out.png es previews=docs/images` dibuja la vista con imágenes de ejemplo. Añade `light` para el tema claro o usa `overview-empty` para el escritorio vacío. Los textos de los controles caben en las comprobaciones en español al 100 % y alemán al 150 %.
 
 `cargo +1.101.0 run --locked -p smooth-platform --example isolated -- --virtual-desktops` crea únicamente ventanas de prueba en el escritorio aislado. No necesita ejecutar Shellite. Comprueba los cambios de grupo, el fallo de escritura, la salida normal, la terminación de otro proceso sin limpieza, un registro obsoleto y la recuperación sin archivo. Mide también el tiempo de cambio y la memoria privada del ejemplo con 24 ventanas. Estas cifras no miden el rendimiento de la sesión de escritorio completa.
 

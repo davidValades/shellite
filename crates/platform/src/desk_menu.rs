@@ -60,6 +60,14 @@ fn icons() -> Option<Icons> {
 
 unsafe extern "system" fn view(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
     unsafe {
+        if m == WM_NOTIFY && crate::desk_select::begins(l) {
+            return LRESULT(1);
+        }
+        if let Some(i) = ICONS.with_borrow(|icons| icons.as_ref().filter(|i| i.window == h && i.native().is_some()).cloned()) {
+            if let Some(result) = i.native().and_then(|v| v.message(&i, m, w, l)) {
+                return result;
+            }
+        }
         match m {
             WM_CONTEXTMENU => {
                 // Without one of ours Windows shows its own.
@@ -76,6 +84,7 @@ unsafe extern "system" fn view(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                 return r;
             }
             WM_DESTROY => desk_drop::shut(h),
+            WM_NCDESTROY => ICONS.set(None),
             WM_EXITMENULOOP if OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| o.menu.is_none())) => {
                 OPEN.set(None);
                 menu::closed();
@@ -98,9 +107,24 @@ unsafe extern "system" fn view(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                 }
                 // It comes back when the icons have been dropped.
                 if desk_drop::dragging(l) {
-                    let r = DefSubclassProc(h, m, w, l);
+                    let r = if let Some(i) = icons().filter(|i| i.native().is_some()) {
+                        if let Ok(data) = i.data() {
+                            use windows::Win32::System::Ole::*;
+                            let _ = SHDoDragDrop(Some(h), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+                        }
+                        LRESULT(0)
+                    } else {
+                        DefSubclassProc(h, m, w, l)
+                    };
                     desk_drop::dragged();
                     crate::desk_widgets::changed(true);
+                    if let Some(i) = icons() {
+                        if let Some(list) = i.native() {
+                            list.update();
+                        } else {
+                            crate::desktop::icons_changed();
+                        }
+                    }
                     return r;
                 }
                 let ours = icons().and_then(|i| desk_files::renamed(&i, l));
@@ -128,7 +152,7 @@ unsafe fn theirs(m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         Some(r)
     }
 }
-/// The box in which a name is changed.
+/// The box in which a name is changed, and the sign that icons may stand elsewhere.
 unsafe extern "system" fn names(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
     unsafe {
         if m == WM_CTLCOLOREDIT {
@@ -138,12 +162,22 @@ unsafe extern "system" fn names(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize,
             SetDCBrushColor(dc, COLORREF(look.bg));
             return LRESULT(GetStockObject(DC_BRUSH).0 as isize);
         }
+        // Windows can move icons without a message or an event, but not without one of these. A hidden list is not drawn.
+        if matches!(m, WM_PAINT | WM_SETREDRAW) {
+            crate::desktop::icons_redrawn();
+        }
+        if let Some(r) = crate::desk_select::message(h, m, w, l) {
+            return r;
+        }
         DefSubclassProc(h, m, w, l)
     }
 }
 
 fn chosen(i: &Icons) -> i32 {
-    unsafe { i.view().cast::<IFolderView>().and_then(|v| v.ItemCount(SVGIO_SELECTION)) }.unwrap_or(0)
+    if let Some(list) = i.native() {
+        return list.chosen();
+    }
+    unsafe { i.view().and_then(Interface::cast::<IFolderView>).and_then(|v| v.ItemCount(SVGIO_SELECTION)) }.unwrap_or(0)
 }
 /// Where the menu opens: at the pointer, or with the key for menus at the icon.
 fn place(i: &Icons, l: LPARAM) -> POINT {
@@ -152,10 +186,15 @@ fn place(i: &Icons, l: LPARAM) -> POINT {
             return POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
         }
         let at = || -> Result<POINT> {
-            let v: IFolderView = i.view().cast()?;
-            let item = v.Item(v.GetFocusedItem()?)?;
-            let mut p = v.GetItemPosition(item)?;
-            CoTaskMemFree(Some(item as _));
+            let mut p = if let Some(list) = i.native() {
+                list.focused_position()?
+            } else {
+                let v: IFolderView = i.view()?.cast()?;
+                let item = v.Item(v.GetFocusedItem()?)?;
+                let pos = v.GetItemPosition(item);
+                CoTaskMemFree(Some(item as _));
+                pos?
+            };
             (p.x, p.y) = (p.x + 24, p.y + 24);
             let _ = ClientToScreen(i.window, &mut p);
             Ok(p)
@@ -174,9 +213,19 @@ pub(crate) fn held(k: VIRTUAL_KEY) -> bool {
 unsafe fn show(h: HWND, i: &Icons, of: _SVGIO, at: POINT) -> Result<()> {
     unsafe {
         let shift = held(VK_SHIFT);
-        let what: IContextMenu = i.view().GetItemObject(of)?;
-        // Only with it are there ways to look at the desktop and to sort it.
-        let _ = IUnknown_SetSite(&what, i.view());
+        let what: IContextMenu = if let Some(list) = i.native() {
+            if of == SVGIO_SELECTION {
+                list.selection(i)?
+            } else {
+                i.folder()?.CreateViewObject(h)?
+            }
+        } else {
+            let view = i.view()?;
+            let menu: IContextMenu = view.GetItemObject(of)?;
+            // Only with it are there ways to look at the desktop and to sort it.
+            let _ = IUnknown_SetSite(&menu, view);
+            menu
+        };
         // A double click on the desktop itself does nothing, so no line stands for it.
         let how = if of == SVGIO_SELECTION { CMF_CANRENAME } else { CMF_NODEFAULT } | if shift { CMF_EXTENDEDVERBS } else { CMF_NORMAL };
         let m = CreatePopupMenu()?;
@@ -190,8 +239,13 @@ unsafe fn show(h: HWND, i: &Icons, of: _SVGIO, at: POINT) -> Result<()> {
             Some(util::text(&v))
         };
         let signs = (0..GetMenuItemCount(Some(m)).max(0)).filter_map(|n| Some(GetMenuItemID(m, n)).filter(|id| (1..=0x7FFF).contains(id)).and_then(|id| Some((id, menu::glyph(&verb(id)?)?))));
-        let signs = signs.collect();
+        let mut signs: Vec<_> = signs.collect();
         if of == SVGIO_BACKGROUND {
+            if let Some(list) = i.native() {
+                let paste =
+                    (0..GetMenuItemCount(Some(m)).max(0)).map(|n| GetMenuItemID(m, n)).filter(|id| (1..=0x7FFF).contains(id)).any(|id| verb(id).is_some_and(|v| v.eq_ignore_ascii_case("paste")));
+                list.extend(m, !paste, &mut signs);
+            }
             crate::desk_widgets::extend(m);
         }
         OPEN.set(Some(Open { menu: Some(what.clone()), signs }));
@@ -201,10 +255,25 @@ unsafe fn show(h: HWND, i: &Icons, of: _SVGIO, at: POINT) -> Result<()> {
         menu::closed();
         let verb = (1..=0x7fff).contains(&id).then(|| verb(id)).flatten().unwrap_or_default().to_lowercase();
         let _ = DestroyMenu(m);
-        if id == 0 || crate::desk_widgets::command(id) {
+        if id == 0 || i.native().is_some_and(|list| list.command(i, id)) || crate::desk_widgets::command(id) {
             return Ok(());
         }
         match verb.as_str() {
+            "newfolder" if of == SVGIO_BACKGROUND => {
+                if let Some(list) = i.native() {
+                    list.create_folder();
+                    return Ok(());
+                }
+            }
+            // The kinds of files in "New" are called by their ends.
+            new if of == SVGIO_BACKGROUND && new.starts_with('.') => {
+                if let Some(list) = i.native() {
+                    list.name_next();
+                }
+            }
+            // Windows starts Explorer for each of these. A folder has a window of its own here either way.
+            "open" | "explore" | "opennewwindow" | "opennewprocess" | "opennewtab" if of == SVGIO_SELECTION && i.open_folders() => return Ok(()),
+            "opencontaining" if of == SVGIO_SELECTION && i.show_targets() => return Ok(()),
             "rename" => return rename(i),
             "empty" => {
                 empty();
@@ -232,15 +301,22 @@ unsafe fn show(h: HWND, i: &Icons, of: _SVGIO, at: POINT) -> Result<()> {
         }
         // Whoever cancels it has done so on purpose, and everybody else has said what was wrong.
         let _ = what.InvokeCommand((&c as *const CMINVOKECOMMANDINFOEX).cast());
+        if i.native().is_none() {
+            // Sort by, Auto arrange, Align to grid and Refresh go through `InvokeCommand`.
+            crate::desktop::icons_changed();
+        }
         Ok(())
     }
 }
 /// Open the box for a new name at the icon that is chosen.
 pub fn rename(i: &Icons) -> Result<()> {
+    if let Some(list) = i.native() {
+        return list.edit();
+    }
     unsafe {
-        let v: IFolderView = i.view().cast()?;
+        let v: IFolderView = i.view()?.cast()?;
         let item = v.Item(v.GetFocusedItem()?)?;
-        let r = i.view().SelectItem(item, (SVSI_EDIT.0 | SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_ENSUREVISIBLE.0) as u32);
+        let r = i.view()?.SelectItem(item, (SVSI_EDIT.0 | SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_ENSUREVISIBLE.0) as u32);
         CoTaskMemFree(Some(item as _));
         r
     }

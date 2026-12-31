@@ -134,13 +134,28 @@ fn detail(st: &State, i: Island) -> String {
     }
 }
 
-/// Compare the displayed labels and quantised lines, without formatting
+/// The number and the line of a measurement.
+type Metric = (Island, Option<i32>, [u8; CHART]);
+/// Compare the displayed numbers and quantised lines, without formatting
 /// the chart as text or counting bytes that only the open panel shows.
 #[derive(Debug, PartialEq)]
 pub enum Reading {
-    Metrics(Vec<(Island, String, [u8; CHART])>),
+    Metrics(Vec<Metric>),
     Disk(String, Option<(u8, bool, bool)>),
     Network(String),
+}
+impl Reading {
+    /// Different enough to paint it now. `step`: by how many points a load has to differ. A processor wanders by a few all the
+    /// time, and following that costs more than anything else here. It is painted all the same after a while, see `METERS`.
+    pub fn matters(&self, was: &Reading, step: u32) -> bool {
+        let (Reading::Metrics(now), Reading::Metrics(was)) = (self, was) else { return self != was };
+        let far = |(n, w): (&Metric, &Metric)| match (n.1, w.1) {
+            _ if n.0 != w.0 => true,
+            (Some(a), Some(b)) => a.abs_diff(b) >= if matches!(n.0, Island::Temperature | Island::GpuTemperature) { 2 } else { step },
+            (a, b) => a != b,
+        };
+        now.len() != was.len() || now.iter().zip(was).any(far)
+    }
 }
 
 /// What the islands with measurements on the bar show now.
@@ -154,7 +169,7 @@ pub fn readings(st: &State) -> Vec<(Island, Reading)> {
                 let mut metrics = Vec::with_capacity(members.len());
                 for member in members.into_iter().filter(|x| x.metric() && st.available(*x)) {
                     let line = history::<CHART>(st, member).map(|v| (v * 36.).round() as u8);
-                    metrics.push((member, metric_value(st, member), line));
+                    metrics.push((member, metric_number(st, member), line));
                 }
                 Reading::Metrics(metrics)
             }
@@ -255,6 +270,11 @@ pub fn metric_value(st: &State, i: Island) -> String {
     } else {
         percent(*v)
     }
+}
+/// The number in `metric_value`.
+fn metric_number(st: &State, i: Island) -> Option<i32> {
+    let v = *st.samples(i).back()?;
+    Some(if matches!(i, Island::Temperature | Island::GpuTemperature) { (v * 100.).round_ties_even() } else { (v.clamp(0., 1.) * 100.).round() } as i32)
 }
 fn temperature_level(st: &State, m: Island) -> Option<f32> {
     if !matches!(m, Island::Temperature | Island::GpuTemperature) {
@@ -985,6 +1005,30 @@ mod tests {
         // The label changes before the next step on the line.
         st.memory.push_back(0.506);
         assert_ne!(before, readings(&st));
+    }
+
+    #[test]
+    fn a_processor_at_rest_is_not_worth_painting() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.order = vec![Island::Cpu, Island::Temperature];
+        st.cfg.bar.groups = vec![st.cfg.bar.order.clone()];
+        st.cpu.push_back(0.05);
+        let matters = |st: &State, was: &[(Island, Reading)]| readings(st)[0].1.matters(&was[0].1, 3);
+        let was = readings(&st);
+        st.cpu.push_back(0.07);
+        assert!(readings(&st) != was && !matters(&st, &was));
+        st.cpu.push_back(0.08);
+        assert!(matters(&st, &was), "from what was painted, not from the last look");
+        let was = readings(&st);
+        st.temperatures.push_back(0.61);
+        assert!(matters(&st, &was), "a sensor that answers for the first time");
+        let was = readings(&st);
+        st.temperatures.push_back(0.62);
+        assert!(!matters(&st, &was));
+        st.temperatures.push_back(0.63);
+        assert!(matters(&st, &was));
     }
 
     #[test]

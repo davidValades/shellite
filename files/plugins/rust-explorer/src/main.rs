@@ -91,6 +91,8 @@ use state::CLR_NONE; // explicit: the UI globals also export a CLR_NONE
 mod wall;
 mod wndproc;
 use wndproc::proc;
+mod dispatch;
+mod namespace;
 mod main_helpers;
 use main_helpers::*;
 #[cfg(test)]
@@ -107,8 +109,20 @@ mod desk;
 
 fn main() {
     runtime_guard::install();
-    if winrust_common::launch::args().nth(1).as_deref() == Some("--settings") {
-        return winrust_common::settings::open_and_wait(&winrust_common::launch::args().nth(2).unwrap_or_default());
+    match winrust_common::launch::args().nth(1).as_deref() {
+        Some("--settings") => return winrust_common::settings::open_and_wait(&winrust_common::launch::args().nth(2).unwrap_or_default()),
+        Some("--open-uri") => {
+            winrust_common::launch::deliver_uri(&winrust_common::launch::args().nth(2).unwrap_or_default());
+            return;
+        }
+        Some("--open-path") => {
+            let mut args = winrust_common::launch::args().skip(2);
+            if let (Some(path), None) = (args.next(), args.next()) {
+                winrust_common::launch::deliver_path(&path);
+            }
+            return;
+        }
+        _ => {}
     }
     winrust_picker::sidebar_icons(ui::nav_icons::picker);
     // The windows for choosing a file: ours, and those that take the place of the dialogs of other programs.
@@ -119,27 +133,18 @@ fn main() {
     }
     winrust_picker::dress_with(ownstyle::ui_face);
     let bin = bin_wanted();
-    if let Some(t) = namespace_target().filter(|t| !bin && !is_this_pc_address(t) && !is_network_address(t)) {
-        // control.exe opens its own window; explorer.exe given a namespace address opens it directly (no folder verb involved)
-        // Only the "open" verb of folders is ours: control.exe and explorer.exe <address> both come back here through it
-        // (an endless control.exe <-> rust-explorer loop, flickering cursor). The "explore" verb still has Explorer's own
-        // handler, so it shows the panel / Recycle Bin in a real Explorer window. The hop mark stops any loop that remains.
-        if env::var_os("RX_NS_HOP").is_none() {
-            let addr = if t.starts_with("::") { format!("shell:{t}") } else { t };
-            unsafe { env::set_var("RX_NS_HOP", "1") }; // inherited by whatever the shell starts from here
-            let (f, v) = (w(&addr), w("explore"));
-            let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-            sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-            sei.fMask = 0x0000_0100 | 0x0000_0400; // SEE_MASK_NOASYNC (we exit right after) | SEE_MASK_FLAG_NO_UI
-            sei.lpVerb = v.as_ptr();
-            sei.lpFile = f.as_ptr();
-            sei.nShow = SW_SHOWNORMAL;
-            unsafe { ShellExecuteExW(&mut sei) };
-        }
-        return;
-    }
     let desktop = winrust_common::launch::args().nth(1).as_deref() == Some("--desktop");
     if !desktop && !bin && startup::forward_file_window() { return; }
+    if winrust_common::launch::args().nth(1).as_deref() == Some("--namespace-guest") {
+        let mut args = winrust_common::launch::args().skip(2);
+        if let Some(name) = args.next().filter(|s| namespace::address(s)) { namespace::run(&name, true, args.next()); }
+        return;
+    }
+    if !desktop && !bin {
+        if let Some(name) = namespace_target().filter(|s| !is_this_pc_address(s) && !is_network_address(s)) {
+            return namespace::run(&name, false, None);
+        }
+    }
     let _desktop_guard = if desktop {
         match claim_desktop_instance() {
             Some(g) => Some(g),

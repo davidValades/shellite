@@ -9,26 +9,35 @@ use std::path::Path;
 /// replace with the next save, so a file that is busy is tried again, and one that is not proper
 /// text is copied to `.bad` first.
 pub fn read(path: &Path) -> Option<String> {
-    for wait in [0, 50, 150, 400, 900] {
+    text(path, &[0, 50, 150, 400, 900]).unwrap_or_else(|_| {
+        let _ = std::fs::rename(path, path.with_extension("bad"));
+        None
+    })
+}
+
+/// The same for whoever can come back later: a file that stays busy is an error, and is left where it is.
+/// It is tried once after each of these pauses, in milliseconds.
+pub fn text(path: &Path, waits: &[u64]) -> std::io::Result<Option<String>> {
+    let mut busy = std::io::ErrorKind::WouldBlock.into();
+    for &wait in waits {
         std::thread::sleep(std::time::Duration::from_millis(wait));
         match std::fs::read(path) {
             Ok(b) => {
                 if let Some(b) = b.strip_prefix(&[0xff, 0xfe]) {
                     // What Notepad calls Unicode.
-                    return Some(String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()));
+                    return Ok(Some(String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())));
                 }
                 let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&b);
                 if std::str::from_utf8(b).is_err() {
                     let _ = std::fs::copy(path, path.with_extension("bad"));
                 }
-                return Some(String::from_utf8_lossy(b).into_owned());
+                return Ok(Some(String::from_utf8_lossy(b).into_owned()));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => busy = e,
         }
     }
-    let _ = std::fs::rename(path, path.with_extension("bad"));
-    None
+    Err(busy)
 }
 
 /// Reads a file, or gives the default. A file that makes no sense is kept as `.bad`.
@@ -115,7 +124,7 @@ impl ScreenTime {
 
 /// Smooth is removed and the settings stay: what nobody would miss goes, copies of what is elsewhere and notes of the program to itself.
 pub fn forget(dir: &Path) {
-    for f in ["claude.json", "crash.txt", "update.json", "timer.json", "folder-font.txt", "folder-language.txt", "folder-look.txt"] {
+    for f in ["claude.json", "crash.txt", "recovery.log", "recovery.previous.log", "update.json", "timer.json", "folder-font.txt", "folder-language.txt", "folder-look.txt"] {
         let _ = std::fs::remove_file(dir.join(f));
     }
     let _ = std::fs::remove_dir_all(dir.join("calendars"));

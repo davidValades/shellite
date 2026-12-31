@@ -77,6 +77,8 @@ impl Builder {
         self.cell = 0;
         let blank = b.spans.iter().all(|s| s.text.trim().is_empty());
         if blank && !matches!(b.kind, Kind::Rule | Kind::Picture(..) | Kind::Row(..)) { return; }
+        for s in &mut b.spans { s.text.shrink_to_fit(); }
+        b.spans.shrink_to_fit();
         b.indent = self.lists.len().saturating_sub(1).min(5) as i32;
         b.quote = self.quotes > 0;
         b.align = self.align;
@@ -293,6 +295,8 @@ pub(super) fn parse(text: &str, cut: bool, cancelled: &dyn Fn() -> bool) -> Docu
         }
     }
     b.flush();
+    b.doc.blocks.shrink_to_fit();
+    b.doc.links.shrink_to_fit();
     b.doc.cut |= cut || end < text.len();
     b.doc
 }

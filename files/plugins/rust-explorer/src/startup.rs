@@ -25,6 +25,14 @@ pub(super) fn start_target() -> (PathBuf, Option<String>) {
     parse_start_target_with(start_args(), &start_dir::default_start_dir())
 }
 
+pub(crate) fn namespace_arg(args: impl Iterator<Item = String>) -> Option<String> {
+    let path = parse_start_path_with(args.filter(|a| a != FORWARDED), Path::new("")).0;
+    let name = path.to_str()?;
+    namespace::address(name).then(|| name.to_owned())
+}
+
+pub(crate) fn selecting() -> bool { parse_start_path_with(start_args(), Path::new("")).1 }
+
 fn start_args() -> impl Iterator<Item = String> { winrust_common::launch::args().skip(1).filter(|a| a != FORWARDED) }
 
 /// The path on the command line as it stands: whether it is a file or a folder is not asked, a disk may take long to tell.
@@ -111,8 +119,16 @@ pub(super) fn parse_start_target_with(args: impl Iterator<Item = String>, defaul
     }
 }
 
+#[test]
+fn file_url_selection_does_not_turn_into_a_command() {
+    let args = ["/e,/select,file:///C:/demo%20folder/a,b.txt".to_owned()];
+    assert_eq!(parse_start_target(args.into_iter()), (PathBuf::from(r"C:\demo folder"), Some("a,b.txt".into())));
+}
+
 pub(super) fn normalize_launch_path(raw: &str) -> PathBuf {
     if raw == ui::REPOS || raw == "--repos" { return ui::REPOS.into(); }
+    let decoded = shellite_ahead::route::file_url(raw);
+    let raw = decoded.as_deref().unwrap_or(raw);
     let trimmed = raw.trim().trim_matches('"');
     let without_sep = trimmed.trim_end_matches(['\\', '/']);
     if without_sep.strip_prefix(r"\\?\").unwrap_or(without_sep).as_bytes().get(1..) == Some(b":") {
@@ -237,17 +253,16 @@ fn wait_select(dir: &Path) {
 
 /// A stand-in's `SelectItem`: deliver the file to the open window, or start a window on it.
 pub(super) fn on_resident_select(path: &Path, dir: &str) -> windows::core::Result<()> {
-    use std::{os::windows::process::CommandExt, sync::atomic::Ordering};
+    use std::sync::atomic::Ordering;
     if TRANSIENT.load(Ordering::Relaxed) {
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from(dir));
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        give_selection_to_open_window(&parent, Some(&name));
+        let sent = give_selection_to_open_window(&parent, Some(&name));
         unsafe { PostQuitMessage(0); }
-        return Ok(());
+        if sent { return Ok(()); }
     }
-    let exe = std::env::current_exe().map_err(|_| windows::Win32::Foundation::E_FAIL)?;
-    std::process::Command::new(exe).raw_arg(format!("/select,\"{}\"", path.display())).spawn().map_err(|_| windows::Win32::Foundation::E_FAIL)?;
+    ahead::open(path, shellite_ahead::Open::Select).map_err(|_| windows::Win32::Foundation::E_FAIL)?;
     Ok(())
 }

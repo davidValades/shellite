@@ -95,6 +95,8 @@ impl Task {
     }
 }
 
+pub(super) use view::trim;
+
 impl Reader {
     pub(super) fn tabs(&self) -> bool { self.home.is_some() }
     pub(super) fn reading(&self) -> bool { self.book.is_some() }

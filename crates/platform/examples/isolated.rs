@@ -3,6 +3,8 @@
 //!
 //!     cargo run -p smooth-platform --example isolated -- target\fast\shellite.exe
 //!
+//! --recovery blocks the private UI thread before --quit. --recovery-start blocks it during startup.
+//! --native uses Shellite's own view of the files with large icons and takes a picture of it.
 //! With `--folders` after it, other programs open folders there as well. For that, folders belong to `shellite-files.exe` in
 //! all of the user's session until the check is over.
 use smooth_platform::util::{hwnd, id, text};
@@ -484,15 +486,22 @@ fn virtual_desktops() {
         CloseHandle(child.hProcess).unwrap();
         CloseHandle(child.hThread).unwrap();
         assert!(!shown(h) && !shown(other));
-        let path = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap().path();
+        let path = std::fs::read_dir(&home).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|s| s == "json")).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains(&a.to_string()));
+        // A valid but stale journal must not mask a surviving window mark.
+        smooth_core::store::save(&path, &[(b, pid(other))]).unwrap();
         recover();
         assert!(shown(h) && !shown(other) && !path.exists());
+        let log = home.join("recovery.log");
+        let events = std::fs::read_to_string(&log).unwrap();
+        assert!(events.ends_with(" workspace-start windows-restored -\n"));
+        assert!(!events.contains("Shellite test"));
         // An old journal alone must never unhide an app's private window.
         _ = ShowWindow(h, SW_HIDE);
         smooth_core::store::save(&path, &[(a, pid(h))]).unwrap();
         recover();
         assert!(!shown(h) && !shown(other));
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), events);
         println!("Passed: abrupt process exit, recovery and stale journal");
         _ = ShowWindow(h, SW_SHOWMAXIMIZED);
         let mut spaces = Workspaces::default();
@@ -519,19 +528,77 @@ fn virtual_desktops() {
         drop(spaces);
         assert!(shown(h) && shown(dialog) && shown(nested) && !shown(closed));
         println!("Passed: dialogs");
+        let mut spaces = Workspaces::default();
+        _ = ShowWindow(other, SW_SHOWNOACTIVATE);
+        spaces.change(MoveNew(a), &[a, b]).unwrap();
+        assert_eq!(spaces.current(), 0);
+        assert!(!shown(h) && !shown(dialog) && !shown(nested) && shown(other));
+        assert_eq!(spaces.hidden().count(), 3);
+        spaces.change(MoveNew(a), &[b]).unwrap();
+        assert_eq!(spaces.current(), 0);
+        assert!(spaces.groups()[1].is_empty());
+        assert_eq!(spaces.groups()[2].len(), 3);
+        assert!(!shown(h) && !shown(dialog) && !shown(nested) && shown(other));
+        spaces.change(Move(a, 0), &[b]).unwrap();
+        assert!(shown(h) && shown(dialog) && shown(nested) && shown(other) && !shown(closed));
+        spaces.change(CloseAt(2), &[a, b]).unwrap();
+        spaces.change(Move(a, 1), &[a, b]).unwrap();
+        spaces.change(Select(1), &[b]).unwrap();
+        assert!(shown(h) && shown(dialog) && shown(nested) && !shown(other));
+        spaces.change(Move(a, 0), &[a]).unwrap();
+        assert!(!shown(h) && !shown(dialog) && !shown(nested) && !shown(other));
+        spaces.change(CloseAt(0), &[]).unwrap();
+        assert_eq!(spaces.current(), 0);
+        assert!(shown(h) && shown(dialog) && shown(nested) && shown(other) && !shown(closed));
+        assert_eq!(spaces.hidden().count(), 0);
+        drop(spaces);
+        println!("Passed: overview moves, nested dialogs and closing an inactive desktop");
         DestroyWindow(other).unwrap();
         DestroyWindow(h).unwrap();
         CoUninitialize();
+        if std::env::args().nth(1).as_deref() == Some("--workspace-actions") {
+            std::fs::remove_file(log).unwrap();
+            std::fs::remove_dir(&home).unwrap();
+            return;
+        }
         measure_desktops();
         // It waits a lot, and a thread that does so counts as hung: on one of its own, after the rest.
         let here = id(HWND(d.0));
         std::thread::spawn(move || menus_and_questions(here)).join().unwrap();
+        std::fs::remove_file(log).unwrap();
         std::fs::remove_dir(&home).unwrap();
     }
 }
 
+fn recovery(exe: &str, home: &std::path::Path, watch: &PROCESS_INFORMATION, startup: bool) {
+    unsafe {
+        let host = FindWindowW(w!("SmoothShellHost"), &HSTRING::from(home.as_os_str())).expect("isolated host");
+        let mut child = 0;
+        let tid = GetWindowThreadProcessId(host, Some(&mut child));
+        assert_ne!(child, 0);
+        assert_eq!(pid(GetShellWindow()), child);
+        let thread = Owned::new(OpenThread(THREAD_SUSPEND_RESUME, false, tid).unwrap());
+        let process = Owned::new(OpenProcess(PROCESS_SYNCHRONIZE, false, child).unwrap());
+        assert_ne!(SuspendThread(*thread), u32::MAX);
+        let result = std::panic::catch_unwind(|| {
+            if !startup {
+                assert_eq!(code(&start(exe, "--quit"), 45), Some(0));
+            }
+            assert_eq!(code(watch, if startup { 40 } else { 5 }), Some(0));
+            assert_eq!(WaitForSingleObject(*process, 0), WAIT_OBJECT_0);
+        });
+        if let Err(error) = result {
+            ResumeThread(*thread);
+            let _ = code(&start(exe, "--quit"), 10);
+            std::panic::resume_unwind(error);
+        }
+        println!("Passed: blocked desktop {child} exited and supervisor requested Explorer");
+        assert!(std::fs::read_to_string(home.join("recovery.log")).unwrap().ends_with(" desktop-stalled simulated -\n"));
+    }
+}
+
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("--virtual-desktops") {
+    if matches!(std::env::args().nth(1).as_deref(), Some("--virtual-desktops" | "--workspace-actions")) {
         return std::thread::spawn(virtual_desktops).join().unwrap();
     }
     if std::env::args().nth(1).as_deref() == Some("--open") {
@@ -540,7 +607,7 @@ fn main() {
     let folders = std::env::args().nth(2).as_deref() == Some("--folders");
     let exe = std::env::args().nth(1).expect("path of shellite.exe");
     let exe = std::fs::canonicalize(exe).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string();
-    let home = std::env::temp_dir().join("smooth-isolated");
+    let home = std::env::temp_dir().join(format!("smooth-isolated-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::env::set_var("SMOOTH_HOME", &home);
     std::env::set_var("SMOOTH_TEST", "1");
@@ -554,7 +621,66 @@ fn main() {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         assert!(GetShellWindow().is_invalid(), "there is no shell here yet");
         println!("start");
+        if std::env::args().nth(2).as_deref() == Some("--sign-in") {
+            // Older binaries reject this private switch instead of changing the user's Winlogon settings.
+            let count = home.join("sign-in.txt");
+            let once = count.with_extension("explorer-once");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(&once, []).unwrap();
+            assert_eq!(code(&start(&exe, "--test-sign-in"), 5), Some(0));
+            assert!(!once.exists() && !count.exists() && GetShellWindow().is_invalid());
+            let watch = start(&exe, "--test-sign-in");
+            pause(6);
+            assert_eq!(std::fs::read_to_string(&count).unwrap(), "1");
+            assert_ne!(pid(GetShellWindow()), 0);
+            assert_eq!(code(&watch, 60), None);
+            let healthy = !count.exists();
+            assert_eq!(code(&start(&exe, "--quit"), 15), Some(0));
+            assert_eq!(code(&watch, 15), Some(0));
+            assert!(healthy, "a healthy desktop must clear the sign-in attempt before quitting");
+            assert!(!count.exists());
+            std::fs::write(&count, "2").unwrap();
+            assert_eq!(code(&start(&exe, "--test-sign-in"), 5), Some(0));
+            assert!(GetShellWindow().is_invalid());
+            let log = std::fs::read_to_string(home.join("recovery.log")).unwrap();
+            let reasons: Vec<_> = log.lines().map(|line| line.split_once(' ').unwrap().1).collect();
+            assert_eq!(reasons, ["explorer-once simulated -", "quit simulated 0x00000000", "sign-in-limit simulated -"]);
+            std::fs::remove_dir_all(&home).unwrap();
+            println!("Passed: one-time Explorer request, sign-in, healthy desktop, clean exit and fallback after two failed starts");
+            return;
+        }
+        let native = std::env::args().nth(2).as_deref() == Some("--native");
+        if native {
+            std::env::set_var("SHELLITE_NATIVE_FILES", "1");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join("desktop-view.json"), r#"{"size":"Large"}"#).unwrap();
+        }
         let watch = start(&exe, "--shell");
+        if native {
+            pause(8);
+            let own = |parent| FindWindowExW(Some(parent), None, w!("SysListView32"), None).ok();
+            let mut view = None;
+            while let Ok(v) = FindWindowExW(Some(GetShellWindow()), view, w!("STATIC"), None) {
+                view = Some(v);
+                if own(v).is_some() {
+                    break;
+                }
+            }
+            let list = view.and_then(own).expect("the native list");
+            println!("  {} icons in the native list", SendMessageW(list, windows::Win32::UI::Controls::LVM_GETITEMCOUNT, None, None).0);
+            shoot(GetShellWindow(), std::path::Path::new("isolated-native.png"));
+            println!("quit: {:?}, watcher: {:?}", code(&start(&exe, "--quit"), 15), code(&watch, 15));
+            println!("recovery.log: {}", std::fs::read_to_string(home.join("recovery.log")).unwrap_or_default());
+            let _ = std::fs::remove_dir_all(&home);
+            return;
+        }
+        if let Some(mode @ ("--recovery" | "--recovery-start")) = std::env::args().nth(2).as_deref() {
+            let startup = mode == "--recovery-start";
+            pause(if startup { 6 } else { 23 });
+            recovery(&exe, &home, &watch, startup);
+            let _ = std::fs::remove_dir_all(&home);
+            return;
+        }
         pause(6);
         let first = look(d, true);
         desktop(std::path::Path::new("isolated.png"));

@@ -97,6 +97,26 @@ fn request_path(rest: &[u16]) -> Vec<u16> {
     out
 }
 
+pub fn submit_statistics(host: &str, body: &[u8]) -> Result<()> {
+    unsafe {
+        let s = Handle::new(WinHttpOpen(w!("Shellite"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
+        WinHttpSetTimeouts(s.0, 3000, 3000, 3000, 3000)?;
+        let c = Handle::new(WinHttpConnect(s.0, &HSTRING::from(host), 443, 0))?;
+        let r = Handle::new(WinHttpOpenRequest(c.0, w!("POST"), w!("/v1"), None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        let flags = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+        WinHttpSetOption(Some(r.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&flags.to_ne_bytes()))?;
+        let headers: Vec<_> = "Content-Type: application/json\r\n".encode_utf16().collect();
+        WinHttpSendRequest(r.0, Some(&headers), Some(body.as_ptr().cast()), body.len() as u32, body.len() as u32, 0)?;
+        WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
+        let mut code = 0u32;
+        WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some((&raw mut code).cast()), &mut 4, std::ptr::null_mut())?;
+        if code != 204 {
+            return Err(status(code).into());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

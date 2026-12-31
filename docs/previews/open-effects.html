@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Shellite: efectos al abrir aplicaciones</title>
+<style>
+:root{--teal:#2dd4bf}
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);font-size:14px;line-height:1.45;color:var(--foreground,#e8efee)}
+h2{font-size:15px;font-weight:600;margin:28px 0 10px}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,select:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.stage{position:relative;border-radius:14px;overflow:hidden;background:#071416}
+#desk{display:block;width:100%;aspect-ratio:1000/600;cursor:pointer;touch-action:manipulation}
+.dark{background:#0b1a1c;color:#e6f1ef;border-radius:14px;padding:14px 16px}
+.bar{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin-top:10px}
+.set{display:flex;gap:6px;flex-wrap:wrap}
+.b{border:1px solid #2b4447;background:#14282b;color:#e6f1ef;border-radius:9px;padding:7px 13px;min-height:36px}
+.b:hover:not(:disabled){background:#1d383b}
+.b:disabled{opacity:.42;cursor:default}
+.b.main{background:var(--teal);border-color:var(--teal);color:#04211d;font-weight:600}
+.b[aria-pressed=true]{border-color:var(--teal);color:var(--teal)}
+.say{margin:12px 0 0;min-height:42px;color:#a9c0bd}
+.say b{color:#e6f1ef;font-weight:600}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:10px}
+.tile{display:flex;flex-direction:column;justify-content:flex-start;border:1px solid #2b4447;background:#14282b;border-radius:11px;padding:6px 6px 8px;text-align:left}
+.tile canvas{display:block;width:100%;aspect-ratio:1000/600;border-radius:7px}
+.tile span{display:block;padding:7px 5px 0;font-weight:600;font-size:13px}
+.tile small{display:block;padding:0 5px;color:#a9c0bd;font-size:12px}
+.tile[aria-checked=true]{border-color:var(--teal);box-shadow:0 0 0 1px var(--teal)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:14px;background:#14282b;border-radius:12px;padding:9px 14px;margin-top:6px;min-height:46px}
+.row small{display:block;color:#a9c0bd;font-size:12px}
+.head{color:#a9c0bd;font-weight:600;font-size:12.5px;margin:4px 4px 8px}
+.seg{display:flex;background:#0b1a1c;border-radius:9px;padding:3px;flex:none}
+.seg span{padding:5px 12px;border-radius:7px;font-size:12.5px;font-weight:600;color:#a9c0bd}
+.seg .on{background:var(--teal);color:#04211d}
+.sw{width:42px;height:24px;border-radius:12px;border:0;background:#33494c;position:relative;flex:none;padding:0}
+.sw::after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:9px;background:#e6f1ef;transition:left .15s}
+.sw[aria-checked=true]{background:var(--teal)}
+.sw[aria-checked=true]::after{left:21px;background:#04211d}
+.box{background:#14282b;border-radius:12px;padding:10px 14px 14px;margin-top:6px}
+.box .tiles{margin-top:10px}
+.box .tile{background:#0f2023}
+@media(prefers-reduced-motion:reduce){.sw::after{transition:none}}
+</style>
+</head>
+<body>
+<div class="stage"><canvas id="desk" role="img" aria-label="Escritorio de ejemplo. Pulsa un icono de la barra para abrir, minimizar o restaurar su ventana."></canvas></div>
+<div class="dark" style="margin-top:10px">
+  <div class="bar" style="margin:0">
+    <div class="set">
+      <button class="b main" id="play">Reproducir</button>
+      <button class="b" id="open">Abrir</button>
+      <button class="b" id="min">Minimizar</button>
+      <button class="b" id="res">Restaurar</button>
+      <button class="b" id="close">Cerrar</button>
+    </div>
+    <div class="set">
+      <button class="b" id="slow" aria-pressed="false">Cámara lenta</button>
+      <button class="b" id="late" aria-pressed="false">Programa lento</button>
+      <button class="b" id="less" aria-pressed="false">Movimiento reducido</button>
+    </div>
+  </div>
+  <p class="say" id="say" aria-live="polite"></p>
+</div>
+
+<h2>Así quedaría en Ajustes, Apariencia</h2>
+<div class="dark">
+  <div class="head">Movimiento</div>
+  <div class="row"><span>Carácter</span><div class="seg"><span class="on">Elástico</span><span>Tranquilo</span></div></div>
+  <div class="row"><span>Velocidad</span><div class="seg"><span>Lenta</span><span class="on">Normal</span><span>Rápida</span></div></div>
+  <div class="box">
+    <div>Al abrir ventanas</div>
+    <small style="color:#a9c0bd;font-size:12px">Elige un estilo para verlo arriba</small>
+    <div class="tiles" id="tiles" role="radiogroup" aria-label="Al abrir ventanas"></div>
+  </div>
+  <div class="row"><span>También al minimizar y restaurar<small>Desde la barra y los atajos de Shellite</small></span><button class="sw" id="both" role="switch" aria-checked="true" aria-label="También al minimizar y restaurar"></button></div>
+</div>
+
+<script>
+const W=1000,H=600,TEAL='45,212,191',BAR={x:372,y:534,w:256,h:54};
+const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v)),mix=(a,b,t)=>a+(b-a)*t,smooth=t=>{t=clamp(t);return t*t*(3-2*t)};
+// La misma fórmula que crates/motion: frecuencia angular y amortiguación.
+function spring(ms,w,z){const t=ms/1000;if(t<=0)return 0;if(z>=1)return 1-(1+w*t)*Math.exp(-w*t);const d=w*Math.sqrt(1-z*z);return 1-Math.exp(-z*w*t)*(Math.cos(d*t)+z*w/d*Math.sin(d*t))}
+const STYLES=[
+ {id:'none',name:'Ninguno',short:'Lo de Windows',text:'Shellite no añade nada. Se ve la animación propia de Windows.',mid:560},
+ {id:'halo',name:'Halo',short:'Una luz rodea la ventana',text:'Una luz sale del icono y recorre el borde de la ventana. La ventana no se toca.',mid:760},
+ {id:'drop',name:'Gota',short:'El cristal crece del icono',text:'Una gota de cristal sale del icono, crece hasta el sitio de la ventana y se deshace sobre ella.',mid:190},
+ {id:'soft',name:'Bruma',short:'Aparece en su sitio',text:'Un velo de cristal se aclara sobre la ventana ya colocada. Es el más discreto.',mid:625},
+ {id:'sheet',name:'Persiana',short:'El cristal sube de la barra',text:'Una hoja de cristal sube desde la barra hasta el sitio de la ventana y se aclara.',mid:150},
+ {id:'fly',name:'Vuelo',short:'La ventana sale del icono',text:'La imagen de la propia ventana crece desde el icono, con las esquinas del icono al empezar.',mid:545},
+ {id:'funnel',name:'Embudo',short:'La ventana se pliega',text:'La ventana se estrecha y se cuela en el icono, tira a tira. Al restaurar hace el camino inverso.',mid:690},
+];
+const APPS=[
+ {name:'Fotos',c:['#2dd4bf','#0e7490'],win:{x:150,y:62,w:560,h:380},img:0},
+ {name:'Notas',c:['#fbbf24','#d97706'],win:{x:330,y:96,w:520,h:360},img:0},
+ {name:'Música',c:['#a78bfa','#6d28d9'],win:{x:230,y:48,w:600,h:400},img:0},
+];
+APPS.forEach((a,i)=>{a.icon={x:BAR.x+42+i*62,y:BAR.y+5,w:44,h:44};a.state='closed'});
+
+const canvas=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c};
+const round=(g,r,q)=>{g.beginPath();g.roundRect(r.x,r.y,Math.max(0,r.w),Math.max(0,r.h),Math.max(0,Math.min(q,r.w/2,r.h/2)))};
+function icon(g,a,r,alpha=1){
+  g.save();g.globalAlpha*=alpha;g.translate(r.x,r.y);g.scale(r.w/44,r.h/44);
+  const f=g.createLinearGradient(0,0,44,44);f.addColorStop(0,a.c[0]);f.addColorStop(1,a.c[1]);g.fillStyle=f;round(g,{x:0,y:0,w:44,h:44},12);g.fill();
+  g.fillStyle='#fff';g.strokeStyle='#fff';g.lineWidth=3;g.lineCap='round';g.lineJoin='round';g.beginPath();
+  if(a.name==='Fotos'){g.moveTo(10,31);g.lineTo(18,20);g.lineTo(24,27);g.lineTo(28,23);g.lineTo(34,31);g.closePath();g.fill();g.beginPath();g.arc(30,14,3.5,0,7);g.fill()}
+  else if(a.name==='Notas'){for(const[y,x]of[[15,32],[22,32],[29,25]]){g.moveTo(12,y);g.lineTo(x,y)}g.stroke()}
+  else{g.moveTo(18,30);g.lineTo(18,14);g.lineTo(31,11);g.lineTo(31,27);g.stroke();g.beginPath();g.arc(15,30,4,0,7);g.arc(28,27,4,0,7);g.fill()}
+  g.restore();
+}
+function paintWindow(a){
+  const{w,h}=a.win,c=canvas(w*2,h*2),g=c.getContext('2d');g.scale(2,2);
+  round(g,{x:0,y:0,w,h},12);g.clip();g.fillStyle='#14211f';g.fillRect(0,0,w,h);g.fillStyle='#1c2d2b';g.fillRect(0,0,w,36);
+  icon(g,a,{x:12,y:9,w:18,h:18});g.fillStyle='#e6f1ef';g.font='600 13px "Segoe UI",sans-serif';g.fillText(a.name,38,23);
+  g.strokeStyle='#a9c0bd';g.lineWidth=1.2;g.beginPath();g.moveTo(w-94,18);g.lineTo(w-84,18);g.rect(w-58,13,9,9);g.moveTo(w-24,13);g.lineTo(w-15,22);g.moveTo(w-15,13);g.lineTo(w-24,22);g.stroke();
+  if(a.name==='Fotos'){const s=(w-60)/3;for(let i=0;i<6;i++){const x=20+(i%3)*(s+10),y=54+Math.floor(i/3)*158,q=g.createLinearGradient(x,y,x+s,y+148),u=[165,195,28,215,140,340][i];q.addColorStop(0,`hsl(${u} 60% 62%)`);q.addColorStop(1,`hsl(${u+30} 55% 26%)`);g.fillStyle=q;round(g,{x,y,w:s,h:148},9);g.fill();g.fillStyle='rgba(5,20,22,.5)';g.beginPath();g.moveTo(x,y+148);g.lineTo(x+s*.35,y+80);g.lineTo(x+s*.6,y+118);g.lineTo(x+s*.78,y+96);g.lineTo(x+s,y+148);g.fill()}}
+  else if(a.name==='Notas'){g.fillStyle='#192927';g.fillRect(0,36,150,h);['Compra','Viaje','Ideas','Recetas'].forEach((t,i)=>{if(i===1){g.fillStyle='#2b4340';round(g,{x:8,y:50+i*38,w:134,h:32},8);g.fill()}g.fillStyle='#d6e4e2';g.font='13px "Segoe UI",sans-serif';g.fillText(t,20,71+i*38)});g.fillStyle='#e6f1ef';g.font='600 21px "Segoe UI",sans-serif';g.fillText('Viaje',178,78);g.font='14px "Segoe UI",sans-serif';g.fillStyle='#b9cdca';['Reservar el tren de las nueve','Mirar el tiempo del sábado','Llevar la cámara y el cargador','Cenar cerca del puerto'].forEach((t,i)=>{g.strokeStyle='#fbbf24';g.lineWidth=1.5;g.strokeRect(179,104+i*34,13,13);g.fillText(t,204,116+i*34)})}
+  else{const q=g.createLinearGradient(28,60,230,260);q.addColorStop(0,'#a78bfa');q.addColorStop(1,'#2dd4bf');g.fillStyle=q;round(g,{x:28,y:62,w:210,h:210},14);g.fill();g.fillStyle='rgba(10,20,30,.45)';g.beginPath();g.arc(133,167,62,0,7);g.fill();g.fillStyle='#e6f1ef';g.beginPath();g.arc(133,167,12,0,7);g.fill();g.font='600 21px "Segoe UI",sans-serif';g.fillText('Horas tranquilas',264,92);g.font='14px "Segoe UI",sans-serif';for(let i=0;i<5;i++){g.fillStyle=i===1?'#a78bfa':'#b9cdca';g.fillText(['Primera luz','Marea baja','Faro','Niebla','Regreso'][i],264,130+i*31);g.fillText(['3:12','4:05','2:48','5:20','3:37'][i],w-60,130+i*31)}g.fillStyle='#2b4340';round(g,{x:28,y:h-62,w:w-56,h:5},3);g.fill();g.fillStyle='#a78bfa';round(g,{x:28,y:h-62,w:(w-56)*.4,h:5},3);g.fill()}
+  a.img=c;
+}
+APPS.forEach(paintWindow);
+const wall=canvas(W*2,H*2);{const g=wall.getContext('2d');g.scale(2,2);const s=g.createLinearGradient(0,0,0,H);s.addColorStop(0,'#0b2a3a');s.addColorStop(.55,'#1b6b74');s.addColorStop(.8,'#e0a274');s.addColorStop(1,'#33545a');g.fillStyle=s;g.fillRect(0,0,W,H);g.fillStyle='rgba(255,226,186,.9)';g.beginPath();g.arc(735,318,34,0,7);g.fill();
+ [['#1c5a63',340,34,.009,0],['#123f49',405,42,.007,2],['#0a2730',480,30,.012,4]].forEach(([c,y,a,f,p])=>{g.fillStyle=c;g.beginPath();g.moveTo(0,H);for(let x=0;x<=W;x+=8)g.lineTo(x,y+Math.sin(x*f+p)*a+Math.sin(x*f*2.7+p)*a*.35);g.lineTo(W,H);g.fill()})}
+const haze=canvas(W/2,H/2);{const s=canvas(40,24);s.getContext('2d').drawImage(wall,0,0,40,24);const g=haze.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(s,0,0,W/2,H/2)}
+
+function glass(g,r,q,alpha,tint=.5){
+  if(alpha<=0||r.w<1||r.h<1)return;g.save();g.globalAlpha=alpha;g.shadowColor='rgba(0,0,0,.35)';g.shadowBlur=24*g.getTransform().a;g.shadowOffsetY=8;round(g,r,q);g.fillStyle='#0c2527';g.fill();g.shadowColor='transparent';
+  g.save();round(g,r,q);g.clip();g.drawImage(haze,0,0,W,H);g.fillStyle=`rgba(9,35,37,${tint})`;g.fillRect(r.x,r.y,r.w,r.h);const f=g.createLinearGradient(r.x,r.y,r.x+r.w*.4,r.y+r.h);f.addColorStop(0,`rgba(${TEAL},.34)`);f.addColorStop(1,`rgba(${TEAL},.07)`);g.fillStyle=f;g.fillRect(r.x,r.y,r.w,r.h);g.restore();
+  round(g,{x:r.x+.7,y:r.y+.7,w:r.w-1.4,h:r.h-1.4},q);g.strokeStyle='rgba(190,255,245,.5)';g.lineWidth=1.4;g.stroke();g.restore();
+}
+function pic(g,a,r,alpha=1,q=12){
+  if(alpha<=0||r.w<1||r.h<1)return;g.save();g.globalAlpha=alpha;g.shadowColor='rgba(0,0,0,.45)';g.shadowBlur=28*g.getTransform().a;g.shadowOffsetY=10;g.fillStyle='#14211f';round(g,r,q);g.fill();g.shadowColor='transparent';round(g,r,q);g.clip();g.drawImage(a.img,r.x,r.y,r.w,r.h);g.restore();
+}
+const lerp=(a,b,x,y=x)=>({x:mix(a.x,b.x,x),y:mix(a.y,b.y,y),w:Math.max(4,mix(a.w,b.w,x)),h:Math.max(4,mix(a.h,b.h,y))});
+const scaled=(r,k)=>({x:r.x+r.w*(1-k)/2,y:r.y+r.h*(1-k)/2,w:r.w*k,h:r.h*k});
+// La animación de Windows, aproximada.
+function plain(g,a,t,back){const p=back?1-smooth(t/170):smooth(t/200);pic(g,a,scaled(a.win,mix(.93,1,p)),p)}
+function halo(g,a,p,alpha){
+  const r=a.win,k=a.icon,bx=r.x+r.w/2,by=r.y+r.h,sx=k.x+22,sy=k.y,len=Math.hypot(bx-sx,by-sy),half=r.w+r.h;
+  const at=d=>{if(d<len){const u=d/len;return[mix(sx,bx,smooth(u)),mix(sy,by,u),0]}d-=len;if(d<r.w/2)return[bx+d,by,1];d-=r.w/2;if(d<r.h)return[r.x+r.w,by-d,1];d-=r.h;return[Math.max(bx,r.x+r.w-d),r.y,1]};
+  const head=p*(len+half),tail=Math.max(0,head-300);g.save();g.lineCap='round';g.globalCompositeOperation='lighter';
+  for(const m of[1,-1])for(const[w,o]of[[16,.1],[7,.25],[2.5,.95]]){const n=36;for(let i=0;i<n;i++){const d0=mix(tail,head,i/n),d1=mix(tail,head,(i+1)/n),A=at(d0),B=at(d1),fx=q=>q[2]&&m<0?2*bx-q[0]:q[0];g.strokeStyle=`rgba(${TEAL},${o*alpha*(i+1)/n})`;g.lineWidth=w;g.beginPath();g.moveTo(fx(A),A[1]);g.lineTo(fx(B),B[1]);g.stroke()}}
+  g.restore();
+}
+function funnel(g,a,p){ // p: 0 ventana, 1 dentro del icono
+  const r=a.win,k=a.icon,n=95,neck=clamp(p/.45),fall=clamp((p-.25)/.75),end=k.y+8,cx=k.x+22;
+  g.save();g.beginPath();g.rect(0,0,W,end);g.clip();
+  for(let i=0;i<n;i++){const y0=r.y+r.h*i/n,go=smooth(fall)*(end-r.y),y=y0+go,h=r.h/n+.8;if(y>end)break;const u=clamp((y-r.y)/(end-r.y)),e=smooth(u)*smooth(neck),x0=mix(r.x,cx-13,e),x1=mix(r.x+r.w,cx+13,e);g.drawImage(a.img,0,a.img.height*i/n,a.img.width,a.img.height/n,x0,y,x1-x0,h)}
+  g.restore();
+}
+// Dibuja una app en el instante t de una acción. Devuelve si ha terminado.
+function act(g,a,kind,id,t,ready){
+  const r=a.win,k=a.icon,learned=ready<700,open=kind==='open',at=open?ready:0,u=t-at;
+  if(id==='less'){const p=smooth(u/120);pic(g,a,r,kind==='open'||kind==='restore'?p:1-p);return u>140}
+  if(kind==='close'){plain(g,a,t,true);if(id==='halo')halo(g,a,1-smooth(t/420),1-t/420);return t>440}
+  const inn=open||kind==='restore';
+  if(id==='none'){if(u>=0)plain(g,a,u,!inn);return u>220}
+  if(id==='halo'){if(u>=0)plain(g,a,u,!inn);if(inn){if(u>0)halo(g,a,smooth(u/560),1-smooth((u-380)/330))}else halo(g,a,1-smooth(t/420),1-smooth((t-260)/200));return u>720}
+  if(id==='soft'){
+    if(inn){if(u>=0){pic(g,a,r);glass(g,scaled(r,mix(1.025,1,spring(u,19,1))),14,1-smooth((u-50)/260),.4)}return u>320}
+    const p=smooth(t/200);pic(g,a,scaled(r,mix(1,.95,p)),1-p);glass(g,scaled(r,mix(1,.95,p)),14,Math.sin(Math.PI*p)*.45,.4);return t>210}
+  if(id==='drop'){
+    if(!inn){const p=spring(t,19,1),z=lerp(r,k,p,spring(t-25,19,1)),q=smooth(t/150);glass(g,z,mix(14,16,p),1-smooth((t-300)/110));pic(g,a,z,1-q,14);icon(g,a,{x:z.x+z.w/2-22,y:z.y+z.h/2-22,w:44,h:44},q*(1-smooth((t-300)/110)));return t>420}
+    const wait={x:k.x-6,y:k.y-78,w:56,h:56},go=open&&!learned?ready:0,s=t-go;
+    if(open&&!learned&&u>=0){glass(g,wait,18,1-smooth(u/120));icon(g,a,scaled(wait,.62),1-smooth(u/120));return act(g,a,kind,'soft',t,ready)}
+    if(s<0){if(t>160){const p=spring(t-160,22,.7);const z=lerp(k,wait,p);glass(g,z,18,smooth(p*2));icon(g,a,scaled(z,.62),smooth(p*2))}return false}
+    if(open&&u>=0)pic(g,a,r);
+    const z=lerp(open&&!learned?wait:k,r,spring(s-18,15,.8),spring(s,17,.8)),leave=Math.max(at-go,250),o=1-smooth((s-leave)/190);
+    glass(g,z,mix(20,14,clamp(s/250)),o);if(!open)pic(g,a,z,smooth((s-60)/170),14);const m=mix(30,68,clamp(spring(s,15,1)));icon(g,a,{x:z.x+z.w/2-m/2,y:z.y+z.h/2-m/2,w:m,h:m},open?o:o*(1-smooth((s-60)/150)));return s>leave+210}
+  if(id==='sheet'){
+    const from={x:r.x+r.w*.08,y:BAR.y-6,w:r.w*.84,h:6};
+    if(!inn){const p=spring(t,17,1),q=smooth(t/130);const z=lerp(r,from,p);glass(g,z,14,1-smooth((t-330)/90));pic(g,a,{...z},1-q,14);return t>430}
+    if(open&&!learned)return act(g,a,kind,'soft',t,ready);const s=t;
+    if(open?u>=0:s>230)pic(g,a,r);const up=spring(s,21,.86),lift=spring(s-70,16,.86);
+    const top=mix(BAR.y-6,r.y,up),bottom=mix(BAR.y-2,r.y+r.h,lift),x=mix(from.x,r.x,up),w=mix(from.w,r.w,up),leave=Math.max(at,300);glass(g,{x,y:top,w,h:Math.max(4,bottom-top)},14,1-smooth((s-leave)/220),.45);return s>leave+230}
+  if(id==='fly'){
+    if(u<0)return false;const p=inn?spring(u,16,.8):1-spring(u,19,1),z=lerp(k,r,p),q=mix(12*44/44,12,clamp(p));pic(g,a,z,inn?smooth(u/60):smooth(p*5),q);icon(g,a,z,1-smooth((p-.04)/.3));return u>560}
+  if(id==='funnel'){
+    if(u<0)return false;if(open){plain(g,a,u,false);return u>220}
+    const p=clamp(u/460),e=inn?1-smooth(p):smooth(p);if(e<.004)pic(g,a,r);else funnel(g,a,e);return u>470}
+}
+const LEN=520,LEAP=17;
+function frame(g,scale,list){ // list: [{a,kind,id,t,ready}]
+  g.setTransform(scale,0,0,scale,0,0);g.drawImage(wall,0,0,W,H);let done=[];
+  const live=new Set(list.map(l=>l.a));for(const a of order)if(!live.has(a)&&a.state==='open')pic(g,a,a.win);
+  glass(g,BAR,20,1,.55);
+  for(const a of APPS){const l=list.find(l=>l.a===a);let y=0;if(l&&l.kind==='open'&&l.id!=='less'&&l.t<l.ready+LEN){const n=Math.ceil(l.ready/LEN),f=l.t/LEN;if(f<n){const u=f%1;y=LEAP*4*u*(1-u)}}icon(g,a,{...a.icon,y:a.icon.y-y});if(a.state!=='closed'||l&&l.kind==='open'&&l.t>l.ready){g.fillStyle=a.state==='min'?'#7f9a97':`rgb(${TEAL})`;round(g,{x:a.icon.x+(a.state==='min'?19:14),y:BAR.y+49.5,w:a.state==='min'?6:16,h:3},1.5);g.fill()}}
+  for(const l of list)if(act(g,l.a,l.kind,l.id,l.t,l.ready))done.push(l);
+  return done;
+}
+const $=i=>document.getElementById(i),desk=$('desk'),G=desk.getContext('2d');
+let order=[...APPS],cur=APPS[0],style='drop',running=[],slow=false,late=false,less=false,both=true,raf=0,last=0,queue=[];
+function size(){const w=Math.round(desk.clientWidth*(window.devicePixelRatio||1));if(w&&desk.width!==w){desk.width=w;desk.height=Math.round(w*.6)}if(!raf)draw()}
+function draw(){return frame(G,desk.width/W,running)}
+function step(now){
+  const d=Math.min(50,now-last)*(slow?.2:1);last=now;running.forEach(l=>l.t+=d);
+  for(const l of draw()){running.splice(running.indexOf(l),1);l.a.state={open:'open',restore:'open',minimise:'min',close:'closed'}[l.kind]}
+  if(running.length)raf=requestAnimationFrame(step);else{raf=0;draw();buttons();if(queue.length)setTimeout(()=>{const k=queue.shift();if(k)run(k)},slow?250:450)}
+}
+function run(kind,a=cur){
+  if(running.some(l=>l.a===a))return;cur=a;order=order.filter(x=>x!==a).concat(a);
+  const id=less?'less':(kind==='minimise'||kind==='restore')&&!both?'none':style;
+  running.push({a,kind,id,t:0,ready:late?2200:430});buttons();if(!raf){last=performance.now();raf=requestAnimationFrame(step)}
+}
+function buttons(){const b=running.length>0||queue.length>0,s=cur.state;$('play').disabled=b;$('open').disabled=b||s!=='closed';$('min').disabled=b||s!=='open';$('res').disabled=b||s!=='min';$('close').disabled=b||s!=='open'}
+function play(){cur.state='closed';queue=['minimise','restore'];run('open')}
+$('play').onclick=play;$('open').onclick=()=>run('open');$('min').onclick=()=>run('minimise');$('res').onclick=()=>run('restore');$('close').onclick=()=>run('close');
+const flip=(i,f)=>$(i).onclick=()=>{const v=f();$(i).setAttribute('aria-pressed',v)};
+flip('slow',()=>slow=!slow);flip('late',()=>late=!late);flip('less',()=>less=!less);
+$('both').onclick=()=>{both=!both;$('both').setAttribute('aria-checked',both)};
+desk.onclick=e=>{const b=desk.getBoundingClientRect(),x=(e.clientX-b.left)/b.width*W,y=(e.clientY-b.top)/b.height*H;if(queue.length)return;for(const a of APPS)if(Math.abs(x-a.icon.x-22)<30&&y>BAR.y-10)run({closed:'open',open:'minimise',min:'restore'}[a.state],a)};
+function choose(id,go){style=id;const s=STYLES.find(s=>s.id===id);$('say').innerHTML=`<b>${s.name}.</b> ${s.text}`+(id==='funnel'?' Al abrir, la ventana aparece sin plegarse: todavía no hay imagen suya.':'');document.querySelectorAll('.tile').forEach(t=>{const on=t.dataset.id===id;t.setAttribute('aria-checked',on);t.tabIndex=on?0:-1});if(go&&!running.length&&!queue.length)play()}
+STYLES.forEach(s=>{
+  const b=document.createElement('button');b.className='tile';b.dataset.id=s.id;b.setAttribute('role','radio');const c=canvas(400,240);b.append(c);b.insertAdjacentHTML('beforeend',`<span>${s.name}</span><small>${s.short}</small>`);
+  b.onclick=()=>choose(s.id,true);b.onkeydown=e=>{const d={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[e.key];if(d){e.preventDefault();const n=STYLES[(STYLES.indexOf(s)+d+STYLES.length)%STYLES.length];choose(n.id);document.querySelector(`[data-id=${n.id}]`).focus()}};
+  $('tiles').append(b);
+  const a=APPS[0],k=s.id==='funnel'?'minimise':'open';frame(c.getContext('2d'),.4,[{a,kind:k,id:s.id,t:s.id==='funnel'?235:s.mid,ready:430}]);
+});
+choose('drop');APPS[0].state='open';size();buttons();new ResizeObserver(size).observe(desk);
+</script>
+</body>
+</html>

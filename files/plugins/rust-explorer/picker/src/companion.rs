@@ -8,9 +8,9 @@
 //! Every other dialog stays as it is: for choosing a folder, with something added to it, of a program that runs as
 //! administrator or in a sandbox, or in a place without a path.
 use crate::{Ask, Choice, names, several::Several};
-use std::{io::{Read, Write}, os::windows::{ffi::OsStrExt, process::CommandExt}, path::{Path, PathBuf}, process::{ChildStdin, Command, Stdio}, ptr::{null, null_mut}, time::{Duration, Instant}};
+use std::{io::{Read, Write}, os::windows::{ffi::OsStrExt, process::CommandExt}, path::{Path, PathBuf}, process::{ChildStdin, Command, Stdio}, ptr::{null, null_mut}, sync::{Arc, Condvar, Mutex, mpsc}, time::{Duration, Instant}};
 use windows_sys::{Win32::{
-    Foundation::*, Security::*, System::{LibraryLoader::{LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW}, Threading::*},
+    Foundation::*, Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow}, Security::*, System::{LibraryLoader::{LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW}, Threading::*},
     UI::{Accessibility::*, Controls::{EM_REPLACESEL, EM_SETSEL}, Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
 }, core::{BOOL, PCWSTR, w}};
 
@@ -22,6 +22,14 @@ pub(crate) const OURS: PCWSTR = w!("Shellite.DirectPicker");
 /// On a dialog that is hidden; it is gone together with its window, so it never says something about another one.
 const MARK: PCWSTR = w!("Shellite.HiddenOpen");
 const CHECK: u32 = WM_APP + 3;
+/// On a dialog that is still being made and cannot be seen when Windows shows it.
+const VEILED: PCWSTR = w!("Shellite.VeiledOpen");
+const VEIL: u32 = WM_APP + 5;
+/// How long a dialog that is on screen may stay clear while it is not certain whose it is, and one that never comes.
+const VEIL_LIMIT: Duration = Duration::from_millis(200);
+const VEIL_FORGET: Duration = Duration::from_secs(3);
+/// How long the second process waits for programs that hang, once all their dialogs can be seen.
+const RECOVER_LIMIT: Duration = Duration::from_secs(2);
 const RESTORE_EVENT_TIMEOUT: Duration = Duration::from_secs(2);
 // The numbers of the box for the name and of the one for the kinds of files.
 const NAME: i32 = 0x47c;
@@ -228,6 +236,79 @@ unsafe fn identify(h: HWND) -> Option<Dialog> {
     Some(Dialog { parts, labels, kind, proposed })
 }
 
+/// Windows tells about a dialog only when it is on screen already, but makes it some hundred milliseconds before. Until it is
+/// known whether ours takes its place, it is clear. Only a dialog not shown yet: one in use is never touched.
+unsafe fn veil(h: HWND, token: HANDLE, pipe: &mut ChildStdin) {
+    if !class(h, "#32770") || IsWindowVisible(h) != 0 || !GetPropW(h, MARK).is_null() || !GetPropW(h, VEILED).is_null() { return; }
+    let owner = GetWindow(h, GW_OWNER);
+    if !owner.is_null() && !GetPropW(owner, OURS).is_null() { return; }
+    let mut pid = 0;
+    GetWindowThreadProcessId(h, &mut pid);
+    let style = GetWindowLongW(h, GWL_EXSTYLE);
+    // Whoever has made it see-through on purpose keeps it like that.
+    if pid == GetCurrentProcessId() || style as u32 & WS_EX_LAYERED != 0 || !desktop_app(pid) { return; }
+    // The second process has to know first, or a dialog nobody can see could stay behind.
+    if pipe.write_all(&(h as usize).to_ne_bytes()).is_err() || SetPropW(h, VEILED, token) == 0 { return; }
+    let state = Arc::new((Mutex::new(Cover::default()), Condvar::new()));
+    let (window, mark, shared) = (h as usize, token as usize, state.clone());
+    match std::thread::Builder::new().spawn(move || cover(window as HWND, mark as HANDLE, &shared)) {
+        Ok(_) => VEILS.with_borrow_mut(|v| {
+            v.retain(|(_, s)| !s.0.lock().unwrap().over);
+            v.push((h, state));
+        }),
+        Err(_) => { RemovePropW(h, VEILED); }
+    }
+}
+
+#[derive(Default)]
+struct Cover {
+    /// Being looked at right now, which takes as long as it takes.
+    held: bool,
+    /// It has to be seen again.
+    over: bool,
+}
+type Shared = Arc<(Mutex<Cover>, Condvar)>;
+
+/// One dialog, from clear to visible, on a thread of its own. Changing the style of a window waits for its program, however long
+/// that hangs, and nobody else may wait with it. The limits are kept here for the same reason.
+fn cover(h: HWND, token: HANDLE, state: &(Mutex<Cover>, Condvar)) {
+    let begun = Instant::now();
+    unsafe {
+        SetWindowLongW(h, GWL_EXSTYLE, GetWindowLongW(h, GWL_EXSTYLE) | WS_EX_LAYERED as i32);
+        let mut s = state.0.lock().unwrap();
+        // The program may have hung for so long that it is too late.
+        if begun.elapsed() > VEIL_FORGET || !s.over && SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA) == 0 { s.over = true; }
+        let mut shown = None;
+        while !s.over {
+            if IsWindowVisible(h) != 0 { shown.get_or_insert_with(Instant::now); }
+            let late = !s.held && shown.is_some_and(|t| t.elapsed() > VEIL_LIMIT);
+            if late || begun.elapsed() > VEIL_FORGET || IsWindow(h) == 0 { s.over = true; break; }
+            s = state.1.wait_timeout(s, Duration::from_millis(20)).unwrap().0;
+        }
+        drop(s);
+        unveil(h, token);
+    }
+}
+/// It can be seen when this returns. Its thread does what may have to wait.
+unsafe fn lift(h: HWND) {
+    let Some((_, state)) = VEILS.with_borrow_mut(|v| v.iter().position(|v| v.0 == h).map(|i| v.remove(i))) else { return };
+    let mut s = state.0.lock().unwrap();
+    if !s.over {
+        s.over = true;
+        SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
+        state.1.notify_one();
+    }
+}
+/// Waits for the program of the dialog, but only when it can be seen already.
+unsafe fn unveil(h: HWND, token: HANDLE) {
+    if GetPropW(h, VEILED) != token { return; }
+    SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
+    SetWindowLongW(h, GWL_EXSTYLE, GetWindowLongW(h, GWL_EXSTYLE) & !(WS_EX_LAYERED as i32));
+    RemovePropW(h, VEILED);
+    // Without the layer nothing has been painted yet.
+    RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
 unsafe fn restore(h: HWND, token: HANDLE) {
     if GetPropW(h, MARK) != token { return; }
     ShowWindowAsync(h, SW_SHOWNORMAL);
@@ -252,19 +333,40 @@ impl Restored {
     }
 }
 
-/// The program ends at once when something goes wrong in it. This second process sleeps until then, and brings the dialog back
-/// that was hidden last.
+/// The program ends at once when something goes wrong in it. This second process sleeps until then, and brings back the dialogs
+/// that were hidden or clear last.
 fn recover(token: usize) {
     let mut pipe = std::io::stdin().lock();
     let mut bytes = [0; size_of::<usize>()];
-    let mut last = null_mut();
-    while pipe.read_exact(&mut bytes).is_ok() { last = usize::from_ne_bytes(bytes) as HWND; }
-    if !last.is_null() { unsafe { restore(last, token as HANDLE); } }
+    let mut last: Vec<usize> = vec![];
+    while pipe.read_exact(&mut bytes).is_ok() {
+        let h = usize::from_ne_bytes(bytes);
+        last.retain(|v| *v != h);
+        last.push(h);
+        if last.len() > 16 { last.remove(0); }
+    }
+    // Only those with the mark of that process on them are touched.
+    let (done, all) = mpsc::channel::<()>();
+    for h in last {
+        // One of them may belong to a program that hangs.
+        let done = done.clone();
+        std::thread::spawn(move || {
+            unsafe {
+                restore(h as HWND, token as HANDLE);
+                unveil(h as HWND, token as HANDLE);
+            }
+            drop(done);
+        });
+    }
+    drop(done);
+    let _ = all.recv_timeout(RECOVER_LIMIT);
 }
 
 struct Hidden<'a>(HWND, HANDLE, &'a mut Restored);
 
 thread_local! {
+    /// Those that are clear and have not been dealt with. Each has a thread of its own, which also works while this one is busy.
+    static VEILS: std::cell::RefCell<Vec<(HWND, Shared)>> = const { std::cell::RefCell::new(vec![]) };
     static ACTIVE: std::cell::Cell<(HWND, u8)> = const { std::cell::Cell::new((null_mut(), 0)) };
 }
 
@@ -337,12 +439,13 @@ unsafe fn leaves(h: HWND) -> bool {
 
 unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, several: &Several) {
     let begun = Instant::now();
+    let token = GetCurrentProcessId() as usize as HANDLE;
     while parts(h, true).is_none() {
         // A program that is busy may not have finished it, or not answer in time.
         if !built(h) || IsWindowVisible(h) == 0 || begun.elapsed() > Duration::from_millis(400) { return; }
+        if begun.elapsed() > VEIL_LIMIT { lift(h); }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let token = GetCurrentProcessId() as usize as HANDLE;
     if !GetPropW(h, MARK).is_null() || pipe.write_all(&(h as usize).to_ne_bytes()).is_err() || SetPropW(h, MARK, token) == 0 { return; }
     let _hidden = Hidden::new(h, token, restored);
     // Some hosts show the dialog again during initialisation, before our event loop can
@@ -358,6 +461,8 @@ unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, sever
         }
         std::thread::sleep(Duration::from_millis(3));
     }
+    // Hidden is enough from here on. Whoever gets it back sees it.
+    lift(h);
     // Give the controls their own deadline, independent of how long the host took to hide.
     let hidden = Instant::now();
     let dialog = loop {
@@ -386,6 +491,13 @@ unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, sever
     if leaves(h) && !owner.is_null() && IsWindowVisible(owner) != 0 { SetForegroundWindow(owner); }
 }
 
+/// The parts only a dialog for files has are made long before it is shown.
+unsafe extern "system" fn made(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, id: i32, _: u32, _: u32) {
+    if obj == OBJID_WINDOW && id == 0 && !h.is_null() && ACTIVE.get().0.is_null() && (class(h, "DUIViewWndClassName") || class(h, "ComboBoxEx32")) {
+        PostThreadMessageW(GetCurrentThreadId(), VEIL, GetAncestor(h, GA_ROOT) as _, 0);
+    }
+}
+
 unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, id: i32, _: u32, _: u32) {
     if obj == OBJID_WINDOW && id == 0 && !h.is_null() && class(h, "#32770") {
         // Some hosts show their dialog a second time on the first idle cycle.
@@ -397,8 +509,23 @@ unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, id:
             }
             return;
         }
+        // Another one is being answered, so this one stays with Windows for now.
+        if !active.is_null() { lift(h); }
         PostThreadMessageW(GetCurrentThreadId(), CHECK, h as _, 0);
     }
+}
+
+/// Windows tells only about the desktop one is on, so each has its own.
+unsafe fn desktop_name() -> String {
+    use windows_sys::Win32::System::StationsAndDesktops::*;
+    let mut name = [0u16; 128];
+    let ok = GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, name.as_mut_ptr() as _, size_of_val(&name) as _, null_mut());
+    if ok == 0 { return String::new(); }
+    String::from_utf16_lossy(name.split(|c| *c == 0).next().unwrap_or_default())
+}
+fn only_name(desktop: &str) -> Vec<u16> {
+    let private = !desktop.is_empty() && !desktop.eq_ignore_ascii_case("Default");
+    crate::w(&format!("Local\\Shellite.OpenPicker{}{}", if private { "." } else { "" }, if private { desktop } else { "" }))
 }
 
 /// Goes on until whoever started it closes the other end of its input, also by ending. `args`: what follows `FLAG`.
@@ -410,7 +537,7 @@ pub fn run(mut args: impl Iterator<Item = String>) {
     }
     unsafe {
         // One is enough. The one before may still be ending.
-        let only = CreateMutexW(null(), 0, w!("Local\\Shellite.OpenPicker"));
+        let only = CreateMutexW(null(), 0, only_name(&desktop_name()).as_ptr());
         if only.is_null() || !matches!(WaitForSingleObject(only, 10_000), WAIT_OBJECT_0 | WAIT_ABANDONED) { return; }
         let Ok(mut reader) = std::env::current_exe().and_then(|exe| Command::new(exe).args([FLAG, RECOVER, &GetCurrentProcessId().to_string()])
             .stdin(Stdio::piped()).creation_flags(CREATE_NO_WINDOW).spawn()) else { return };
@@ -424,17 +551,26 @@ pub fn run(mut args: impl Iterator<Item = String>) {
         let several = Several::new();
         let mut restored = Restored::default();
         let hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, null_mut(), Some(shown), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        let making = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, null_mut(), Some(made), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        let token = GetCurrentProcessId() as usize as HANDLE;
         // Never seen. When the last window of a thread goes, the next one takes two seconds to get the keyboard.
         CreateWindowExW(0, w!("STATIC"), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), null_mut(), null());
         let mut m = MSG::default();
         while !hook.is_null() && winrust_common::msg::next(&mut m) {
             if m.hwnd.is_null() && m.message == CHECK {
                 let h = m.wParam as HWND;
+                VEILS.with_borrow(|v| if let Some((_, state)) = v.iter().find(|v| v.0 == h) { state.0.lock().unwrap().held = true; });
                 // Showing a fallback emits the same event as a new Open dialog.
                 if !restored.consume(h) && let Some(pipe) = reader.stdin.as_mut() { present(h, pipe, &mut restored, &several); }
+                // Whatever has become of it, it can be seen again.
+                lift(h);
+            } else if m.hwnd.is_null() && m.message == VEIL {
+                if let Some(pipe) = reader.stdin.as_mut() { veil(m.wParam as HWND, token, pipe); }
             } else { TranslateMessage(&m); DispatchMessageW(&m); }
         }
-        if !hook.is_null() { UnhookWinEvent(hook); }
+        // The second process does what their threads no longer get done.
+        while let Some(h) = VEILS.with_borrow(|v| v.first().map(|v| v.0)) { lift(h); }
+        for hook in [hook, making] { if !hook.is_null() { UnhookWinEvent(hook); } }
         drop(reader.stdin.take());
         let _ = reader.wait();
     }
@@ -481,6 +617,14 @@ mod tests {
         assert_eq!((masks("*.txt"), masks("Fotos"), masks("Fotos (todas)"), masks("Raro (*.a|b)")), ("*.txt", "*", "*", "*"));
         assert_eq!(spec(&["Texto (*.txt)".into(), "Todos".into()]).unwrap(), "Texto (*.txt)|*.txt|Todos|*|");
         assert!(spec(&[]).is_none() && spec(&["a|b".into()]).is_none());
+    }
+
+    #[test]
+    fn each_desktop_has_its_own_picker() {
+        let name = |d| String::from_utf16(&only_name(d)).unwrap();
+        // The one in use keeps its name, so an older version still gives way.
+        assert_eq!((name("Default"), name("")), ("Local\\Shellite.OpenPicker\0".into(), "Local\\Shellite.OpenPicker\0".into()));
+        assert_eq!(name("ShelliteDesk"), "Local\\Shellite.OpenPicker.ShelliteDesk\0");
     }
 
     #[test]

@@ -10,6 +10,17 @@ use std::rc::Rc;
 
 pub const SIZE: (f32, f32) = (520.0, 460.0);
 
+/// `statistics`: this build can send any, and asks about it on the last page.
+fn promises(statistics: bool) -> impl Iterator<Item = (char, &'static str)> {
+    [
+        (true, g::KEYBOARD, tr("The Windows key opens Start and search")),
+        (statistics, g::SHIELD, tr("Optional statistics are off by default")),
+        (true, g::RESTART, tr("Quit at any time and your taskbar comes back")),
+    ]
+    .into_iter()
+    .filter_map(|(on, glyph, text)| on.then_some((glyph, text)))
+}
+
 pub fn draw(ui: &mut Ui, step: u8) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(34.0, 30.0);
@@ -27,11 +38,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
             a.cut_top(6.0);
             let h = ui.para(tr("A floating bar instead of the taskbar, and one pill in the middle that turns into whatever you need: music, search, notes, a timer."), a, 14.0, c.dim);
             a.cut_top(h + 20.0);
-            for (gl, t) in [
-                (g::KEYBOARD, tr("The Windows key opens Start and search")),
-                (g::SHIELD, tr("No account, no tracking, everything stays on this PC")),
-                (g::RESTART, tr("Quit at any time and your taskbar comes back")),
-            ] {
+            for (gl, t) in promises(crate::telemetry::AVAILABLE) {
                 let mut r = a.cut_top(30.0);
                 ui.glyph(gl, r.cut_left(20.0), 15.0, c.accent);
                 r.cut_left(12.0);
@@ -69,8 +76,10 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 (tr("Start with Windows"), tr("Be there right after signing in"), st.autostart, Act::Autostart(!st.autostart)),
                 (tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), g.updates, Act::Set(Rc::new(|c| c.general.updates ^= true))),
             ];
-            for (t, s, on, act) in rows {
-                let r = a.cut_top(60.0).inset(0.0, 4.0);
+            let extra: Option<Row> = crate::telemetry::AVAILABLE
+                .then(|| (tr("Share usage statistics"), tr("Daily · random ID, version, taskbar, widgets and file dialogs"), g.statistics, Act::Set(Rc::new(|c| c.general.statistics ^= true))));
+            for (t, s, on, act) in rows.into_iter().chain(extra) {
+                let r = a.cut_top(if crate::telemetry::AVAILABLE { 54.0 } else { 60.0 }).inset(0.0, 4.0);
                 ui.card(r);
                 let pad = 16.0;
                 let q = r.inset(pad, 0.0);
@@ -99,4 +108,16 @@ thread_local!(static MARK: RefCell<Option<Rc<Bitmap>>> = const { RefCell::new(No
 /// too late, and the program would end as if it had crashed.
 pub fn forget_mark() {
     MARK.take();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statistics_are_only_mentioned_by_a_build_that_has_them() {
+        let glyphs = |on| promises(on).map(|p| p.0).collect::<Vec<_>>();
+        assert_eq!(glyphs(true), [g::KEYBOARD, g::SHIELD, g::RESTART]);
+        assert_eq!(glyphs(false), [g::KEYBOARD, g::RESTART]);
+    }
 }

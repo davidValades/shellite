@@ -1,6 +1,7 @@
 //! Springs that can be interrupted at any moment without a jump, and the motion
 //! tokens the shell is built from. No OS code.
 
+pub mod curve;
 pub mod glyphs;
 pub mod icons;
 
@@ -250,6 +251,22 @@ impl Motion {
         } else {
             self.time(560.0)
         }
+    }
+    /// A window that opens or comes back.
+    pub fn window(&self) -> Option<Spring> {
+        self.spring(16.0, 0.82)
+    }
+    /// Glass over a window clears.
+    pub fn clear(&self) -> Duration {
+        self.time(260.0)
+    }
+    /// A window is folded into its icon.
+    pub fn fold(&self) -> Duration {
+        self.time(440.0)
+    }
+    /// Light runs around a window.
+    pub fn trace(&self) -> Duration {
+        self.time(700.0)
     }
     /// Hover and press feedback drawn by the app itself.
     pub fn feedback(&self) -> Option<Spring> {

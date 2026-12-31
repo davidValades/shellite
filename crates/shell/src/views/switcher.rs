@@ -24,13 +24,16 @@ fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
 }
 
 /// Column and row of the `i`th of `n` windows. A last row that is not full stands in the middle.
-fn cell(i: usize, n: usize, cols: usize) -> (f32, f32) {
+pub(super) fn cell(i: usize, n: usize, cols: usize) -> (f32, f32) {
     let row = i / cols;
     let free = cols - (n - row * cols).min(cols);
     ((i % cols) as f32 + free as f32 / 2.0, row as f32)
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    if st.overview.is_some() {
+        return super::overview::size(ctx);
+    }
     let n = st.switch.len();
     let filter = if st.draft(Field::Filter).is_empty() { 0.0 } else { 40.0 };
     if n == 0 {
@@ -41,6 +44,9 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 }
 
 pub fn draw(ui: &mut Ui) {
+    if let Some(view) = &ui.st.overview {
+        return super::overview::draw(ui, view);
+    }
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
     if !st.draft(Field::Filter).is_empty() {

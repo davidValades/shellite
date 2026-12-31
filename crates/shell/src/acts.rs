@@ -28,6 +28,7 @@ pub struct At {
 impl App {
     pub fn show_desktop(&mut self) {
         self.end_peek();
+        self.finish_coming();
         self.close(false);
         let mut open: Vec<_> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
         if let Some(i) = open.iter().position(|h| *h == self.st.active) {
@@ -74,11 +75,11 @@ impl App {
             }
             Act::Close => self.close(true),
 
-            Act::App(id) => self.app(&id, at.monitor),
+            Act::App(id) => self.app(&id, at),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
-            Act::Launch(id) => self.launch(id, false),
-            Act::Admin(id) => self.launch(id, true),
-            Act::NewWindow(id) => self.launch(id, false),
+            Act::Launch(id) => self.launch(id, false, false, Some(at)),
+            Act::Admin(id) => self.launch(id, true, false, None),
+            Act::NewWindow(id) => self.launch(id, false, true, Some(at)),
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
                 if !v.contains(&id) {
@@ -120,6 +121,7 @@ impl App {
             Act::Basics | Act::SelectProgram(_) | Act::ConfirmPrograms | Act::ShowProgram(_) => self.program_action(a),
             Act::CloseApp(id) => {
                 for h in self.windows_of(&id, at.monitor) {
+                    self.closes(h);
                     wins::close(h);
                 }
             }
@@ -137,19 +139,30 @@ impl App {
                     self.say(tr("Windows did not allow it"), "");
                 }
             }
+            Act::Workspace(command) => self.workspace(command),
+            Act::OverviewPage(i) => {
+                self.st.selected = i.min(self.st.switch.len().saturating_sub(1));
+                self.dirty |= topic::VIEW;
+            }
+            Act::Window(h) | Act::CloseWindow(h) if !self.reveal_target(h) => self.windows(),
             Act::Window(h) => {
                 self.close(false);
-                wins::activate(h);
+                self.bring(h);
             }
             Act::ShowDesktop => self.show_desktop(),
             Act::CloseWindow(h) => {
+                self.closes(h);
                 wins::close(h);
+                self.after(Tick::Windows, 200);
+                if self.st.overview.is_some() {
+                    // A save prompt can cancel WM_CLOSE. Wait for the window list.
+                    return;
+                }
                 self.st.wins.retain(|x| x.hwnd != h);
                 self.st.switch.retain(|x| *x != h);
                 self.switch_all.retain(|x| *x != h);
                 self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
                 self.dirty |= topic::ALL;
-                self.after(Tick::Windows, 200);
             }
 
             Act::Media(c) => {
@@ -476,12 +489,7 @@ impl App {
                 self.st.desktop = on;
                 let link = self.link.clone();
                 util::thread("desktop switch", move || {
-                    let r = if on {
-                        crate::entry::enable(&std::env::current_exe().unwrap_or_default())
-                    } else {
-                        crate::entry::disable();
-                        Ok(())
-                    };
+                    let r = if on { crate::entry::enable(&std::env::current_exe().unwrap_or_default()) } else { crate::entry::disable().map_err(|e| e.to_string()) };
                     link.send(jobs::Msg::Desktop(r));
                 });
                 self.dirty |= topic::VIEW;
@@ -564,29 +572,29 @@ impl App {
         self.st.windows_on(id, monitor).iter().map(|w| w.hwnd).collect()
     }
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
-    fn app(&mut self, id: &str, monitor: isize) {
-        let w = self.windows_of(id, monitor);
+    fn app(&mut self, id: &str, at: At) {
+        let w = self.windows_of(id, at.monitor);
         let front = w.iter().position(|h| *h == self.st.active);
         let away = front.is_some_and(|i| self.st.wins.iter().any(|x| x.hwnd == w[i] && x.minimized));
         let Some(first) = w.first().copied() else {
-            return self.launch(id.to_string(), false);
+            return self.launch(id.to_string(), false, false, Some(at));
         };
         match front.filter(|_| !away) {
             Some(i) if w.len() == 1 => {
                 self.close(false);
                 self.poke(id, Poke::Dip);
-                wins::minimize(w[i]);
+                self.put_away(w[i]);
             }
             Some(_) => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
                 // The one at the very back comes next, so clicking again goes through all of them.
-                wins::activate(*w.last().unwrap());
+                self.bring(*w.last().unwrap());
             }
             None => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
-                wins::activate(first);
+                self.bring(first);
             }
         }
     }
@@ -595,16 +603,19 @@ impl App {
         // On whatever screen it is.
         let all: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| w.hwnd).collect();
         let Some(w) = smooth_core::tasks::to_show(&all, self.st.active) else {
-            return self.launch(id.to_string(), false);
+            return self.launch(id.to_string(), false, false, None);
         };
         self.close(false);
         self.poke(id, Poke::Hop(STEP));
-        wins::activate(w);
+        self.bring(w);
     }
-    fn launch(&mut self, id: String, admin: bool) {
+    fn launch(&mut self, id: String, admin: bool, new_window: bool, at: Option<At>) {
         self.expect();
         self.close(false);
         self.starts(&id);
+        if !admin {
+            self.launching(&id, new_window, at);
+        }
         util::thread("launch", move || {
             apps::launch(&id, admin);
         });
@@ -840,7 +851,7 @@ impl App {
             Act::ShowProgram(i) if b.after.is_some() => {
                 if let Some(w) = b.rows.get(i).and_then(|p| p.windows.iter().find(|w| wins::current(w, false))).copied() {
                     self.close(false);
-                    wins::activate(w.hwnd);
+                    self.bring(w.hwnd);
                 }
             }
             _ => {}

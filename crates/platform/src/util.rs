@@ -40,6 +40,10 @@ pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("SMOOTH_HOME") {
         return p.into();
     }
+    // The tests of this crate must never reach what the user keeps.
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("shellite-test-{}", std::process::id()));
+    }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join(smooth_core::APP)
 }
@@ -69,15 +73,51 @@ pub fn reg_u32(root: HKEY, path: &str, name: &str) -> Option<u32> {
     unsafe { RegGetValueW(root, &HSTRING::from(path), &HSTRING::from(name), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)) }.is_ok().then_some(v)
 }
 pub fn reg_bytes(root: HKEY, path: &str, name: &str) -> Option<Vec<u8>> {
+    read_value(root, path, name, RRF_RT_ANY).ok().flatten()
+}
+pub(crate) fn read_value(root: HKEY, path: &str, name: &str, flags: REG_ROUTINE_FLAGS) -> Result<Option<Vec<u8>>> {
     let (path, name) = (HSTRING::from(path), HSTRING::from(name));
     unsafe {
         let mut n = 0u32;
-        RegGetValueW(root, &path, &name, RRF_RT_ANY, None, None, Some(&mut n)).ok().ok()?;
+        let status = RegGetValueW(root, &path, &name, flags, None, None, Some(&mut n));
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        status.ok()?;
         let mut v = vec![0u8; n as usize];
-        RegGetValueW(root, &path, &name, RRF_RT_ANY, None, Some(v.as_mut_ptr() as _), Some(&mut n)).ok().ok()?;
+        RegGetValueW(root, &path, &name, flags, None, Some(v.as_mut_ptr() as _), Some(&mut n)).ok()?;
         v.truncate(n as usize);
-        Some(v)
+        Ok(Some(v))
     }
+}
+/// Exactly what is stored, with nothing repaired or expanded.
+pub(crate) fn raw_value(root: HKEY, path: &str, name: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
+    let name = HSTRING::from(name);
+    unsafe {
+        let mut key = HKEY::default();
+        RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_QUERY_VALUE, &mut key).ok().ok()?;
+        let key = Owned::new(key);
+        let (mut kind, mut n) = (REG_VALUE_TYPE::default(), 0u32);
+        RegQueryValueExW(*key, &name, None, None, None, Some(&mut n)).ok().ok()?;
+        let mut v = vec![0u8; n as usize];
+        RegQueryValueExW(*key, &name, None, Some(&mut kind), Some(v.as_mut_ptr()), Some(&mut n)).ok().ok()?;
+        v.truncate(n as usize);
+        Some((kind, v))
+    }
+}
+/// With the environment variables filled in.
+pub(crate) fn expand(text: &str) -> Option<String> {
+    use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
+    let text = HSTRING::from(text);
+    unsafe {
+        let mut out = vec![0u16; ExpandEnvironmentStringsW(&text, None) as usize];
+        let n = ExpandEnvironmentStringsW(&text, Some(&mut out)) as usize;
+        (n > 0 && n <= out.len()).then(|| String::from_utf16(&out[..n - 1]).ok())?
+    }
+}
+/// Only a missing value means the caller may install a new one.
+pub fn reg_string(root: HKEY, path: &str, name: &str) -> Result<Option<String>> {
+    Ok(read_value(root, path, name, RRF_RT_REG_SZ)?.map(|b| reg_string_text(&b)))
 }
 /// The names of the keys under a key.
 pub fn reg_keys(root: HKEY, path: &str) -> Vec<String> {
@@ -98,7 +138,10 @@ pub fn reg_keys(root: HKEY, path: &str) -> Vec<String> {
 }
 pub fn reg_text(root: HKEY, path: &str, name: &str) -> Option<String> {
     let b = reg_bytes(root, path, name)?;
-    Some(text(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()))
+    Some(reg_string_text(&b))
+}
+fn reg_string_text(b: &[u8]) -> String {
+    text(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())
 }
 /// Live host backdrop blur requires Windows 11 (build 22000+).
 pub fn win11() -> bool {
@@ -244,6 +287,11 @@ pub fn monitor_at(x: i32, y: i32) -> isize {
 
 /// Open anything the shell can open: a path, a link, `ms-settings:` pages.
 pub fn open(target: &str) -> bool {
+    if crate::desktop::alone() {
+        if let Some(route) = crate::apps::file_route(target) {
+            return crate::desktop::route(route);
+        }
+    }
     run(target, "", false)
 }
 pub fn run(target: &str, args: &str, admin: bool) -> bool {
@@ -401,6 +449,13 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_registry_value_is_distinct_from_a_failed_read() {
+        use super::{reg_string, HKEY, HKEY_CURRENT_USER};
+        assert_eq!(reg_string(HKEY_CURRENT_USER, "Software", "ShelliteMissingTestValue").unwrap(), None);
+        assert!(reg_string(HKEY::default(), "Software", "Shell").is_err());
+    }
+
     #[test]
     fn knows_the_language_of_windows() {
         let name = super::ui_language();

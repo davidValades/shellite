@@ -397,6 +397,7 @@ pub enum Quick {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Menu {
+    MoveWindow(isize, usize),
     App(String),
     StartApp(String),
     /// Asks first: many uninstallers do not.
@@ -515,6 +516,8 @@ pub enum Act {
     EndTask(String),
     EndProcess(u32),
     Window(isize),
+    Workspace(smooth_core::desktops::Command),
+    OverviewPage(usize),
     ShowDesktop,
     CloseWindow(isize),
     Media(os::media::Cmd),
@@ -714,6 +717,38 @@ pub struct AccountDrag {
     pub top: f32,
 }
 
+#[derive(Default)]
+pub struct Overview {
+    pub away: HashMap<isize, AwayWindow>,
+    pub current: usize,
+    pub groups: Vec<Vec<String>>,
+    pub drag: Option<DesktopDrag>,
+}
+
+pub struct AwayWindow {
+    pub desktop: usize,
+    pub pid: u32,
+    pub title: String,
+    pub app: String,
+}
+
+impl AwayWindow {
+    pub fn label(&self) -> String {
+        format!("{} {} · {}", smooth_core::i18n::tr("Desktop"), self.desktop + 1, self.title)
+    }
+}
+
+impl Overview {
+    pub fn source(&self, h: isize) -> usize {
+        self.away.get(&h).map_or(self.current, |w| w.desktop)
+    }
+}
+
+pub struct DesktopDrag {
+    pub window: isize,
+    pub target: Option<usize>,
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -815,6 +850,7 @@ pub struct State {
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
+    pub overview: Option<Overview>,
     pub monitor: isize,
     /// The main one of the screens with a bar.
     pub main: isize,
@@ -915,6 +951,7 @@ impl State {
             screen_day: 0,
             wifi_ask: None,
             switch: vec![],
+            overview: None,
             monitor: 0,
             main: 0,
             claude_ready: false,

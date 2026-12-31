@@ -1,8 +1,10 @@
 //! Live pictures of other windows, drawn by the window manager on top of everything else in ours.
+use smooth_motion::curve::pieces;
 use smooth_shapes::{rect, Rect};
 use std::ffi::c_void;
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::*;
@@ -183,6 +185,96 @@ impl Thumbs {
             }
         }
     }
+    /// Let the picture of a window move across ours, in `rows` strips that may go their own ways. `pose` says where a
+    /// strip is after so many seconds, for a picture of this size. Outside `clip` nothing of it is seen. It stays where
+    /// it ends until `land`. `None` if the window has no picture, or Windows no longer has what this is made of.
+    pub fn fly(&mut self, source: isize, radius: f32, clip: Rect, rows: usize, secs: f32, pose: impl Fn((f32, f32), usize, f32) -> Pose) -> Option<Flying> {
+        let make = shared()?;
+        let win = self.win;
+        let t = self.tree()?;
+        let src = HWND(source as _);
+        let mut ids = vec![];
+        let made = unsafe {
+            (|| -> Result<IDCompositionVisual2> {
+                let plain = DwmRegisterThumbnail(win, src)?;
+                let size = DwmQueryThumbnailSourceSize(plain);
+                let _ = DwmUnregisterThumbnail(plain);
+                let size = size?;
+                if size.cx <= 0 || size.cy <= 0 {
+                    return Err(E_FAIL.into());
+                }
+                let (w, h) = (size.cx as f32, size.cy as f32);
+                let all = t.dev.CreateVisual()?;
+                all.SetClip2(&D2D_RECT_F { left: clip.x, top: clip.y, right: clip.right(), bottom: clip.bottom() })?;
+                let whole = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
+                const ENABLE_3D: u32 = 0x400_0000;
+                let p = DWM_THUMBNAIL_PROPERTIES {
+                    dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,
+                    rcDestination: whole,
+                    rcSource: whole,
+                    opacity: 255,
+                    fVisible: true.into(),
+                    ..Default::default()
+                };
+                for i in 0..rows {
+                    let (mut v, mut id) = (std::ptr::null_mut(), 0isize);
+                    make(win, src, 2, &p, t.dev.as_raw(), &mut v, &mut id).ok()?;
+                    ids.push(id);
+                    if v.is_null() {
+                        return Err(E_FAIL.into());
+                    }
+                    let v: IDCompositionVisual2 = IUnknown::from_raw(v).cast()?;
+                    let page = t.dev.CreateVisual()?;
+                    page.AddVisual(&v, false, None)?;
+                    if rows == 1 {
+                        page.SetClip(&rounded(&t.dev, (w, h), radius)?)?;
+                    } else {
+                        // They overlap by a hair, or the desktop would shine through the joints.
+                        let (top, bottom) = (h * i as f32 / rows as f32, h * (i + 1) as f32 / rows as f32 + 1.0);
+                        page.SetClip2(&D2D_RECT_F { left: 0.0, top, right: w, bottom: bottom.min(h) })?;
+                    }
+                    let m = t.dev.CreateMatrixTransform()?;
+                    let at = |t: f32| pose((w, h), i, t);
+                    let element = |row: i32, column: i32, f: &dyn Fn(f32) -> f32| match along(&t.dev, f, secs)? {
+                        Along::Still(x) => m.SetMatrixElement2(row, column, x),
+                        Along::Moves(a) => m.SetMatrixElement(row, column, &a),
+                    };
+                    element(0, 0, &|t| at(t).scale.0)?;
+                    element(1, 1, &|t| at(t).scale.1)?;
+                    element(2, 0, &|t| at(t).x)?;
+                    element(2, 1, &|t| at(t).y)?;
+                    page.SetTransform(&m)?;
+                    if let Along::Moves(a) = along(&t.dev, &|t| at(t).opacity, secs)? {
+                        let g = t.dev.CreateEffectGroup()?;
+                        g.SetOpacity(&a)?;
+                        page.SetEffect(&g)?;
+                    }
+                    all.AddVisual(&page, false, None)?;
+                }
+                t.host.AddVisual(&all, false, None)?;
+                t.dev.Commit()?;
+                Ok(all)
+            })()
+        };
+        match made {
+            Ok(all) => Some(Flying { ids, all }),
+            Err(_) => {
+                ids.into_iter().for_each(|id| drop(unsafe { DwmUnregisterThumbnail(id) }));
+                None
+            }
+        }
+    }
+    /// It is not needed any more.
+    pub fn land(&mut self, f: Flying) {
+        unsafe {
+            for id in f.ids {
+                let _ = DwmUnregisterThumbnail(id);
+            }
+            if let Some(t) = &self.tree {
+                let _ = t.host.RemoveVisual(&f.all).and_then(|()| t.dev.Commit());
+            }
+        }
+    }
     fn drop_pic(&self, p: Pic) {
         unsafe {
             let _ = DwmUnregisterThumbnail(p.id);
@@ -257,15 +349,50 @@ impl Pic {
     }
 }
 
-fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32) -> Result<IDCompositionVisual2> {
+/// Where a moving picture is, as a whole or one strip of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub x: f32,
+    pub y: f32,
+    pub scale: (f32, f32),
+    pub opacity: f32,
+}
+
+/// The picture of a window on its way. `Thumbs::land` takes it off the screen.
+pub struct Flying {
+    ids: Vec<isize>,
+    all: IDCompositionVisual2,
+}
+
+enum Along {
+    Still(f32),
+    Moves(IDCompositionAnimation),
+}
+fn along(dev: &IDCompositionDesktopDevice, f: &dyn Fn(f32) -> f32, secs: f32) -> Result<Along> {
+    let first = f(0.0);
+    let p = pieces(f, secs, 1.0 / 60.0);
+    let end = f(secs);
+    if end == first && p.iter().all(|p| p.c == [first, 0.0, 0.0, 0.0]) {
+        return Ok(Along::Still(first));
+    }
     unsafe {
-        let v: IDCompositionVisual2 = v.cast()?;
-        let clip = t.dev.CreateRectangleClip()?;
+        let a = dev.CreateAnimation()?;
+        for p in &p {
+            a.AddCubic(p.at as f64, p.c[0], p.c[1], p.c[2], p.c[3])?;
+        }
+        a.End(secs as f64, end)?;
+        Ok(Along::Moves(a))
+    }
+}
+
+/// The corners of a window, in its own pixels.
+fn rounded(dev: &IDCompositionDesktopDevice, size: (f32, f32), q: f32) -> Result<IDCompositionRectangleClip> {
+    unsafe {
+        let clip = dev.CreateRectangleClip()?;
         clip.SetLeft2(0.0)?;
         clip.SetTop2(0.0)?;
         clip.SetRight2(size.0)?;
         clip.SetBottom2(size.1)?;
-        let q = radius / k;
         clip.SetTopLeftRadiusX2(q)?;
         clip.SetTopLeftRadiusY2(q)?;
         clip.SetTopRightRadiusX2(q)?;
@@ -274,6 +401,14 @@ fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32
         clip.SetBottomLeftRadiusY2(q)?;
         clip.SetBottomRightRadiusX2(q)?;
         clip.SetBottomRightRadiusY2(q)?;
+        Ok(clip)
+    }
+}
+
+fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32) -> Result<IDCompositionVisual2> {
+    unsafe {
+        let v: IDCompositionVisual2 = v.cast()?;
+        let clip = rounded(&t.dev, size, radius / k)?;
         let page = t.dev.CreateVisual()?;
         page.SetTransform2(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: at.x, M32: at.y })?;
         page.SetClip(&clip)?;

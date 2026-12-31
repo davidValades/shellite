@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
 pub enum Msg {
+    StatisticsDue(u64),
     TemperatureSetup(bool, std::io::Result<()>),
     Pawn(Result<Option<f32>, String>),
     Key(os::keys::Key),
@@ -54,6 +55,10 @@ pub enum Msg {
     Apps(Vec<os::apps::App>, std::collections::HashSet<String>),
     /// Installed apps changed on this computer.
     AppsChanged,
+    /// Files is there, but did not start, so this folder or file was not shown.
+    FilesFailed(String),
+    /// The rectangle that chooses icons on the desktop has moved, or is gone.
+    Selecting,
     /// What is pinned to the Windows taskbar.
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),

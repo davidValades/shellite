@@ -44,12 +44,9 @@ pub fn trusted(failed: u32) -> bool {
     failed < 2
 }
 /// Sets up the task that looks after signing in. It ends by itself when either desktop is there.
-pub fn check_task(name: &str) -> String {
-    let look = "Start-Sleep 30; $s = (Get-Process -Id $PID).SessionId; \
-        $there = Get-CimInstance Win32_Process | Where-Object { $_.SessionId -eq $s -and ($_.Name -eq 'explorer.exe' -or ($_.Name -eq 'shellite.exe' -and $_.CommandLine -match '--shell-run')) }; \
-        if (-not $there) { \
-        Remove-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' Shell -ErrorAction SilentlyContinue; \
-        Start-Process explorer.exe }";
+pub fn check_task(name: &str, command: &str) -> String {
+    // A stale task must never remove a replacement shell.
+    let look = rescue_script(command);
     // Encoded, so that no quotation mark can get lost on the way.
     let bytes: Vec<u8> = look.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let code = base64(&bytes);
@@ -62,6 +59,47 @@ pub fn check_task(name: &str) -> String {
          Register-ScheduledTask '{name}' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null"
     )
 }
+
+fn rescue_script(command: &str) -> String {
+    r#"Start-Sleep 30
+$key = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
+$s = (Get-Process -Id $PID).SessionId
+$filter = 'SessionId=' + $s + ' AND (Name=''explorer.exe'' OR Name=''shellite.exe'')'
+$apps = Get-CimInstance Win32_Process -Filter $filter
+if ($apps | Where-Object { $_.Name -eq 'shellite.exe' -and $_.CommandLine -match '(?:^|\s)--shell-run(?:\s|$)' }) { return }
+$explorer = $apps | Where-Object Name -eq 'explorer.exe'
+if ($explorer) {
+    # A folder window alone does not provide a desktop.
+    Add-Type -Name Desktop -Namespace Shellite -MemberDefinition '
+        [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetShellWindow();
+        [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);' -ErrorAction Stop
+    [uint32]$owner = 0
+    [void][Shellite.Desktop]::GetWindowThreadProcessId([Shellite.Desktop]::GetShellWindow(), [ref]$owner)
+    if ($explorer.ProcessId -contains $owner) { return }
+}
+$shell = Get-ItemPropertyValue $key Shell -ErrorAction SilentlyContinue
+if ($shell -eq 'COMMAND') {
+    Remove-ItemProperty $key Shell -ErrorAction SilentlyContinue
+    try { Start-Process explorer.exe -ErrorAction Stop; $action = 'explorer-requested' }
+    catch { $action = 'explorer-launch-failed' }
+    try {
+        $dir = [IO.Directory]::CreateDirectory((Join-Path $env:LOCALAPPDATA 'Shellite'))
+        $log = Join-Path $dir.FullName 'recovery.log'
+        $line = "$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) desktop-absent $action -`n"
+        if ([IO.File]::Exists($log) -and [IO.FileInfo]::new($log).Length + $line.Length -gt 65536) {
+            Move-Item -LiteralPath $log -Destination (Join-Path $dir.FullName 'recovery.previous.log') -Force -ErrorAction Stop
+        }
+        [IO.File]::AppendAllText($log, $line)
+    } catch {}
+    $exe = $shell.Split([char]34)[1]
+    $old = [IO.Path]::ChangeExtension($exe, 'old.exe')
+    $new = [IO.Path]::ChangeExtension($exe, 'new.exe')
+    if (![IO.File]::Exists($exe) -and [IO.File]::Exists($old) -and [IO.File]::Exists($new)) {
+        [IO.File]::Move($old, $exe)
+    }
+}"#
+    .replace("COMMAND", &command.replace('\'', "''"))
+}
 fn base64(b: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     b.chunks(3)
@@ -72,9 +110,22 @@ fn base64(b: &[u8]) -> String {
         .collect()
 }
 
+/// A custom Winlogon Shell and a running ShellAppRuntime do not establish that
+/// Windows Shell Launcher processed the Run keys. Check the actual parent.
+pub fn shell_launcher(parent: &str, system: &str) -> bool {
+    let Some((dir, exe)) = parent.rsplit_once('\\') else { return false };
+    !system.is_empty() && dir.eq_ignore_ascii_case(system) && (exe.eq_ignore_ascii_case("eshell.exe") || exe.eq_ignore_ascii_case("CustomShellHost.exe"))
+}
+
 /// What Task Manager keeps about a startup entry. Without anything there it is on.
 pub fn approved(bytes: Option<&[u8]>) -> bool {
-    bytes.and_then(|b| b.first()).is_none_or(|b| b & 1 == 0)
+    bytes.is_none_or(|b| b.first().is_some_and(|flag| flag & 1 == 0))
+}
+
+/// Only leading markers affect a RunOnce entry, in either order.
+pub fn run_once_deferred(name: &str, safe_mode: bool) -> Option<bool> {
+    let prefix = &name[..name.len() - name.trim_start_matches(['!', '*']).len()];
+    (!safe_mode || prefix.contains('*')).then(|| prefix.contains('!'))
 }
 
 /// Program and arguments of a command line as it stands in the registry, where many forget the quotes.
@@ -187,11 +238,28 @@ pub type Places = BTreeMap<String, (i32, i32)>;
 /// One arrangement for every way the screens have been set up, so that a screen that is away for a while disturbs nothing.
 pub type Arrangements = BTreeMap<String, Places>;
 
+/// Keep the icon and its label inside the nearest monitor's work area.
+pub fn fit_icon(areas: &[crate::widgets::Area], (x, y): (i32, i32), (w, h): (i32, i32)) -> (i32, i32) {
+    areas
+        .iter()
+        .filter(|a| a.w >= w && a.h >= h)
+        .map(|a| (x.clamp(a.x, a.x + a.w - w), y.clamp(a.y, a.y + a.h - h)))
+        .min_by_key(|&(u, v)| u128::from(x.abs_diff(u)).pow(2) + u128::from(y.abs_diff(v)).pow(2))
+        .unwrap_or((x, y))
+}
+
 /// Which icons have to go where to stand as they were left. Those that would end up outside stay where Windows put them.
 pub fn put_back(now: &[(String, (i32, i32))], kept: &Places, size: (i32, i32)) -> Vec<(usize, (i32, i32))> {
     let kept: HashMap<String, (i32, i32)> = kept.iter().map(|(n, p)| (n.to_lowercase(), *p)).collect();
     let inside = |p: (i32, i32)| (0..size.0).contains(&p.0) && (0..size.1).contains(&p.1);
     now.iter().enumerate().filter_map(|(i, (n, at))| kept.get(&n.to_lowercase()).filter(|p| *p != at && inside(**p)).map(|p| (i, *p))).collect()
+}
+
+/// What to write down: where the icons are, and where those were that are not there now. A synced folder may be late or away.
+pub fn remember(now: &[(String, (i32, i32))], kept: Option<&Places>) -> Places {
+    let here: std::collections::HashSet<String> = now.iter().map(|(n, _)| n.to_lowercase()).collect();
+    let away = kept.into_iter().flatten().filter(|(n, _)| !here.contains(&n.to_lowercase())).map(|(n, p)| (n.clone(), *p));
+    now.iter().cloned().chain(away).collect()
 }
 
 /// The screen beside one, on its right or on its left. Around the edge it goes on at the other end.
@@ -232,9 +300,21 @@ mod tests {
     }
     #[test]
     fn task_manager_has_the_last_word() {
-        assert!(approved(None) && approved(Some(&[])) && approved(Some(&[2, 0, 0, 0])) && approved(Some(&[6])));
+        assert!(approved(None) && approved(Some(&[2, 0, 0, 0])) && approved(Some(&[6])));
+        assert!(!approved(Some(&[])));
         assert!(!approved(Some(&[3, 0, 0, 0])) && !approved(Some(&[1])));
     }
+    #[test]
+    fn startup_safe_mode_requires_an_explicit_run_once_prefix() {
+        assert_eq!(run_once_deferred("job", false), Some(false));
+        assert_eq!(run_once_deferred("!job", false), Some(true));
+        assert_eq!(run_once_deferred("!job", true), None);
+        assert_eq!(run_once_deferred("job*", true), None);
+        assert_eq!(run_once_deferred("*job", true), Some(false));
+        assert_eq!(run_once_deferred("*!job", true), Some(true));
+        assert_eq!(run_once_deferred("!*job", true), Some(true));
+    }
+
     #[test]
     fn command_lines() {
         let s = |l: &str| split(l);
@@ -249,6 +329,16 @@ mod tests {
         assert_eq!(s("ñ.exe é"), is("ñ.exe", "é"));
     }
     #[test]
+    fn only_a_system_shell_launcher_parent_delegates_startup() {
+        let delegated = |parent| shell_launcher(parent, r"C:\Windows\System32");
+        assert!(delegated(r"c:\windows\SYSTEM32\EShell.exe"));
+        assert!(delegated(r"C:\Windows\System32\CustomShellHost.exe"));
+        for parent in ["", "eshell.exe", r"D:\Tools\CustomShellHost.exe", r"C:\Windows\System32\userinit.exe", r"C:\Windows\System32\ShellAppRuntime.exe"] {
+            assert!(!delegated(parent));
+        }
+    }
+
+    #[test]
     fn only_what_belongs_on_the_desktop() {
         let folders = [r"C:\Users\Ada\Desktop".to_string(), r"C:\Users\Public\Desktop".into()];
         let show = |name: &str, set: &[(&str, u32)]| on_desktop(name, &folders, r"C:\Users\Ada", |id| set.iter().find(|s| s.0.eq_ignore_ascii_case(id)).map(|s| s.1));
@@ -261,12 +351,41 @@ mod tests {
         assert!(show(&bin, &[]) && !show(&bin, &[(RECYCLE_BIN, 1)]));
     }
     #[test]
+    fn redirected_desktops_only_include_direct_children() {
+        let folders = [r"\\server\users\Ada\Escritorio".to_string(), r"D:\Compartido\Escritorio\".into()];
+        let show = |name| on_desktop(name, &folders, r"C:\Users\Ada", |_| None);
+        assert!(show(r"\\SERVER\users\ada\Escritorio\a.txt"));
+        assert!(show(r"D:\Compartido\Escritorio\a.txt"));
+        assert!(!show(r"\\server\users\Ada\Escritorio anterior\a.txt"));
+        assert!(!show(r"\\server\users\Ada\Escritorio\Carpeta\a.txt"));
+        assert!(!show(r"C:\Users\Ada\Desktop\a.txt"));
+    }
+    #[test]
     fn icons_go_back_to_their_places() {
         let now = [("C:\\A.txt".to_string(), (10, 10)), ("b".into(), (10, 110)), ("new".into(), (10, 210)), ("far".into(), (10, 310))];
         let kept: Places = [("c:\\a.TXT", (500, 40)), ("b", (10, 110)), ("far", (5000, 40)), ("gone", (1, 1))].map(|(n, p)| (n.to_string(), p)).into();
         assert_eq!(put_back(&now, &kept, (2560, 1440)), [(0, (500, 40))]);
         assert_eq!(put_back(&now, &kept, (6000, 1440)).len(), 2);
         assert!(put_back(&now, &Places::new(), (2560, 1440)).is_empty());
+    }
+    #[test]
+    fn icons_that_are_away_keep_their_places() {
+        let kept: Places = [("C:\\A.txt", (1, 1)), ("late", (2, 2))].map(|(n, p)| (n.to_string(), p)).into();
+        let now = [("c:\\a.txt".to_string(), (5, 5)), ("new".into(), (6, 6))];
+        let all: Places = [("c:\\a.txt", (5, 5)), ("late", (2, 2)), ("new", (6, 6))].map(|(n, p)| (n.to_string(), p)).into();
+        assert_eq!(remember(&now, Some(&kept)), all);
+        assert_eq!(remember(&now, None).len(), 2);
+    }
+    #[test]
+    fn icons_avoid_screen_gaps_and_taskbars() {
+        use crate::widgets::Area;
+        let screens = [Area { x: 0, y: 0, w: 1280, h: 960, dpi: 96 }, Area { x: 1280, y: 240, w: 1920, h: 1000, dpi: 144 }];
+        let fit = |p| fit_icon(&screens, p, (48, 80));
+        assert_eq!(fit((1500, 100)), (1500, 240));
+        assert_eq!(fit((1290, 100)), (1232, 100));
+        assert_eq!(fit((3200, 1240)), (3152, 1160));
+        assert_eq!(fit((-30, 190)), (0, 190));
+        assert_eq!(fit((2000, 400)), (2000, 400));
     }
     #[test]
     fn whose_shell() {
@@ -277,8 +396,62 @@ mod tests {
     #[test]
     fn text_as_letters() {
         assert_eq!(["", "f", "fo", "foo", "foob"].map(|t| base64(t.as_bytes())), ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg=="]);
-        let t = check_task("x");
+        let t = check_task("x", r#""C:\Apps\shellite.exe" --sign-in"#);
         assert!(t.contains("-EncodedCommand UwB0AGEAcgB0AC0AUwBsAGUAZQBwACAAMwAwA") && !t.contains("Remove-ItemProperty"));
+    }
+    #[test]
+    fn rescue_only_removes_the_registered_command() {
+        let script = rescue_script(r#""C:\O'Brien\shellite.exe" --sign-in"#);
+        assert!(script.contains(r#"-eq '"C:\O''Brien\shellite.exe" --sign-in'"#));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_process_cannot_suppress_desktop_recovery() {
+        // Stop before any registry or file operation. The fake PID cannot own a desktop window.
+        let script = rescue_script("ours");
+        let (probe, _) = script.split_once("$shell = Get-ItemPropertyValue").unwrap();
+        let test = format!(
+            r#"$ErrorActionPreference = 'Stop'
+function Get-CimInstance {{ param($ClassName, $Filter) $candidate }}
+function NeedsRescue {{
+{probe}
+return $true
+}}
+$candidate = [pscustomobject]@{{Name='shellite.exe';CommandLine='shellite.exe --shell-run'}}
+if (NeedsRescue) {{ throw 'live desktop' }}
+$candidate = [pscustomobject]@{{Name='explorer.exe';ProcessId=4294967294}}
+if (!(NeedsRescue)) {{ throw 'folder' }}"#,
+            probe = probe.strip_prefix("Start-Sleep 30").unwrap()
+        );
+        assert!(std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &test]).status().unwrap().success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn interrupted_swap_restores_only_a_missing_binary() {
+        let dir = std::env::temp_dir().join(format!("Shellite O'Brien {}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let exe = dir.join("shellite.exe");
+        let old = exe.with_extension("old.exe");
+        let new = exe.with_extension("new.exe");
+        let command = format!(r#""{}" --sign-in"#, exe.display());
+        let script = rescue_script(&command);
+        // Run only the file operations. Never touch Winlogon or launch Explorer.
+        let (_, files) = script.split_once("    $exe = ").unwrap();
+        let repair = || {
+            let code = format!("$ErrorActionPreference='Stop'; $shell=$env:TEST_SHELL; $exe = {}", files.trim_end_matches('}'));
+            assert!(std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &code]).env("TEST_SHELL", &command).status().unwrap().success());
+        };
+        std::fs::write(&old, "previous").unwrap();
+        repair();
+        assert!(!exe.exists());
+        std::fs::write(&new, "next").unwrap();
+        repair();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"previous");
+        std::fs::write(&old, "stale").unwrap();
+        repair();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"previous");
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn windows_of_explorer() {

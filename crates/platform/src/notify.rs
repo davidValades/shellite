@@ -1,7 +1,7 @@
 //! Notifications that other apps show.
 use crate::sqlite::{stamp as file_stamp, Db};
 use crate::Post;
-use smooth_core::looks::{Looks, NotificationPoll};
+use smooth_core::looks::{Listed, Looks, NotificationPoll};
 use smooth_core::toast::{face, lines, link, Face};
 use std::collections::HashSet;
 use std::ffi::CStr;
@@ -37,7 +37,14 @@ pub enum Cmd {
     Look,
     Remove(u32),
     Clear,
+    /// Nobody can see the screen, or somebody can again.
+    Rest(bool),
 }
+
+/// How often to ask whether anything was written. The change event only works for packaged apps.
+const TURN: Duration = Duration::from_millis(1500);
+/// The same while the screen is off or locked. There is a look at once when that ends.
+const RESTING: Duration = Duration::from_secs(15);
 
 /// The list that Windows itself keeps.
 fn database() -> Option<PathBuf> {
@@ -50,6 +57,13 @@ fn stamp() -> Option<(Stamp, Option<Stamp>)> {
     let db = database()?;
     // New entries go to a second file first, which is not always there.
     Some((file_stamp(&db)?, file_stamp(&db.with_extension("db-wal"))))
+}
+
+/// Which notifications are written there and have not run out. The same file keeps the tiles, the badges and every
+/// program that may send something, so most of what is written has nothing to do with them.
+fn listed(db: &Db) -> Option<Vec<Vec<String>>> {
+    const ALL: &CStr = c"SELECT Id, ArrivalTime FROM Notification WHERE Type LIKE 'toast%' AND (ExpiryTime = 0 OR ExpiryTime > ?1) ORDER BY Id";
+    db.rows(ALL, (crate::util::now() + 11_644_473_600) * 10_000_000)
 }
 
 /// Read them from the list that Windows itself keeps. The official way to the words of a notification brings
@@ -132,12 +146,14 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         // Still to be done, if the look right after it fails.
         let (mut cleared, mut forced) = (false, false);
         let mut looks = Looks::default();
+        let mut toasts = Listed::default();
+        let mut turn = TURN;
         let mut fallback = NotificationPoll::default();
         let mut listener_only = false;
         loop {
-            // The change event only works for packaged apps, so look every now and then. Every notification
-            // there is costs several calls into another process, so ask first whether anything was written.
-            let command = rx.recv_timeout(Duration::from_millis(1500));
+            // Every notification there is costs several calls into another process, so ask first whether
+            // anything was written, and then whether it was one of them.
+            let command = rx.recv_timeout(turn);
             if command.is_ok() {
                 fallback.reset();
             }
@@ -154,12 +170,22 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                     looks.again();
                 }
                 Ok(Cmd::Look) => looks.again(),
+                Ok(Cmd::Rest(on)) => {
+                    turn = if on { RESTING } else { TURN };
+                    if on {
+                        continue;
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(_) => break,
             }
             // Before the look: what is written during it counts for the next one.
             let mark = stamp();
             if !fallback.due(mark.is_some()) || !looks.due(mark) {
+                continue;
+            }
+            let same = !toasts.due(database().filter(|_| mark.is_some()).and_then(|p| listed(&Db::open(&p)?)));
+            if same && !looks.asked() && !forced && !listener_only {
                 continue;
             }
             if listener_only && mark.is_some() {
@@ -228,6 +254,21 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_toasts_that_have_not_run_out_are_listed() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        assert!(listed(&db).is_none(), "another build of Windows may keep them differently");
+        assert!(db.rows(c"CREATE TEMP TABLE Notification (Id INTEGER, Type TEXT, ArrivalTime INTEGER, ExpiryTime INTEGER)", 0).is_some());
+        assert_eq!(listed(&db).unwrap().len(), 0);
+        assert!(db
+            .rows(
+                c"INSERT INTO Notification VALUES (1, 'toast', 5, 0), (2, 'toast', 6, 9223372036854775807), (3, 'toast', 7, 1), (4, 'tile', 8, 0), (5, 'badge', 9, 0), (6, 'toastCondensed', 10, 0)",
+                0
+            )
+            .is_some());
+        assert_eq!(listed(&db).unwrap(), [["1", "5"], ["2", "6"], ["6", "10"]]);
+    }
 
     #[test]
     fn cleared_notifications_stay_gone_until_windows_drops_them() {

@@ -97,8 +97,9 @@ pub(super) fn checked(root: &Path, file: &Path) -> bool {
 
 pub(super) fn read(root: &Path, path: &Path) -> Option<(String, bool)> {
     if !markdown(path) || !local_root(root) || !checked(root, path) { return None; }
-    let mut data = Vec::new();
-    open_local(path, u64::MAX)?.take((LIMIT + 1) as u64).read_to_end(&mut data).ok()?;
+    let file = open_local(path, u64::MAX)?;
+    let mut data = Vec::with_capacity(file.metadata().map_or(0, |m| m.len().min(LIMIT as u64 + 1) as usize));
+    file.take((LIMIT + 1) as u64).read_to_end(&mut data).ok()?;
     let cut = data.len() > LIMIT;
     data.truncate(LIMIT);
     let mut text = String::from_utf8(data).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());

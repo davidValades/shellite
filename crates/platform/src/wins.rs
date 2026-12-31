@@ -397,6 +397,59 @@ pub fn resize(h: isize, up: bool) {
         }
     }
 }
+/// Whether Win+Down would minimise it.
+pub fn goes_to_the_bar(h: isize) -> bool {
+    let w = hwnd(h);
+    unsafe { !IsZoomed(w).as_bool() && !IsIconic(w).as_bool() && GetWindowLongW(w, GWL_STYLE) as u32 & WS_MINIMIZEBOX.0 != 0 }
+}
+pub fn minimized(h: isize) -> bool {
+    unsafe { IsIconic(hwnd(h)).as_bool() }
+}
+/// What can be seen of a window, without the invisible edges, and on which monitor. For one that is minimised: where it will be
+/// when it comes back.
+pub fn seen(h: isize) -> Option<(isize, Rect)> {
+    unsafe {
+        let w = hwnd(h);
+        if !IsIconic(w).as_bool() {
+            let mut q = RECT::default();
+            if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_err() {
+                GetWindowRect(w, &mut q).ok()?;
+            }
+            return Some((id_of(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)), from(q)));
+        }
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        GetWindowPlacement(w, &mut p).ok()?;
+        let m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(m, &mut i).as_bool() {
+            return None;
+        }
+        if p.flags.contains(WPF_RESTORETOMAXIMIZED) {
+            return Some((id_of(m), from(i.rcWork)));
+        }
+        let style = GetWindowLongW(w, GWL_STYLE) as u32;
+        let edge = if style & WS_THICKFRAME.0 != 0 {
+            let dpi = GetDpiForWindow(w).max(96);
+            // One pixel of it is the line that can be seen.
+            (GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) - 1) as f32
+        } else {
+            0.0
+        };
+        // Placements are measured from the work area, except those of tool windows.
+        let tool = GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
+        let (dx, dy) = if tool { (0, 0) } else { (i.rcWork.left - i.rcMonitor.left, i.rcWork.top - i.rcMonitor.top) };
+        let r = from(p.rcNormalPosition).offset(dx as f32, dy as f32);
+        Some((id_of(m), rect(r.x + edge, r.y, r.w - 2.0 * edge, r.h - edge)))
+    }
+}
+/// Without the movement Windows gives a window that is minimised or comes back, because ours takes its place. This does not
+/// wait for the program. Whoever turns it off turns it on again.
+pub fn still(h: isize, on: bool) {
+    let v = on as i32;
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd(h), DWMWA_TRANSITIONS_FORCEDISABLED, &v as *const _ as _, 4);
+    }
+}
 pub fn close(h: isize) {
     unsafe {
         let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
@@ -610,10 +663,14 @@ pub enum Change {
     Taskbar,
     /// A window like the one Windows shows the volume in; which one.
     Bubble(isize),
+    /// A window of a program was shown, or (`true`) uncovered, as Windows does with apps from the Store; only with `OPENED`.
+    Opened(isize, bool),
 }
 
 /// Report `Change::Moved` as well.
 pub static FOLLOW: AtomicBool = AtomicBool::new(false);
+/// Report `Change::Opened` as well.
+pub static OPENED: AtomicBool = AtomicBool::new(false);
 /// While a window is dragged it moves with every step of the mouse; this often is enough.
 const MOVES: Duration = Duration::from_millis(50);
 
@@ -649,6 +706,7 @@ pub fn watch(post: Post<Change>) {
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
+                    _ if opened(h) => return tell(Change::Opened(id(h), false)),
                     _ => return,
                 }
                 // Explorer may show it as often as we hide it. Whoever hears of it looks again a little later.
@@ -657,11 +715,20 @@ pub fn watch(post: Post<Change>) {
                     return;
                 }
                 SHOWN.set(Some(now));
+                crate::tray::look();
                 Change::Taskbar
+            }
+            EVENT_OBJECT_UNCLOAKED if opened(h) => {
+                tell(Change::Opened(id(h), true));
+                Change::List
             }
             _ => Change::List,
         };
         tell(what);
+    }
+    /// Most of what is shown are menus, tips and parts of windows.
+    fn opened(h: HWND) -> bool {
+        OPENED.load(Relaxed) && unsafe { GetAncestor(h, GA_ROOT) } == h && on_taskbar(h)
     }
     fn tell(what: Change) {
         POST.with_borrow(|p| {

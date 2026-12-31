@@ -7,6 +7,9 @@ use windows::{core::{w, PWSTR}, Win32::{
     UI::{Shell::IsUserAnAdmin, WindowsAndMessaging::*},
 }};
 
+pub mod namespace;
+pub mod route;
+
 pub const TOLD: usize = 0x5348_4C41;
 
 pub fn single_marker() -> PathBuf {

@@ -74,6 +74,30 @@ For the same reason a spring from a value to the same value is not started at al
 
 If Windows is set to show no animations, values jump and only short fades remain.
 
+## Windows of programs
+
+`crates/shell/src/effects.rs` decides what plays when a window opens, is minimised or comes back; `compose::Passage` draws it.
+
+A window of another program cannot be hidden for a moment. Cloaking it is refused, and making it transparent waits for the
+program: 70 ms with one that was busy for 60, and no effect at all while it did not answer. So the windows are never touched. Glass
+and light are drawn above them, in the overlay of the bar, and the picture that flies or folds is the one the window manager has
+of the window (`Thumbs::fly`). The only thing told to Windows is to leave out its own movement for 0.7 seconds, which waits
+for nobody.
+
+Glass that sets out before the window needs to know where to go. `core::places` keeps the last place of the window of each app and how
+long it took to come. After twice that time the glass goes back to the icon. Apps that need longer than 1.2 seconds get no pane; a drop
+waits above their icon.
+
+New windows are heard of through the hook that is there anyway, and only with an effect chosen (`wins::OPENED`). There is one
+appointment for what comes next (`Tick::Effects`) and none when nothing plays.
+
+A minimised window has to stay hidden until its picture is there, or both would be seen. It is brought back after about 205 ms, and
+after 394 ms with the funnel. Any other action on a window brings it back at once.
+
+The whole of it runs in a test that starts the shell on a private desktop. It needs an empty folder:
+`SMOOTH_HOME=<folder> cargo test -p smooth-shell every_effect -- --ignored`.
+`measure_shell` in the examples of `platform` compares what builds and settings cost at rest.
+
 ## Painting
 
 A view is a function `fn(&mut Ui)`. It draws itself and, in the same pass, records what it is made of: clickable spots with their action and
@@ -171,6 +195,14 @@ The bar reserves its strip as an ordinary app bar, so maximised windows end abov
 When our tray host forwards an app bar message to Explorer, it re-allocates the shared `APPBARDATA` block for Explorer's process and
 copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes.
 
+Without Explorer, the tray answers app bar requests directly. It packs registered strips in registration order on each monitor,
+after Shellite's own strip. Auto-hide ownership is per edge and monitor. Screen changes, full-screen windows and client removal
+trigger notifications. The taskbar worker records original and requested rectangles in `appbars.json` before changing the work area.
+The supervisor restores matching edges after a crash. It leaves changed display layouts alone. When the journal cannot be read,
+every present screen gets its whole area back. `appbars.seen` lists those screens, so one that was away, such as the monitor of an
+undocked laptop, is given its whole area once when it returns. Nothing is touched if Explorer owns the desktop by then. Requests to change Shellite's
+own settings through ABM_SETSTATE are unsupported.
+
 ## Hiding
 
 What a screen shows of the bar is one of four things (`Side` in `shell/overlay.rs`): all of it, only the pill, only a panel in the middle
@@ -207,6 +239,11 @@ Programs send their icons to the window of class `Shell_TrayWnd`. Smooth has one
 passes it on unchanged, so Explorer stays up to date and takes over without a gap when Smooth ends. The layout of those requests is
 not documented by Microsoft; the notes of the [ManagedShell](https://github.com/cairoshell/ManagedShell) project (Apache-2.0) were the source.
 The parser accepts any bytes without panicking.
+
+Nothing is looked at periodically (`tray/watch.rs`). Windows reports when a process with a taskbar changes the order of its windows, when a
+window with an icon or a place at the edge is gone, and when a taskbar appears, and each report leads to one look. Listening is limited to
+those threads and processes. A timer runs only while something is unfinished: a new taskbar of Explorer that has no list of tasks yet, programs
+that may still bring their icon back, or a window that takes its time to close. It gives up after 15 looks, until there is news.
 
 ## Limits and faces
 
@@ -306,8 +343,9 @@ Render these views with `--render tasks` and `--render tasks-performance`. The o
 ## Trying things
 
 - `shellite --try` starts beside the taskbar and takes no keys.
-- `shellite --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
-  `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
+- `shellite --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg] [scroll=300] [effect=drop]` paints one view with made-up data and no window: `bar`, `home`,
+  `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `overview`, `overview-empty`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
+- `shellite --render overview out.png es previews=docs/images` uses four sample screenshots from the repository for the Win+Tab thumbnails. It never captures open windows.
 - `shellite --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once.
@@ -318,4 +356,4 @@ Render these views with `--render tasks` and `--render tasks-performance`. The o
 
 - An assistant to chat with: not before 1.0. It needs keys, a renderer for answers, and a good reason to be in a shell.
 - Updates that install themselves: a shell should not restart in the middle of something.
-- Managing Windows' own virtual desktops through private APIs. Shellite supports [local window groups](escritorios-virtuales.md) when running on its own. Win+Tab shows windows in the current group.
+- Managing Windows' own virtual desktops through private APIs. Shellite supports [local window groups](escritorios-virtuales.md) when running on its own. Win+Tab lists windows across all groups and requests live thumbnails only for visible windows on the current group.

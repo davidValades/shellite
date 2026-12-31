@@ -3,6 +3,42 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.8
+
+### Effects for windows
+
+- Settings → Appearance has six effects for windows that open: Halo, Mist, Drop, Blind, Flight and Funnel. None is chosen at first, so nothing changes until you pick one. A click on one shows it right there.
+- They also play when you minimise a window or bring it back from the bar or with the shortcuts of Shellite. A switch turns that part off. Funnel only plays then.
+- With Drop, Blind, Flight and Funnel, a window that comes back from the bar is ready as soon as its picture has landed, after two to four tenths of a second.
+- Drop and Blind set out before the window is there. For that, Shellite remembers where the window of each app was the last time. It does so while any effect is chosen, and only on your computer.
+- Nothing plays in games, over full-screen windows, with the battery saver on, or when animation effects are off in Windows.
+
+### The desktop
+
+- Selecting icons with a rectangle now draws it in glass, in your accent colour. High contrast keeps the rectangle of Windows.
+- Dragging it takes far less work, and it no longer follows the mouse after you let go somewhere else.
+- Icons stay where you put them more reliably: when a screen comes back, when another program is busy with the file of their places, and when you leave.
+
+### Opening and saving files
+
+- With the file window of Shellite, the one of Windows no longer flashes up first in most programs. You may still see it for a moment when a program is slow, or when you choose a folder.
+- A program that hangs no longer hides the file window of another one.
+
+### Without Explorer
+
+- Settings, web links, special folders, shortcuts to files and ZIP archives open without it. If you chose Explorer for ZIP archives, they still open there.
+- Win+Tab shows your desktops with their windows, and you can move windows between them.
+- Win+M shows the desktop, like Win+D. Press it again to bring the windows back.
+- Bars of other programs keep their space on each screen, and icons next to the clock no longer depend on Explorer.
+- Programs that start with Windows start once, after the desktop is there, and Shellite respects those you turned off. Apps from the Microsoft Store that start by themselves do not start yet.
+- If the desktop hangs or cannot start, Explorer comes back by itself, and a short local record says why.
+
+### Less work at rest
+
+- Shellite no longer reads all your notifications with every change Windows makes to its list. It does when one comes or goes, and every few minutes to be sure.
+- The meters on the bar are painted when a number changes noticeably. Small changes can take about ten seconds to show, and temperatures a little longer.
+- Reading a README uses less memory, and closing it gives that back.
+
 ## 0.3.7
 
 ### Optimium

@@ -9,7 +9,7 @@ Consulta la [documentación del escritorio y widgets](ESCRITORIO.md) y la [maque
 Hay tres comprobaciones distintas.
 
 1. **Quién controla el escritorio.** El valor `Shell` del usuario indica qué se intentará iniciar. Hay que contrastarlo con el propietario de [`GetShellWindow()`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getshellwindow), la ventana de escritorio de Shellite y su vigilante. En Windows 11 puede aparecer `ShellAppRuntime.exe` como anfitrión.
-2. **Qué puede volver a abrir Explorer.** Las aplicaciones pueden invocar directamente `explorer.exe /select`. El traspaso de una carpeta a Shellite puede suceder después de que ya haya arrancado otro proceso. El Panel de control y algunas ubicaciones virtuales aún se delegan. En una prueba de uso diario hay que registrar arranques transitorios además de procesos residentes.
+2. **Qué puede volver a abrir Explorer.** Las aplicaciones pueden invocar directamente `explorer.exe /select`. El traspaso de una carpeta a Shellite puede suceder después de que ya haya arrancado otro proceso. Shellite aloja la vista nativa del Panel de control y de las carpetas virtuales. Si el proveedor no admite la navegación o la selección, se conserva la ventana externa. En una prueba de uso diario hay que registrar arranques transitorios además de procesos residentes.
 3. **Qué interfaces proporciona Windows.** La vista de iconos, las extensiones de menú, Ejecutar y los diálogos comunes de archivos pueden existir sin una barra de Explorer. Sustituirlos visualmente requiere trabajo independiente. Las aplicaciones también pueden dibujar sus propios selectores.
 
 Conviene mantener `explorer.exe` instalado para la recuperación. El objetivo de uso diario es poder iniciar sesión, trabajar y salir sin depender de un Explorer residente. Una sesión de prueba en un escritorio Win32 aparte no demuestra que funcionen el arranque en frío o la recuperación de una cuenta real.
@@ -25,6 +25,25 @@ El selector comparte con Archivos los iconos de la barra lateral, la ruta, la b�
 El [selector](../files/plugins/rust-explorer/picker/README.md) reconoce diálogos estándar mediante eventos fuera del proceso. Windows puede mostrarlos brevemente antes de avisar. La selección de carpetas, los programas elevados y los casos que no se reconocen conservan su propia ventana. No se modifican archivos del sistema ni se carga código en el navegador.
 
 En un escritorio Win32 aislado se comprobó el propietario de `GetShellWindow()` con `--shell-run` en modo de prueba y se lanzó el selector por separado. Brave, con perfil temporal, descargó un HTML local con otro nombre y en otra carpeta. Se comprobaron los bytes del archivo. Con diálogos de prueba se verificaron también el tipo devuelto, la cancelación, el rechazo de una sobrescritura, una carpeta nueva y la recuperación al terminar el selector.
+
+## Objetivo: uso diario sin Explorer, con rescate
+
+La meta no es borrar `explorer.exe`: es que Windows inicie directamente en Shellite y que Explorer no se ejecute durante el uso normal, ni siquiera de forma transitoria. Explorer debe seguir instalado y poder volver por una acción explícita o automáticamente si Shellite no arranca o falla repetidamente. `ShellAppRuntime.exe` es un componente distinto de Windows y queda fuera de esta sustitución.
+
+El seguimiento principal está en la [issue #20](https://github.com/davidValades/shellite/issues/20). Sus tareas se dividen en sub-issues para poder implementarlas y cerrarlas por separado:
+
+- [ ] [Escritorio nativo: iconos, operaciones y disposición](https://github.com/davidValades/shellite/issues/26).
+- [ ] [Carpetas especiales y enrutamiento sin Explorer](https://github.com/davidValades/shellite/issues/23).
+- [ ] [Selectores de archivos: cubrir diálogos pendientes y documentar límites](https://github.com/davidValades/shellite/issues/24).
+- [ ] [Bandeja del sistema independiente de Explorer](https://github.com/davidValades/shellite/issues/25).
+- [ ] [Compatibilidad con AppBars de terceros](https://github.com/davidValades/shellite/issues/30).
+- [ ] [Programas de inicio: cubrir las fuentes que procesa Explorer](https://github.com/davidValades/shellite/issues/28).
+- [ ] [Vista general de escritorios virtuales en `Win+Tab`](https://github.com/davidValades/shellite/issues/27).
+- [ ] [Inicio de sesión, actualizaciones y recuperación de emergencia](https://github.com/davidValades/shellite/issues/22).
+- [ ] [Validación de compatibilidad en sesiones reales](https://github.com/davidValades/shellite/issues/21).
+- [ ] [Medición de rendimiento y detección de arranques residuales](https://github.com/davidValades/shellite/issues/29).
+
+La documentación describe el estado técnico y las pruebas; las sub-issues son el seguimiento de ejecución. No se considerará listo para uso diario hasta validar el inicio en frío sin Explorer, las rutas de rescate y el rendimiento en la misma máquina.
 
 ## Cómo está hecho
 
@@ -48,12 +67,113 @@ En un escritorio Win32 aislado se comprobó el propietario de `GetShellWindow()`
 
 - Mayús pulsada al iniciar sesión: Explorer solo esa vez.
 - Dos inicios seguidos en los que el escritorio no llega a durar un minuto: el ajuste se apaga solo.
-- Una tarea de Windows revisa la sesión a los 30 segundos. Si no están ni Shellite ni Explorer, borra el valor y abre Explorer.
+- Si el contador de fallos está dañado o no se puede guardar, se devuelve el escritorio a Explorer para evitar un bucle de arranque.
+- Una tarea de Windows revisa la sesión a los 30 segundos. Si falta el escritorio de Shellite y hay procesos de Explorer, comprueba si alguno controla el escritorio. Una ventana de carpeta por sí sola no impide el rescate. La tarea solo borra el valor y abre Explorer si sigue configurado el mismo comando de inicio. Las tareas antiguas conservan su comportamiento hasta volver a activar el ajuste.
 - Tres fallos en un minuto, o salir de Shellite: Explorer en la misma sesión.
+
+El vigilante comprueba la ventana al arrancar y al cumplirse un minuto del inicio de sesión. Después espera sin sondeo. Si el escritorio se bloquea, `shellite --quit` solicita la salida normal. Si no termina en diez segundos, el vigilante comprueba dos veces el bloqueo antes de cerrar su propio proceso hijo y volver a Explorer.
+
+Solo `--sign-in` puede lanzar programas de inicio. `--shell` permite recuperar el escritorio sin repetirlos. La vuelta a Explorer se confirma comprobando quién controla el escritorio.
+
+### Quién procesa el inicio
+
+**Inicio habitual con el valor Shell de Winlogon.** El supervisor reserva las dos marcas volátiles de inicio en `Explorer\SessionInfo\<sesión>` antes de abrir el anfitrión de aplicaciones. Solo despacha la lista si consigue crear ambas y el escritorio responde. Si la segunda reserva falla, deshace la primera. Shellite respeta las marcas que ya existían. Una reserva denegada o incompleta puede dejar programas pendientes.
+
+El supervisor conserva una única reserva durante los reintentos, la actualización y la vuelta a la versión anterior. Si devuelve la sesión a Explorer antes de despachar la lista, libera las marcas que creó. Una vez iniciado el despacho conserva ambas para evitar duplicados. Si el supervisor termina a mitad de la lista, las entradas restantes pueden quedar pendientes hasta la siguiente sesión. No hay un sondeo periódico.
+
+La lista habitual incluye `Run` del usuario y del equipo, la vista de 32 bits del equipo y las carpetas Inicio. Una entrada ausente en `StartupApproved` conserva el comportamiento predeterminado. Si Windows deniega la lectura, el valor está vacío o la aplicación está desactivada, Shellite la omite. Se respetan las restricciones de Windows para `Run` y `RunOnce` del usuario y para `Run` del equipo.
+
+Para `RunOnce` del usuario, Shellite necesita poder leer y retirar el valor. Lo retira antes de iniciar el comando salvo con el prefijo `!`, que aplaza la retirada hasta que Windows acepta el lanzamiento. Shellite no espera el código de salida del programa. Si al releer el valor detecta un cambio, lo conserva. En modo seguro omite la lista habitual y solo admite entradas puntuales con el prefijo `*`.
+
+**Windows Shell Launcher.** En equipos administrados donde [Shell Launcher](https://learn.microsoft.com/windows/configuration/shell-launcher/configure) inicia directamente `shellite.exe --sign-in`, Windows ya procesa `Run` y `RunOnce`. Shellite reconoce el proceso padre [Eshell.exe o CustomShellHost.exe](https://learn.microsoft.com/windows/configuration/shell-launcher/) en el directorio de sistema. En este modo deja el inicio y la acción de salida a Windows. No instala ni configura esa característica. El administrador debe configurar la recuperación del puesto. No se presupone que Shell Launcher procese las carpetas Inicio ni las tareas de paquetes.
+
+El valor `Shell` personalizado, la edición de Windows y la presencia de `ShellAppRuntime.exe` por sí solos no demuestran delegación. Si un intermediario oculta el proceso padre o Windows impide consultarlo, Shellite usa la ruta habitual y respeta las marcas de sesión existentes. Evita intermediarios en la configuración administrada.
+
+Si Windows impide leer o borrar el valor de inicio, Shellite conserva la tarea de rescate y detiene la desinstalación. La prueba de Mayús simula la lectura de la tecla y comprueba que se conserva el contador de fallos. Falta validar la pulsación física durante el inicio de sesión.
+
+Si un corte deja juntos `shellite.old.exe` y `shellite.new.exe` sin `shellite.exe`, la tarea de rescate abre primero Explorer. Después recupera el nombre del ejecutable anterior. El inicio con Shellite queda desactivado. La tarea no ejecuta la copia recuperada.
+
+### Registro de recuperación
+
+`%LOCALAPPDATA%\Shellite\recovery.log` guarda una línea por intervención. La aplicación usa `SMOOTH_HOME` cuando se configura un directorio de pruebas. Al superar 64 KiB, el registro anterior sustituye a `recovery.previous.log`. No hay sondeo ni escrituras periódicas. Si el directorio no admite escrituras, el rescate continúa sin registro.
+
+Cada línea contiene la hora Unix en segundos, el motivo, la acción o resultado y el código de salida hexadecimal si existe. El guion indica que no se recibió un código. No se guardan argumentos, nombres de usuario, rutas ni títulos.
+
+| Motivo | Interpretación |
+|---|---|
+| `shift`, `explorer-once`, `quit` | Salida voluntaria o inicio puntual con Explorer |
+| `counter-invalid`, `counter-read`, `counter-write`, `sign-in-limit` | Contador de inicio dañado, inaccesible o con dos fallos |
+| `desktop-crash`, `desktop-error`, `crash-limit` | Reintento del supervisor o límite de fallos alcanzado |
+| `desktop-stalled`, `takeover-failed` | Escritorio bloqueado o sustitución fallida |
+| `handover-failed`, `update-start-failed` | Intento de restaurar la versión anterior |
+| `desktop-absent` | Intervención de la tarea de emergencia de Windows |
+| `workspace-start`, `workspace-supervisor`, `workspace-exit`, `explorer-returned` | Recuperación de ventanas marcadas al iniciar, supervisar, salir o volver a Explorer |
+| `workspace-write` | Cancelación del cambio de escritorio por un fallo al guardar las ventanas |
+| `area-journal-damaged` | El registro de áreas de trabajo no se podía leer y cada pantalla recuperó su área completa |
+| `files-create`, `files-load` | Fallo al crear o cargar la lista nativa e intento de abrir la vista de Windows |
+| `guard-open`, `guard-exit`, `guard-retry`, `guard-crash`, `manual` | Rescate de la barra de Windows o reinicio tras un fallo en modo compatible |
+
+`explorer` confirma que Explorer controla el escritorio. `explorer-requested` solo confirma que la tarea pudo solicitar su inicio. `simulated` identifica una prueba aislada. Para actualizar una tarea antigua hay que volver a activar el ajuste.
+
+### Probar el inicio y los bloqueos sin cambiar la sesión
+
+Con una copia de prueba del ejecutable, ejecuta cada caso por separado desde la raíz del proyecto.
+
+```text
+cargo run --locked -p smooth-platform --example isolated -- target\fast\shellite.exe --sign-in
+cargo run --locked -p smooth-platform --example isolated -- target\fast\shellite.exe --recovery-start
+cargo run --locked -p smooth-platform --example isolated -- target\fast\shellite.exe --recovery
+```
+
+El caso `--sign-in` comprueba que un escritorio que responde borra el contador al minuto, que la salida es limpia y que dos fallos previos impiden otro intento. Usa un directorio temporal y no lanza los programas de inicio.
+
+`--recovery-start` bloquea la interfaz durante el arranque. `--recovery` espera al final de la comprobación inicial y pide salir con `--quit`. Ambos comprueban que terminan el proceso bloqueado y su supervisor. En este escritorio privado el supervisor simula la entrega a Explorer. Las pruebas no validan Winlogon ni la tarea programada.
+
+### Usar Explorer en el próximo inicio
+
+Desde la copia configurada como escritorio, `shellite --desktop explorer-once` pide una sesión con Explorer. No cierra la sesión actual. `shellite --desktop` muestra si la petición sigue pendiente y `shellite --desktop cancel-once` la cancela.
+
+Al iniciar sesión, Shellite consume la petición antes de reservar los programas de inicio. Windows puede entonces procesar las tareas de paquetes y las entradas de equipo que correspondan a esa sesión. La petición no borra el contador de fallos. Si Explorer recupera el escritorio, Shellite vuelve a quedar configurado para la sesión siguiente.
+
+Es una opción de compatibilidad. En el inicio habitual sin Shell Launcher, Shellite no ejecuta ni borra `RunOnce` del equipo, incluidas las entradas de 32 bits. Microsoft limita [RunOnce de equipo](https://learn.microsoft.com/windows/win32/setupapi/run-and-runonce-registry-keys) a miembros de Administradores al iniciar sesión después de reiniciar. [Shell Launcher](https://learn.microsoft.com/windows/configuration/shell-launcher/) no está disponible en Windows Pro.
+
+La API [StartupTask](https://learn.microsoft.com/uwp/api/windows.applicationmodel.startuptask) enumera las tareas del propio paquete. [ActivateApplication](https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-iapplicationactivationmanager-activateapplication) abre la aplicación mediante el contrato de lanzamiento genérico. Shellite deja a Windows la activación de inicio específica de cada paquete. No ejecuta auxiliares extraídos del manifiesto ni modifica permisos o preferencias del usuario. En el inicio habitual no se garantiza la activación de esas tareas.
+
+`cargo test --locked --workspace startup` comprueba la detección del proceso padre, las reservas parciales y el despacho ante un arranque lento, un fallo y una actualización interrumpida. Las pruebas usan directorios temporales y estados simulados. No ejecutan entradas reales ni demuestran el comportamiento de un equipo administrado.
+
+### Comprobar los programas de inicio
+
+Ejecuta este diagnóstico de solo lectura al iniciar sesión con Explorer y después con Shellite, antes de abrir aplicaciones a mano.
+
+```text
+cargo run --locked --manifest-path files/Cargo.toml -p winrust-common --example check_startup
+```
+
+El diagnóstico contrasta las tareas habilitadas con el manifiesto actual de cada paquete. Busca el ejecutable por su ruta en la sesión actual y cuenta las entradas visibles de `RunOnce` del equipo en ambas vistas del registro. Un proceso presente no demuestra quién lo inició. Un proceso ausente puede haber terminado. El diagnóstico no ejecuta tareas ni modifica el registro.
+
+### Iconos que tenía Explorer
+
+Al activar el inicio sin Explorer, desde Ajustes, con `--desktop on` o con el instalador, Shellite pregunta a Explorer dónde está cada icono y lo guarda en `desktop-explorer-v1.json`. Solo lee, mediante las interfaces públicas `IShellWindows` e `IFolderView`. No carga código en Explorer ni modifica su disposición. Si no responde en tres segundos, la activación sigue sin la copia.
+
+Las dos vistas de iconos usan esa copia solo si `desktop.json` no tiene una disposición para las mismas pantallas. Lo que se haya colocado en Shellite tiene prioridad, aunque se repita la copia.
+
+- La copia solo contiene la configuración de pantallas que había en ese momento.
+- Los iconos que se muevan en Explorer entre la activación y el siguiente inicio no se recogen. `shellite --desktop-snapshot` repite la copia mientras Explorer esté abierto.
+- Si Explorer no tiene el escritorio, no hay a quién preguntar. Shellite no interpreta los datos privados que Explorer guarda en el registro.
+- Shellite ajusta los iconos a su cuadrícula. La posición puede variar en menos de una celda.
 
 ### Desde el instalador
 
 `install.ps1 -ReplaceExplorer` llama a `shellite --install --desktop`: copia los archivos, escribe el valor `Shell`, cierra Explorer igual que su orden «Salir de Explorer» y arranca `--shell`. Sin esa opción solo pone la barra. Desde una consola de administrador no cambia el escritorio al momento, porque todo lo que se abriese después sería administrador: queda para el siguiente inicio de sesión. Si el escritorio no aparece en 25 segundos, apaga el ajuste y devuelve Explorer.
+
+### Cuándo se sigue usando Explorer
+
+Con Shellite como escritorio, las carpetas se abren en Shellite Files. También los accesos directos a carpetas, las órdenes `explorer.exe` con una ubicación o `/select`, «Abrir en ventana nueva», «Abrir ubicación del archivo» y los `.zip` cuando Windows los tiene asociados a sus carpetas comprimidas. Si otro programa abre los `.zip`, se respeta.
+
+- Si falta `shellite-files.exe`, se usa Explorer.
+- Si está pero no arranca o termina con un error en los primeros cinco segundos, Shellite avisa una vez por intento y no abre Explorer. No detecta un proceso que se queda bloqueado sin mostrar su ventana.
+- Otro programa puede lanzar `explorer.exe` directamente. Shellite oculta esa ventana y abre la carpeta en Files, pero Explorer llega a arrancar.
+- Los verbos de extensiones de terceros y las asociaciones de otros tipos de archivo pueden iniciar el programa que elijan.
 
 ## Comprobado en un escritorio aislado
 
@@ -96,13 +216,15 @@ En la sesión real, con el valor `Shell` puesto y Explorer cerrado a mano: arran
 ## Pendiente
 
 - Ajustes de fondo distintos de «Rellenar» y «Extender».
-- El Panel de control y otras carpetas que no están en un disco siguen en Explorer.
-- Barras de otros programas que piden espacio en la pantalla (AppBar).
-- Programas de inicio de la Tienda y entradas `RunOnce` del equipo.
-- Copiar al empezar la disposición de iconos que tenía Explorer.
-- Vista completa de los [escritorios virtuales](escritorios-virtuales.md). Los atajos para crear, cambiar y cerrar grupos ya existen. `Win+Tab` muestra las ventanas del actual.
+- Las ubicaciones virtuales usan una ventana de Shellite Files con la vista de Windows. Alt+Izquierda, Alt+Derecha y Alt+Arriba navegan por ella. Las extensiones de terceros pueden iniciar otros procesos al ejecutar sus verbos.
+- Probar en una sesión real las barras de otros programas que piden espacio (AppBar), con varias pantallas, escalas distintas y un portátil que se desacopla. Shellite ya las atiende y las pruebas aisladas cubren el reparto, la recuperación y la vuelta de una pantalla.
+- Los programas de inicio de la Tienda y las entradas `RunOnce` del equipo no se ejecutan en el inicio habitual. Es un límite conocido, con [una sesión de Explorer](#usar-explorer-en-el-próximo-inicio) como alternativa.
+- Faltan `Win+.` y `Win+;` (panel de emojis) y `Win+Mayús+M`: los registra `explorer.exe`, que no está en marcha. `Win+M` ya lo atiende Shellite; queda por probar en una sesión real.
+- La selección de carpetas conserva el diálogo de Windows.
+- Comprobar en un inicio real que los iconos copiados de Explorer quedan en su sitio. La lectura desde Explorer ya se ha comprobado.
+- Probar [Win+Tab](escritorios-virtuales.md) en una sesión real con varias pantallas, con especial atención al foco, las miniaturas y el arrastre entre escritorios.
 - Medir en la misma máquina el coste de los dos procesos del selector, la latencia hasta ver el contenido y la actividad de disco en reposo. Repetir con el selector desactivado y con varias ventanas.
-- Verificar inicio directo, actualizaciones interrumpidas y vuelta de emergencia sin duplicar los programas de inicio. Registrar el motivo de cada recuperación.
+- Verificar inicio directo, actualizaciones interrumpidas y vuelta de emergencia sin duplicar los programas de inicio. Contrastar el registro con los resultados de la sesión real.
 
 ## Medición
 

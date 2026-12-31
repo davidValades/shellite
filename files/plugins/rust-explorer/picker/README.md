@@ -15,7 +15,7 @@ The file manager and picker share shortcut labels, Fluent icons and file type ic
 
 The library function `choose` asks for one existing file in the calling program. External dialogs go through `shellite-files.exe --picker`. Its standard input closes when Shellite exits. A second process waits on a private pipe and restores a marked dialog if the first process dies.
 
-The picker receives [out-of-process window events](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwineventhook). Windows may briefly show the original dialog before sending an event. The picker verifies its controls, hides it, and checks the owner process, controls, folder, suggested name and file types again before answering. The application still receives its own [Common Item Dialog](https://learn.microsoft.com/windows/win32/shell/common-file-dialog) result.
+The picker receives [out-of-process window events](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwineventhook). Windows only reports a dialog once it is on screen, but creates its controls some hundred milliseconds earlier. The picker makes an unshown file dialog transparent at that moment, so the original does not flash before ours. It becomes opaque again if the picker leaves it alone, cannot decide within 200 ms, or dies. The picker verifies its controls, hides it, and checks the owner process, controls, folder, suggested name and file types again before answering. The application still receives its own [Common Item Dialog](https://learn.microsoft.com/windows/win32/shell/common-file-dialog) result.
 
 - Only Open queries UI Automation for multiple selection. An Open dialog with a prefilled name stays native.
 - Save As accepts a single existing file or a new name in an existing local directory. Only an explicit **Create** writes a directory. The host chooses the final extension, handles conflicts and writes the file. The edit notification matters. Changing only the displayed text can leave the host pointing at its original path.
@@ -37,4 +37,4 @@ $dest = (New-Item -ItemType Directory -Path (Join-Path $base 'destino') -Force).
 .\target\debug\examples\desk.exe on - $dialog download $base --name v1.html --busy --with $dialog --into $dest --say informe --expect (Join-Path $dest 'informe.html')
 ```
 
-The example can act as its own picker. To check the packaged executable, pass the path to `shellite-files.exe` after `--with`. Use `--say cancel`, `--say windows` or `--say die` without `--into` and `--expect` to check cancellation and recovery.
+The example can act as its own picker. To check the packaged executable, pass the path to `shellite-files.exe` after `--with`. The line "the dialog of Windows could be seen until" must say `0ns` for a dialog the picker answers. Use `--say cancel`, `--say windows` or `--say die` without `--into` and `--expect` to check cancellation and recovery.

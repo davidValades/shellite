@@ -5,21 +5,25 @@ mod app;
 mod clips;
 mod companion;
 mod drop;
+mod effects;
 mod entry;
 mod guard;
 mod icons;
 mod input;
 mod install;
 mod jobs;
+mod lasso;
 mod layout;
 mod monitor;
 mod overlay;
 mod pick;
+use smooth_platform::recovery;
 mod render;
 mod search;
 mod state;
 mod surface;
 mod take;
+mod telemetry;
 mod ui;
 mod uia;
 mod update;
@@ -44,6 +48,7 @@ const HELP: &str = "shellite [option]
   --uninstall   remove that copy
   --shell       be the desktop yourself, where Explorer is not running (an experiment)
   --desktop on|off   sign in to that instead of Explorer; Shift while signing in brings Explorer
+  --desktop explorer-once|cancel-once   use Explorer at the next sign-in only, or cancel that request
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -118,19 +123,27 @@ fn main() {
         "--tasks" => end(monitor::run()),
         "--desktop-demo" => end(smooth_platform::desk_widgets::demo(&args[1..])),
         "--desktop-snapshot" => end(smooth_platform::desk_icons::snapshot()),
-        "--shell" => std::process::exit(alone::watch(false)),
-        entry::SIGN_IN => std::process::exit(alone::watch(true)),
+        "--shell" => std::process::exit(alone::watch(alone::Start::Resume)),
+        entry::SIGN_IN => std::process::exit(alone::watch(alone::Start::sign_in())),
+        "--test-sign-in" if smooth_platform::desktop::testing() && std::env::var_os("SMOOTH_HOME").is_some() => std::process::exit(alone::watch(alone::Start::SignIn)),
         "--desktop" => {
-            let on = arg(1) == "on";
-            if on {
-                if let Err(e) = entry::enable(&std::env::current_exe().unwrap_or_default()) {
-                    eprintln!("{e}");
-                    std::process::exit(1);
-                }
-            } else if arg(1) == "off" {
-                entry::disable();
+            let result = match arg(1) {
+                "on" => entry::enable(&std::env::current_exe().unwrap_or_default()),
+                "off" => entry::disable().map_err(|e| e.to_string()),
+                "explorer-once" => entry::explorer_once(true),
+                "cancel-once" => entry::explorer_once(false),
+                _ => Ok(()),
+            };
+            if let Err(e) = result {
+                eprintln!("{e}");
+                std::process::exit(1);
             }
-            println!("signing in starts {}", if entry::enabled() { smooth_core::APP } else { "Explorer" });
+            let enabled = entry::enabled();
+            if enabled && entry::explorer_pending() {
+                println!("next sign-in: Explorer; subsequent sign-ins: Shellite");
+                return;
+            }
+            println!("signing in starts {}", if enabled { smooth_core::APP } else { "Explorer" });
         }
         alone::SHELL => alone::shell(),
         "--render" => {
@@ -142,11 +155,13 @@ fn main() {
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
-        "--restore" => taskbar::restore(),
+        "--restore" => guard::restore("manual", None),
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
             if let Some(pid) = win::call(win::Call::Quit) {
-                guard::ended(pid, Duration::from_secs(10));
+                if !guard::ended(pid, Duration::from_secs(10)) {
+                    alone::request_rescue(pid);
+                }
             }
         }
         "--install" => end(install::install(if arg(1) == install::DESKTOP { install::Then::Desktop } else { install::Then::Bar })),

@@ -1,7 +1,4 @@
-//! Opens a Settings page (`ms-settings:...`). Settings is a Store app: it opens only while Explorer is the shell (activation
-//! fails with 0x80040900 otherwise, also with a shell window of our own registered). So with rust-explorer in place of Explorer:
-//! start Explorer for as long as Settings is open, then end it again, which keeps the RAM saving. Done on a background thread:
-//! it waits for processes, a hook or UI thread must not. Shared by Win+I (reshell) and the topbar's menus.
+//! Settings activation is independent of shell ownership and recovery.
 mod explorer;
 
 pub use explorer::{
@@ -9,86 +6,11 @@ pub use explorer::{
     mark_autostart_done, wait_for_explorer,
 };
 
-use crate::proc;
-use explorer::{
-    ENROLL, LENT, SETTINGS, any_hung, explorer_tray, has_desktop, kill_hung, kill_stale, raise,
-    settings_shell, showing, w, wait,
-};
-use std::{
-    process::{Command, Stdio},
-    thread::sleep,
-    time::Duration,
-};
-
-fn run(uri: &str) {
-    kill_stale();
-    let mut started = false;
-    let mut lent = std::ptr::null_mut();
-    if !settings_shell() {
-        lent = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, w(LENT).as_ptr()) };
-        // our desktop is a window of class Progman too: with it up Explorer thinks a shell exists and starts as a plain folder host
-        proc::pids("rust-explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
-        // a frame host left from an earlier Explorer stays tied to that dead shell: the Settings frame it hosts is cloaked for
-        // good. Without a shell its windows are not on screen anyway; COM starts a fresh one for the new Explorer.
-        proc::pids("ApplicationFrameHost.exe").into_iter().for_each(proc::kill);
-        mark_autostart_done();
-        let _ = proc::start_shell_explorer();
-        wait(200, explorer_shell);
-        // the shell window appears before the immersive shell services behind it are up
-        wait(150, explorer_tray);
-        sleep(Duration::from_secs(1));
-        started = true;
-    }
-    // through explorer.exe: the page opens with the user's normal token even when this process is elevated
-    // Explorer that never became the shell would take the address for a folder and show a file window (#328)
-    for _ in 0..if settings_shell() { 2 } else { 0 } {
-        let _ = Command::new(r"C:\Windows\explorer.exe").arg(uri).status();
-        wait(80, || !proc::pids(SETTINGS).is_empty());
-        // a cold start takes several seconds to make its window: raise it once it is there, not at a fixed moment
-        wait(100, || proc::pids(SETTINGS).into_iter().any(showing));
-        sleep(Duration::from_millis(300));
-        raise();
-        sleep(Duration::from_secs(3));
-        raise();
-        if !any_hung() {
-            break;
-        }
-        kill_hung();
-    }
-    if started {
-        // ends when Settings is closed, or when it hangs for good
-        // the PIN / Windows Hello dialog is a process of its own hosted by Explorer's immersive shell, and Settings looks hung
-        // while it waits on it: Explorer stays until both are gone (ending it under the dialog left it blank, #110)
-        let (mut bad, mut shown, mut waited) = (0, false, 0);
-        loop {
-            let enrolling = !proc::pids(ENROLL).is_empty();
-            // never on screen within a minute: it will not show any more (Explorer must not stay as the shell for good)
-            if !enrolling && (bad >= 5 || proc::pids(SETTINGS).is_empty() || (!shown && waited >= 30)) {
-                break;
-            }
-            sleep(Duration::from_secs(2));
-            waited += 1;
-            // closing Settings leaves its process suspended with the window cloaked: that counts as closed, but only once it
-            // was on screen (while the blue splash shows, its window is still cloaked)
-            let on_screen = proc::pids(SETTINGS).into_iter().any(showing);
-            shown |= on_screen;
-            bad = if !enrolling && (any_hung() || (shown && !on_screen)) { bad + 1 } else { 0 };
-        }
-        kill_stale();
-        proc::kill_shell_explorers();
-        let rx = rust_explorer_exe();
-        if rx.is_file() && !proc::pids("rust-explorer.exe").into_iter().any(has_desktop) {
-            // with the user's normal token: the bar runs elevated and calls this from its own process, and an elevated desktop
-            // shuts out wallpaper apps (Wallpaper Engine, Lively): Windows refuses their 0x052C request for the window behind
-            // the icons, sent from a normal process to an elevated one (UIPI, #840)
-            let _ = crate::launch::executable_args(&rx, &["--desktop"]);
-        }
-    }
-    if !lent.is_null() {
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(lent) };
-    }
+fn activate(uri: &str, launch: impl FnOnce(&str) -> bool) -> bool {
+    uri.get(..12).is_some_and(|s| s.eq_ignore_ascii_case("ms-settings:")) && !uri.contains(['"', '\r', '\n', '\0']) && launch(uri)
 }
 
+#[cfg(test)]
 pub(crate) fn rust_explorer_exe() -> std::path::PathBuf {
     std::path::PathBuf::from(crate::launch::program_files_dir()).join(r"rust-explorer\rust-explorer.exe")
 }
@@ -195,25 +117,17 @@ fn open_with(uri: &str, own: bool) {
     if open_own_with(uri, own, own_exe, crate::launch::executable_args) {
         return;
     }
-    // run() ends the desktop, so the desktop cannot run it itself: it died half way, with a black screen left (#412)
-    if has_desktop(std::process::id()) {
-        if let Ok(me) = std::env::current_exe() {
-            let _ = Command::new(me).args(["--settings", uri]).stdin(Stdio::null()).spawn();
-            return;
-        }
-    }
-    let uri = uri.to_string();
-    let _ = std::thread::Builder::new().spawn(move || run(&uri)); // shortcut: dies with the host process, which is long-lived (reshell, topbar)
+    let uri = uri.to_owned();
+    let _ = std::thread::Builder::new().spawn(move || open_and_wait(&uri));
 }
 
-/// `rust-explorer --settings <address>`: the desktop's helper, lives until Settings is closed.
+/// Used by --settings and the desktop menu. A failed activation leaves the session untouched.
 pub fn open_and_wait(uri: &str) {
-    run(uri);
+    activate(uri, crate::launch::interactive_uri);
 }
 
 /// Windows Settings > Default apps > this app: where the user picks the app as the default for its file types.
-/// `app` is the value name under HKLM\SOFTWARE\RegisteredApplications (a per-machine install). Windows lets only the
-/// user change the default, so a program can only open this page. The name is escaped for the query string.
+/// The registered name under HKLM\SOFTWARE\RegisteredApplications is escaped for the query string.
 pub fn default_apps_uri(app: &str) -> String {
     let mut s = String::from("ms-settings:defaultapps?registeredAppMachine=");
     for b in app.bytes() {
@@ -230,6 +144,19 @@ pub fn default_apps_uri(app: &str) -> String {
 mod tests {
     use super::{Own, explorer::should_wait_for_explorer, open_own_with, own_page};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn settings_only_asks_for_protocol_activation_even_on_failure() {
+        for success in [true, false] {
+            let mut effects = vec![];
+            let uri = "ms-settings:display";
+            assert_eq!(super::activate(uri, |target| { effects.push(target.to_owned()); success }), success);
+            assert_eq!(effects, [uri]);
+        }
+        for uri in ["explorer.exe", "file:///C:/test", "--restore", "ms-settings:\n--desktop"] {
+            assert!(!super::activate(uri, |_| panic!("unexpected launch")));
+        }
+    }
 
     #[test]
     fn default_apps_page_escapes_the_registered_name() {

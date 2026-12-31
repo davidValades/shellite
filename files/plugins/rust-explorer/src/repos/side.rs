@@ -126,7 +126,9 @@ pub(super) fn close() {
     SIDE.with_borrow(|s| s.stop.store(true, Ordering::Relaxed));
     let serial = SIDE.with_borrow(|s| s.serial + 1);
     SIDE.set(Side { serial, ..Default::default() });
+    readme::trim();
     if !win.is_null() { unsafe { DestroyWindow(win); } }
+    if PANEL.get().is_null() && !project::browsing() { release_frame(); }
 }
 pub(crate) unsafe fn place(x: i32, y: i32, width: i32, height: i32) {
     let win = WINDOW.get();
@@ -143,6 +145,8 @@ pub(crate) unsafe fn place(x: i32, y: i32, width: i32, height: i32) {
             s.items = Vec::new();
             s.read = None;
         });
+        readme::trim();
+        if PANEL.get().is_null() && !project::browsing() { release_frame(); }
     }
 }
 pub(super) fn dirty() { if !WINDOW.get().is_null() { unsafe { InvalidateRect(WINDOW.get(), ptr::null(), 0); } } }

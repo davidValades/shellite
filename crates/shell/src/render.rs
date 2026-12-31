@@ -21,13 +21,19 @@ use smooth_core::usage::{Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`
+thread_local! {
+    /// How far down the list of a panel is looked at.
+    static SCROLL: Cell<f32> = const { Cell::new(0.0) };
+}
+
+/// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb] [scroll=300] [effect=drop]`
 /// With an accent the picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -40,6 +46,10 @@ pub fn run(args: &[String]) -> Result<()> {
         gfx.shared.set_locale(smooth_core::i18n::tag());
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        SCROLL.set(val("scroll").and_then(|s| s.parse().ok()).unwrap_or(0.0));
+        if let Some(e) = val("effect") {
+            st.cfg.look.window_effect = Config::parse(&format!("[look]\nwindow_effect = \"{e}\"")).look.window_effect;
+        }
         let name = args.first().map_or("bar", |s| s.as_str());
         if matches!(name, "tasks" | "tasks-processes" | "tasks-performance" | "tasks-detail") {
             return crate::monitor::render(&gfx, name, args.get(1).map_or("tasks.png", String::as_str), scale, st.pal);
@@ -90,6 +100,14 @@ pub fn run(args: &[String]) -> Result<()> {
             std::process::exit(2);
         };
         let out = args.get(1).cloned().unwrap_or("out.png".into());
+        // DWM cannot supply live windows offscreen. Use only the requested sample directory.
+        if let Some(dir) = val("previews").filter(|_| name == "overview") {
+            for (&h, file) in st.switch.iter().zip(["folders", "tasks-performance", "changes", "desktop-calendar"]) {
+                let path = std::path::Path::new(dir).join(format!("{file}.png"));
+                let p = os::image::load(&path.to_string_lossy(), 1200)?;
+                st.icons.borrow_mut().insert(format!("demo:{h}"), Some(Bitmap::new(p.w, p.h, p.bgra)));
+            }
+        }
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
@@ -500,6 +518,29 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "switcher" => What::Switcher,
+        "overview" | "overview-empty" => {
+            let current = if name == "overview" { 0 } else { 2 };
+            let app = std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned();
+            let files = st.apps[0].id.clone();
+            let groups = vec![vec![files.clone(), app.clone(), files.clone()], vec![st.apps[4].id.clone()], vec![]];
+            st.switch.clear();
+            let samples = [(files, tr("Pictures")), (app.clone(), tr("Task Manager")), (st.apps[0].id.clone(), "Shellite"), (app, tr("Calendar"))];
+            for (win, (icon, title)) in st.wins.iter_mut().zip(samples) {
+                win.title = title.into();
+                st.owner.insert(win.hwnd, icon);
+                if current == 0 {
+                    st.switch.push(win.hwnd);
+                }
+            }
+            let mut view = Overview { current, groups, ..Default::default() };
+            if name == "overview" {
+                st.switch.push(-1);
+                view.away.insert(-1, AwayWindow { desktop: 1, pid: 1, title: "Notes".into(), app: st.apps[4].id.clone() });
+            }
+            st.overview = Some(view);
+            st.selected = 0;
+            What::Switcher
+        }
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {
             let id = "MSEdge";
@@ -802,12 +843,17 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some(r) = out.caret {
             p.fill(r, 0.8, st.pal.accent);
         }
-        for (_, r) in &out.thumbs {
-            p.fill_gradient(*r, 9.0, &[(0.0, rgb(0x2b3350)), (1.0, rgb(0x10131f))], false);
+        for (h, r) in &out.thumbs {
+            if let Some(Some(image)) = st.icons.borrow().get(&format!("demo:{h}")) {
+                let k = (r.w / image.w as f32).min(r.h / image.h as f32);
+                p.image(image, r.center(image.w as f32 * k, image.h as f32 * k), 9.0, 1.0);
+            } else {
+                p.fill_gradient(*r, 9.0, &[(0.0, rgb(0x2b3350)), (1.0, rgb(0x10131f))], false);
+            }
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
-            p.inner(rect(r.x, r.y, r.w, h), |p| {
+            p.inner(rect(r.x, r.y - SCROLL.get().min((h - r.h).max(0.0)), r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
                 let o = ui.out;

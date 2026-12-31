@@ -58,12 +58,16 @@ pub enum Tick {
     Land,
     /// What is being dragged hangs straight again.
     Level,
+    /// The rectangle on the desktop has faded.
+    Lasso,
     MetricMerge,
     Reveal,
     /// Is the window on the pointer still wanted there?
     Haul,
     /// Icons of what is being started hop again.
     Hop,
+    /// Something of the effects for windows is due: see `effects`.
+    Effects,
     Switcher,
     Apps,
     Files,
@@ -75,6 +79,7 @@ pub enum Tick {
     Limits,
     Agents,
     /// Is there a new version?
+    Statistics,
     Update,
     /// What an update has left behind can go.
     Clean,
@@ -110,6 +115,7 @@ pub struct Unsaved {
     pub own: bool,
     pub stash: bool,
     pub screen: bool,
+    pub places: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -174,10 +180,16 @@ pub struct App {
     lister: wins::Lister,
     workspaces: os::desktops::Workspaces,
     walls: HashMap<isize, Rc<Bitmap>>,
+    /// Only while icons on the desktop are being chosen with the pointer.
+    lasso: Option<crate::lasso::Lasso>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// What the islands with measurements were last painted with.
     read: Vec<(Island, Reading)>,
+    /// When all of that was painted, however little had changed, and when any of it was.
+    read_at: (Instant, Instant),
+    /// When the sensors were last asked, and how often since the bar began to show them.
+    sensed: (Option<Instant>, u32),
     disks_at: Option<Instant>,
     /// When T3 Code last wrote something.
     agents_at: Option<(u64, std::time::SystemTime)>,
@@ -225,7 +237,7 @@ pub struct App {
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
     /// The switcher was called with Win+Tab and stays until something is chosen.
-    pub overview: bool,
+    hidden_apps: HashMap<(isize, u32), String>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
@@ -236,6 +248,9 @@ pub struct App {
     pub sketch: Option<u64>,
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
+    pub fx: crate::effects::Effects,
+    /// How often painting has failed since it last went well.
+    failures: u32,
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
     apps_at: Option<Instant>,
@@ -307,8 +322,11 @@ impl App {
             lister: wins::Lister::default(),
             workspaces: Default::default(),
             walls: HashMap::new(),
+            lasso: None,
             used_up: HashMap::new(),
             read: vec![],
+            read_at: (Instant::now(), Instant::now()),
+            sensed: (None, 0),
             disks_at: None,
             agents_at: None,
             hover: None,
@@ -338,13 +356,15 @@ impl App {
             tray_click: None,
             starting: vec![],
             switch_all: vec![],
-            overview: false,
+            hidden_apps: HashMap::new(),
             pasting: None,
             flight: None,
             shots: Default::default(),
             bubble: Default::default(),
             sketch: None,
             taking: None,
+            fx: crate::effects::Effects::new(),
+            failures: 0,
             reveal: false,
             apps_at: None,
             apps_again: vec![],
@@ -372,6 +392,8 @@ impl App {
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
+        desktop::on_files_failed(a.link.post(Msg::FilesFailed));
+        os::desk_select::on_change(a.link.post(|()| Msg::Selecting));
         a.refresh_apps();
         a.wallpaper();
         a.power();
@@ -504,9 +526,15 @@ impl App {
                 s.recover_thumbs();
             }
             self.restyle();
+            failed = false;
             for s in &mut self.screens {
-                let _ = s.refresh(&self.st, self.motion, &self.shown, topic::ALL);
+                failed |= s.refresh(&self.st, self.motion, &self.shown, topic::ALL).is_err();
             }
+        }
+        // Otherwise nothing would paint it again before something changes, which can take a minute.
+        self.failures = if failed { self.failures + 1 } else { 0 };
+        if let Some(ms) = again(self.failures) {
+            self.after(Tick::Restyle, ms);
         }
         let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
         self.take_off();
@@ -557,6 +585,7 @@ impl App {
                 },
             );
         } else if !stats {
+            self.sensed = (None, 0);
             self.cancel(Tick::Stats);
         }
         // The second hand: a running timer, or a song that is being looked at.
@@ -627,7 +656,12 @@ impl App {
                     _ => Vec::new(),
                 };
                 let needs = |i| group.contains(&i) || bar && self.st.cfg.bar.order.contains(&i);
-                let temperature = needs(Island::Temperature);
+                let open = !group.is_empty() || matches!(self.panel(), Some(What::Settings(Page::Bar)));
+                let sense = open || sensors_due(self.sensed.0.map(|t| t.elapsed()), self.sensed.1, self.st.graphics.is_empty());
+                if sense {
+                    self.sensed = (Some(Instant::now()), self.sensed.1.saturating_add(1));
+                }
+                let temperature = sense && needs(Island::Temperature);
                 if temperature && !self.st.pawn_busy {
                     if let Some(reader) = &self.st.pawn {
                         let _ = reader.try_send(());
@@ -638,9 +672,9 @@ impl App {
                     disk_activity,
                     network: widget == Some(Island::Network) || needs(Island::Network),
                     cpu_temperature: temperature && self.st.pawn.is_none(),
-                    graphics: needs(Island::Graphics),
+                    graphics: sense && needs(Island::Graphics),
                     gpu_panel: group.contains(&Island::Graphics),
-                    gpu_temperature: needs(Island::GpuTemperature),
+                    gpu_temperature: sense && needs(Island::GpuTemperature),
                     processes: match widget {
                         Some(Island::Memory) => match &self.st.basics {
                             None => Some(jobs::Processes::Memory),
@@ -682,6 +716,7 @@ impl App {
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
+            Tick::Lasso => self.lasso = None,
             Tick::MetricMerge => {
                 let editing = self.st.metric_edit.is_some();
                 let mut repaint = false;
@@ -738,6 +773,7 @@ impl App {
                 }
             }
             Tick::Haul => self.haul(),
+            Tick::Effects => self.effects_due(),
             Tick::Look => {
                 self.look_around();
                 self.after(Tick::Look, 2000);
@@ -820,6 +856,12 @@ impl App {
                 (self.agents_at, self.st.agents) = (None, None);
                 self.dirty |= topic::APPS | topic::PILL;
             }
+            Tick::Statistics => {
+                if !self.run.trial && !self.run.hands_off && crate::telemetry::enabled(&self.st.cfg.general) {
+                    crate::telemetry::report(&self.st.cfg.general, self.link.clone());
+                    self.after(Tick::Statistics, 86_400_000);
+                }
+            }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
                     crate::update::look(&self.link);
@@ -854,9 +896,7 @@ impl App {
     fn event(&mut self, e: Ev) {
         match e {
             Ev::Active(h, on) => {
-                if !self.screens.iter().any(|s| s.input == h) {
-                    return;
-                }
+                let Some(monitor) = self.screens.iter().find(|s| s.input == h).map(|s| s.m.id) else { return };
                 self.active = on;
                 if self.tray_menu.is_some() {
                     self.tray_foreground(false);
@@ -866,17 +906,11 @@ impl App {
                 if !on && self.tray_click.is_some() {
                     return;
                 }
-                if !on && self.overview {
-                    self.close(false);
-                    return;
-                }
                 // Clicking anywhere else closes what is open. If it is on another screen, the keyboard has only gone there.
-                let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
-                // What is in the middle of the screen is a window of its own, and stays next to the others.
-                if !on && !self.soft && here(&self.shown.panel) && !self.panel().is_some_and(in_the_middle) {
+                if !on && self.shown.panel.as_ref().is_some_and(|p| p.dismiss_on_blur(monitor, self.soft, self.st.overview.is_some())) {
                     self.close(false);
                 } else if !on {
-                    if here(&self.shown.menu) {
+                    if self.shown.menu.as_ref().is_some_and(|p| p.monitor == monitor) {
                         self.close_menu();
                     }
                     if matches!(self.panel(), Some(What::Settings(_) | What::Welcome(_))) {
@@ -926,6 +960,7 @@ impl App {
                 }
                 self.screen_time();
                 self.visible = on;
+                self.to.notes(notify::Cmd::Rest(!on));
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => {
@@ -1068,6 +1103,29 @@ impl App {
         self.used.0 = self.st.owner.get(&h).cloned().unwrap_or_default();
     }
 
+    /// Draw the rectangle on the desktop where it is now. A failure leaves the icons as chosen, only without the glass.
+    fn selecting(&mut self) {
+        let Some(band) = os::desk_select::now() else {
+            let time = self.motion.content_out();
+            if time.is_zero() || self.lasso.as_ref().is_some_and(|l| l.fade(time).is_err()) {
+                self.lasso = None;
+            } else if self.lasso.is_some() {
+                self.later(Tick::Lasso, time.as_millis() as u64 + 20);
+            }
+            return;
+        };
+        self.cancel(Tick::Lasso);
+        if self.lasso.is_none() {
+            let (x, y, ..) = band.rect;
+            let on = util::monitors().into_iter().find(|m| (m.x..m.x + m.w).contains(&x) && (m.y..m.y + m.h).contains(&y));
+            let scale = on.map_or(1.0, |m| m.scale);
+            self.lasso = crate::lasso::Lasso::new(&self.gfx, &self.st.pal, self.st.cfg.look.tint, scale, band.desktop).ok();
+        }
+        if self.lasso.as_ref().is_some_and(|l| l.follow(band).is_err()) {
+            self.lasso = None;
+        }
+    }
+
     pub fn message(&mut self, m: Msg) {
         let st = &mut self.st;
         match m {
@@ -1142,6 +1200,7 @@ impl App {
                     self.after(Tick::Windows, 40);
                 }
             }
+            Msg::Windows(wins::Change::Opened(h, uncovered)) => self.opened(h, uncovered),
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
@@ -1230,8 +1289,16 @@ impl App {
                 }
                 // Painting costs far more than looking, so only what reads differently is painted.
                 let now = crate::views::bar::readings(&self.st);
-                self.dirty |= changed(&self.read, &now).map(|i| crate::views::topics(&self.st, &What::Island(i))).fold(0, |a, b| a | b);
-                self.read = now;
+                let step = if self.shown.panel.is_some() { 0 } else { step(self.read_at.0.elapsed(), self.read_at.1.elapsed()) };
+                let paint: Vec<Island> = changed(&self.read, &now, step).collect();
+                if step == 0 {
+                    self.read_at.0 = Instant::now();
+                }
+                if !paint.is_empty() {
+                    self.read_at.1 = Instant::now();
+                }
+                self.dirty |= paint.iter().map(|i| crate::views::topics(&self.st, &What::Island(*i))).fold(0, |a, b| a | b);
+                self.read = painted(std::mem::take(&mut self.read), now, &paint);
                 // Painting would ask for the next look, but perhaps there is nothing to paint.
                 self.demand();
             }
@@ -1318,6 +1385,9 @@ impl App {
             Msg::AppsChanged => {
                 self.apps_changed(1200);
             }
+            Msg::Selecting => self.selecting(),
+            // The names Windows has for its own places say nothing to anybody.
+            Msg::FilesFailed(path) => self.say(&tr("Shellite {} did not start").replace("{}", "Files"), if std::path::Path::new(&path).is_absolute() { &path } else { "" }),
             Msg::Uninstalled(_, name, Err(e)) => self.say(&format!("{}: {name}", tr("That did not work")), &e),
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
@@ -1403,6 +1473,11 @@ impl App {
                     self.dirty |= topic::UPDATE;
                 }
             }
+            Msg::StatisticsDue(seconds) => {
+                if crate::telemetry::enabled(&self.st.cfg.general) {
+                    self.after(Tick::Statistics, seconds * 1000);
+                }
+            }
             Msg::Updated(Ok(())) => {
                 st.update.stage = Stage::Ready;
                 self.dirty |= topic::UPDATE;
@@ -1478,6 +1553,7 @@ impl App {
             reduced: !sys.animations,
         };
         self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.listen_for_windows();
     }
     /// The folder windows are another program: the same font, language and colours for them.
     fn tell_folders(&self) {
@@ -1573,6 +1649,9 @@ impl App {
         self.start_over();
     }
     pub fn start_over(&mut self) {
+        // A monitor change discards the sheet and its input window together.
+        self.clear_switch();
+        self.before = 0;
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
         self.st.account_move = None;
@@ -1661,6 +1740,10 @@ impl App {
         let c = &self.st.cfg;
         wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
         let on = c.bar.reserve_space && c.bar.hide == Hide::Never && (c.general.replace_taskbar || desktop::alone()) && !self.run.trial;
+        if desktop::alone() && !self.run.trial {
+            let positions = self.screens.iter().map(|s| (s.show, s.m.id, (crate::layout::STRIP * s.scale).round() as i32));
+            taskbar::positions(positions, c.bar.edge == Edge::Top, c.bar.hide != Hide::Never);
+        }
         for s in &mut self.screens {
             s.reserve(&self.st, on);
         }
@@ -1703,9 +1786,36 @@ impl App {
 
     fn check_desktop(&mut self) {
         if desktop::explorer_returned() {
+            if self.st.overview.is_some() {
+                self.close(false);
+            }
+            self.hidden_apps.clear();
             self.workspaces = Default::default();
             self.windows();
         }
+    }
+
+    pub fn overview_target(&self, h: isize) -> bool {
+        let Some(view) = &self.st.overview else { return true };
+        if !self.st.switch.contains(&h) {
+            return false;
+        }
+        if let Some(w) = view.away.get(&h) {
+            return self.workspaces.contains_hidden(w.desktop, h, w.pid);
+        }
+        self.st.wins.iter().any(|w| w.hwnd == h && w.pid == wins::pid(util::hwnd(h)))
+    }
+
+    pub fn reveal_target(&mut self, h: isize) -> bool {
+        if !self.overview_target(h) {
+            return false;
+        }
+        if let Some(w) = self.st.overview.as_ref().and_then(|v| v.away.get(&h)) {
+            let (desktop, pid) = (w.desktop, w.pid);
+            self.workspace(smooth_core::desktops::Command::Select(desktop));
+            return self.workspaces.current() == desktop && self.st.wins.iter().any(|w| w.hwnd == h && w.pid == pid) && self.overview_target(h);
+        }
+        true
     }
 
     pub fn workspace(&mut self, command: smooth_core::desktops::Command) {
@@ -1713,14 +1823,95 @@ impl App {
         if !desktop::alone() || self.run.trial || self.run.hands_off {
             return;
         }
-        self.close(false);
+        if self.st.overview.is_some() {
+            self.cancel_overview_grab();
+            self.close_menu();
+        } else {
+            self.close(false);
+        }
+        self.finish_coming();
+        self.fx.hush();
         let visible: Vec<_> = self.lister.list().iter().filter(|w| !wins::is_shell(w.pid)).map(|w| w.hwnd).collect();
-        if let Err(e) = self.workspaces.change(command, &visible) {
+        if let Err(e) = change_workspace(&self.st, &mut self.workspaces, command, &visible) {
             self.say(tr("That did not work"), &e.to_string());
         }
+        // Keep only app ids, never captures of hidden windows.
+        let mut previous = std::mem::take(&mut self.hidden_apps);
+        for key @ (h, _) in self.workspaces.hidden() {
+            if let Some(id) = previous.remove(&key).or_else(|| self.st.owner.get(&h).cloned()) {
+                self.hidden_apps.insert(key, id);
+            }
+        }
+        if self.st.overview.is_some() {
+            self.st.drafts.remove(&Field::Filter);
+        }
         self.windows();
+        if self.st.overview.is_some() {
+            if !self.st.wins.iter().any(|w| w.hwnd == self.before) {
+                self.before = self.st.wins.iter().find(|w| !w.minimized && self.st.switch.contains(&w.hwnd)).map_or(0, |w| w.hwnd);
+            }
+            return;
+        }
         if let Some(w) = self.st.wins.iter().find(|w| !w.minimized && !visible.contains(&w.hwnd) && !wins::is_shell(w.pid)) {
             wins::front(w.hwnd);
+        }
+    }
+
+    fn refresh_overview(&mut self, previous: &[wins::Win]) {
+        let selected = self.st.switch.get(self.st.selected).copied();
+        self.switch_all = self.st.wins.iter().filter(|w| !wins::is_shell(w.pid)).map(|w| w.hwnd).collect();
+        let current = self.workspaces.current();
+        let hidden: HashMap<_, _> = self.workspaces.hidden().filter_map(|key| self.hidden_apps.get(&key).map(|id| (key.0, (key.1, id)))).collect();
+        let mut away = HashMap::with_capacity(hidden.len());
+        let groups = self
+            .workspaces
+            .groups()
+            .iter()
+            .enumerate()
+            .map(|(i, group)| {
+                if i == current {
+                    self.switch_all.iter().filter_map(|h| self.st.owner.get(h)).take(3).cloned().collect()
+                } else {
+                    let mut icons = Vec::new();
+                    for &h in group {
+                        let Some(&(pid, app)) = hidden.get(&h) else { continue };
+                        self.switch_all.push(h);
+                        away.insert(h, AwayWindow { desktop: i, pid, title: wins::title(h), app: app.clone() });
+                        if icons.len() < 3 {
+                            icons.push(app.clone());
+                        }
+                    }
+                    icons
+                }
+            })
+            .collect();
+        let Some(view) = &mut self.st.overview else { return };
+        view.current = current;
+        view.groups = groups;
+        let old = std::mem::replace(&mut view.away, away);
+        self.filter_switcher();
+        if let Some(i) = selected.filter(|h| old.contains_key(h) == self.st.overview.as_ref().is_some_and(|v| v.away.contains_key(h))).and_then(|h| self.st.switch.iter().position(|&w| w == h)) {
+            self.st.selected = i;
+        }
+        // A refresh can filter out a tile or reuse its handle for another process.
+        let held = match self.grab {
+            crate::input::Grab::Press { slot: Slot::Sheet | Slot::Menu, target, .. } if target != 0 => Some(target),
+            _ => self.st.overview.as_ref().and_then(|v| v.drag.as_ref()).map(|d| d.window),
+        };
+        let stale = |h| {
+            !self.st.switch.contains(&h)
+                || match (old.get(&h), self.st.overview.as_ref().and_then(|v| v.away.get(&h))) {
+                    (Some(a), Some(b)) => a.pid != b.pid || a.desktop != b.desktop,
+                    (None, None) => !same_window(h, previous, &self.st.wins),
+                    _ => true,
+                }
+        };
+        let close_menu = matches!(&self.shown.menu, Some(Panel { what: What::Menu(Menu::MoveWindow(h, _)), .. }) if stale(*h));
+        if held.is_some_and(stale) {
+            self.cancel_overview_grab();
+        }
+        if close_menu {
+            self.close_menu();
         }
     }
 
@@ -1772,11 +1963,19 @@ impl App {
             self.dirty |= topic::APPS;
         }
         st.attention.retain(|h| owner.contains_key(h));
-        (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        let previous = std::mem::replace(&mut st.wins, list);
+        (st.owner, st.tasks) = (owner, tasks);
+        if st.overview.is_some() {
+            self.refresh_overview(&previous);
+        }
+        drop(previous);
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
             self.close(!self.soft);
+        }
+        if self.fx.closing() {
+            self.closed();
         }
         if let Some(p) = &self.passing {
             if let Some(h) = self.st.wins.iter().find(|w| !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
@@ -1803,6 +2002,7 @@ impl App {
                 covered.push(s.m.id);
             }
         }
+        tray::fullscreen(&covered);
         let focused = self.st.wins.iter().find(|w| w.hwnd == front);
         let full = !covered.is_empty() && wins::fullscreen(front).is_some();
         let known = focused.is_some_and(|w| game_exe(&self.st, &w.exe) || full && wins::listed_game(&w.exe.to_lowercase()));
@@ -2018,6 +2218,9 @@ impl App {
             }
         }
         let fresh = self.panel() != Some(&what);
+        if fresh && self.st.overview.is_some() && what != What::Switcher {
+            self.clear_switch();
+        }
         if fresh {
             self.clear_programs();
         }
@@ -2044,7 +2247,7 @@ impl App {
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
-        if !self.run.hands_off && (!switcher || self.overview || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
+        if !self.run.hands_off && (!switcher || self.st.overview.is_some() || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {
@@ -2062,6 +2265,9 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        if self.st.overview.is_some() {
+            self.clear_switch();
+        }
         self.clear_programs();
         self.clear_metric_preview();
         self.shown.panel = Some(Panel { what, monitor, from });
@@ -2434,6 +2640,9 @@ impl App {
         self.after(Tick::Update, if news == Some(News::Updated) { 1000 } else { 40_000 });
         // By then the old copy has seen that this one is well.
         self.after(Tick::Clean, 40_000);
+        if !self.run.trial && !self.run.hands_off && crate::telemetry::enabled(&self.st.cfg.general) {
+            self.after(Tick::Statistics, 60_000);
+        }
         let own = own.to_string();
         match news {
             Some(News::Updated) => self.say_update(&tr("Shellite is now {}").replace("{}", &own), tr("Click to see what is new")),
@@ -2581,6 +2790,12 @@ impl App {
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
+        if !self.run.trial && !self.run.hands_off && crate::telemetry::changed(&was.general, &now.general) {
+            self.cancel(Tick::Statistics);
+            if !self.run.trial && !self.run.hands_off && crate::telemetry::enabled(&now.general) {
+                self.after(Tick::Statistics, 60_000);
+            }
+        }
         if now.general.updates && !was.general.updates {
             self.look_for_update();
         }
@@ -2599,6 +2814,9 @@ impl App {
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);
+        }
+        if was.look.window_effect != now.look.window_effect {
+            self.show_effect();
         }
         self.dirty = topic::ALL;
     }
@@ -2625,6 +2843,9 @@ impl App {
         if u.screen {
             ok &= store::save(&file("screen.json"), &st.screen).is_ok();
         }
+        if u.places {
+            ok &= store::save(&file("places.json"), &self.fx.places).is_ok();
+        }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
             self.unsaved = u;
@@ -2636,6 +2857,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.end_effects();
         if self.st.cfg.games.boost || self.st.boosting {
             let (tx, rx) = std::sync::mpsc::channel();
             let _ = self.to.power.send(power::Pick::Finish(tx));
@@ -2645,6 +2867,7 @@ impl App {
         crate::views::welcome::forget_mark();
         self.screen_time();
         self.save();
+        smooth_platform::desktop::flush();
         audio::stop_listening();
         keys::stop();
         tray::stop();
@@ -2663,6 +2886,26 @@ impl App {
     pub fn before(&self) -> isize {
         self.before
     }
+}
+
+pub(crate) fn change_workspace(st: &State, spaces: &mut os::desktops::Workspaces, command: smooth_core::desktops::Command, visible: &[isize]) -> std::io::Result<()> {
+    use smooth_core::desktops::Command;
+    if let Command::Move(h, _) | Command::MoveNew(h) = command {
+        let Some(view) = st.overview.as_ref() else { return Ok(()) };
+        let valid = match view.away.get(&h) {
+            Some(w) => !visible.contains(&h) && spaces.contains_hidden(w.desktop, h, w.pid),
+            None => visible.contains(&h) && st.wins.iter().any(|w| w.hwnd == h && w.pid == wins::pid(util::hwnd(h))),
+        };
+        if !valid || !st.switch.contains(&h) {
+            return Ok(());
+        }
+    }
+    spaces.change(command, visible)
+}
+
+fn same_window(h: isize, old: &[wins::Win], new: &[wins::Win]) -> bool {
+    let Some(w) = old.iter().find(|w| w.hwnd == h) else { return false };
+    new.iter().any(|next| next.hwnd == h && next.pid == w.pid)
 }
 
 fn game_exe(st: &State, path: &str) -> bool {
@@ -2709,11 +2952,37 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
     (listening && playing).then_some(incoming)
 }
 
+/// In how many milliseconds to paint again after so many failures in a row. It gives up when there is no hope.
+fn again(failures: u32) -> Option<u64> {
+    (1..=5).contains(&failures).then(|| 100 << failures)
+}
 /// How often the bar asks how much room there is on the disks.
 const DISKS: Duration = Duration::from_secs(10);
-/// The islands that do not read as they did before.
-fn changed<'a>(was: &'a [(Island, Reading)], now: &'a [(Island, Reading)]) -> impl Iterator<Item = Island> + 'a {
-    now.iter().filter(|n| !was.contains(n)).map(|n| n.0)
+/// How long the bar may show numbers and lines that are a little off.
+const METERS: Duration = Duration::from_secs(9);
+/// By how many points a load on the bar has to differ to be painted now, `all` after everything was painted and `any` after
+/// something was. A leap is seen at once, the rest a little later.
+fn step(all: Duration, any: Duration) -> u32 {
+    match any.as_secs() {
+        _ if all > METERS => 0,
+        0..3 => 10,
+        _ => 3,
+    }
+}
+/// How often the bar asks for temperatures and the load of the graphics card. They change slowly, and each is a call into a driver.
+const SENSORS: Duration = Duration::from_secs(5);
+/// The load needs a few looks before there is a first number, and nobody should wait for that.
+fn sensors_due(since: Option<Duration>, looks: u32, no_load: bool) -> bool {
+    since.is_none_or(|t| t > SENSORS) || no_load && looks < 5
+}
+/// The islands that do not read as they did when they were painted, by `step` points or more. 0: by anything at all.
+fn changed<'a>(was: &'a [(Island, Reading)], now: &'a [(Island, Reading)], step: u32) -> impl Iterator<Item = Island> + 'a {
+    now.iter().filter(move |n| was.iter().find(|w| w.0 == n.0).is_none_or(|w| if step == 0 { n.1 != w.1 } else { n.1.matters(&w.1, step) })).map(|n| n.0)
+}
+/// What the bar shows after painting only these.
+fn painted(was: Vec<(Island, Reading)>, now: Vec<(Island, Reading)>, paint: &[Island]) -> Vec<(Island, Reading)> {
+    let mut was: Vec<_> = was.into_iter().filter(|w| !paint.contains(&w.0)).collect();
+    now.into_iter().map(|n| was.iter().position(|w| w.0 == n.0).map_or(n, |i| was.swap_remove(i))).collect()
 }
 /// In how many milliseconds to go through the windows after a message of the shell. Some programs turn a little wheel in
 /// their title, many times a second. A new title of a window we know can wait, unless somebody may be looking at it.
@@ -2729,6 +2998,15 @@ fn look_again(code: u32, known: bool, open: bool) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_gesture_stays_with_the_original_process() {
+        let window = |hwnd, pid| wins::Win { hwnd, pid, exe: String::new(), title: "Test".into(), aumid: String::new(), minimized: false, monitor: 1 };
+        let old = [window(1, 10)];
+        assert!(same_window(1, &old, &[window(2, 20), window(1, 10)]));
+        assert!(!same_window(1, &old, &[]));
+        assert!(!same_window(1, &old, &[window(1, 20)]));
+    }
 
     #[test]
     fn running_game_survives_focus_changes_but_not_exit() {
@@ -2761,21 +3039,61 @@ mod tests {
         st.cpu.push_back(0.011);
         let first = crate::views::bar::readings(&st);
         assert_eq!(first.iter().map(|r| r.0).collect::<Vec<_>>(), [Island::Memory, Island::Cpu]);
-        assert_eq!(changed(&[], &first).count(), 2);
+        assert_eq!(changed(&[], &first, 0).count(), 2);
         // The processor does next to nothing, and a few bytes more are in use.
         st.stats.mem_used += 1 << 10;
         st.stats.cpu = 0.012;
         st.cpu.push_back(0.012);
         let second = crate::views::bar::readings(&st);
-        assert_eq!(changed(&first, &second).count(), 0);
+        assert_eq!(changed(&first, &second, 0).count(), 0);
         st.stats.cpu = 0.5;
         st.cpu.push_back(0.5);
         let third = crate::views::bar::readings(&st);
-        assert_eq!(changed(&second, &third).collect::<Vec<_>>(), [Island::Cpu]);
+        assert_eq!(changed(&second, &third, 0).collect::<Vec<_>>(), [Island::Cpu]);
         // The line goes on moving to the left, although the number stays.
         st.stats.cpu = 0.012;
         st.cpu.push_back(0.012);
-        assert_eq!(changed(&third, &crate::views::bar::readings(&st)).collect::<Vec<_>>(), [Island::Cpu]);
+        assert_eq!(changed(&third, &crate::views::bar::readings(&st), 0).collect::<Vec<_>>(), [Island::Cpu]);
+    }
+
+    #[test]
+    fn failed_painting_is_tried_again_a_few_times() {
+        assert_eq!((0..8).map(again).collect::<Vec<_>>(), [None, Some(200), Some(400), Some(800), Some(1600), Some(3200), None, None]);
+    }
+    #[test]
+    fn small_steps_add_up_until_they_are_painted() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.groups.clear();
+        st.cfg.bar.order = vec![Island::Memory, Island::Cpu];
+        (st.memory, st.cpu) = ([0.5].into(), [0.05].into());
+        let mut shown = crate::views::bar::readings(&st);
+        let mut seen = vec![];
+        for load in [0.06, 0.07, 0.08, 0.09, 0.08, 0.40] {
+            st.cpu.push_back(load);
+            let now = crate::views::bar::readings(&st);
+            let paint: Vec<_> = changed(&shown, &now, 3).collect();
+            seen.push(paint.len());
+            assert!(!paint.contains(&Island::Memory));
+            shown = painted(shown, now, &paint);
+        }
+        assert_eq!(seen, [0, 0, 1, 0, 0, 1]);
+        assert_eq!(shown, crate::views::bar::readings(&st));
+        st.cpu.push_back(0.41);
+        let now = crate::views::bar::readings(&st);
+        assert_eq!(changed(&shown, &now, 0).collect::<Vec<_>>(), [Island::Cpu], "nothing stays a little off for long");
+        st.cfg.bar.order = vec![Island::Cpu];
+        let secs = Duration::from_secs;
+        assert_eq!([step(secs(2), secs(2)), step(secs(4), secs(4)), step(secs(8), secs(2)), step(secs(10), secs(2))], [10, 3, 10, 0]);
+        assert_eq!(painted(shown, crate::views::bar::readings(&st), &[]).len(), 1, "an island that went is forgotten");
+    }
+    #[test]
+    fn the_bar_asks_the_sensors_every_third_time() {
+        let secs = |s| Some(Duration::from_secs(s));
+        assert!(sensors_due(None, 0, false));
+        assert!(!sensors_due(secs(2), 1, false) && !sensors_due(secs(4), 1, false) && sensors_due(secs(6), 1, false));
+        assert!(sensors_due(secs(2), 4, true), "until there is a first number");
+        assert!(!sensors_due(secs(2), 5, true), "which some computers never have");
     }
 
     #[test]

@@ -587,9 +587,10 @@ impl<'a> Painter<'a> {
             return;
         }
         let k0 = (a.w / b.w as f32).max(a.h / b.h as f32);
-        let Some((img, _, _)) = self.upload_mip(b, b.w as f32 * k0 * self.scale, b.h as f32 * k0 * self.scale) else { return };
         let (w, h) = (b.w as f32 * k0, b.h as f32 * k0);
-        let m = Matrix3x2 { M11: k0, M12: 0.0, M21: 0.0, M22: k0, M31: a.cx() - w / 2.0, M32: a.cy() - h / 2.0 };
+        let Some((img, mw, mh)) = self.upload_mip(b, w * self.scale, h * self.scale) else { return };
+        // The brush samples the uploaded level. Odd dimensions round up independently.
+        let m = Matrix3x2 { M11: w / mw as f32, M12: 0.0, M21: 0.0, M22: h / mh as f32, M31: a.cx() - w / 2.0, M32: a.cy() - h / 2.0 };
         unsafe {
             let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
             let bp = D2D1_BRUSH_PROPERTIES { opacity, transform: m };
@@ -633,7 +634,7 @@ impl<'a> Painter<'a> {
         }
     }
     /// Black pixels of a rounded, blurred box: the shadow texture.
-    pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
+    pub fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
         let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(([None, None], 0)) };
         if let Some((img, _, _)) = self.upload_mip(&b, w as f32, h as f32) {
             unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale))), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
@@ -651,7 +652,22 @@ impl Drop for Painter<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::half_box;
+    use super::{half_box, Bitmap};
+
+    #[test]
+    fn reduced_bitmap_brush_keeps_all_four_quadrants() {
+        use windows::Win32::System::WinRT::*;
+        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
+        let gfx = crate::Gfx::new().unwrap();
+        let pixels = (0..32 * 32).flat_map(|i| [if i % 32 < 16 { 0 } else { 255 }, if i / 32 < 16 { 0 } else { 255 }, 0, 255]).collect();
+        let bitmap = Bitmap::new(32, 32, pixels);
+        let out = gfx.offscreen(8, 8, 1.0, |p| p.image(&bitmap, p.area(), 1.0, 1.0)).unwrap();
+        for (x, y, blue, green) in [(2, 2, 0, 0), (6, 2, 255, 0), (2, 6, 0, 255), (6, 6, 255, 255)] {
+            let i = (8 * y + x) * 4;
+            assert_eq!(out[i..i + 4], [blue, green, 0, 255]);
+        }
+    }
 
     #[test]
     fn half_box_keeps_odd_edges() {

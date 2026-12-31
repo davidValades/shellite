@@ -3,6 +3,7 @@ pub mod bar;
 pub mod clips;
 pub mod home;
 pub mod menu;
+mod overview;
 pub mod quick;
 pub mod settings;
 pub mod start;

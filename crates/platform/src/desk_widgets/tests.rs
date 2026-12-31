@@ -68,6 +68,37 @@ fn idle(label: &str) {
 }
 
 #[test]
+fn a_rectangle_does_not_outlive_its_button_or_the_widgets() {
+    let _turn = desk_select::TURN.lock().unwrap_or_else(|e| e.into_inner());
+    std::thread::spawn(|| unsafe {
+        let desk = CreateDesktopW(&HSTRING::from(format!("ShelliteMarquee{}", std::process::id())), None, None, Default::default(), 0x1ff, None).unwrap();
+        SetThreadDesktop(desk).unwrap();
+        desk_select::on_change(Arc::new(|()| {}));
+        let root = CreateWindowExW(Default::default(), w!("STATIC"), None, WS_POPUP | WS_VISIBLE, 0, 0, 800, 600, None, None, None, None).unwrap();
+        let drag = || {
+            let mut app = App::new(HWND::default(), None, false);
+            app.root = root;
+            app.contrast = false;
+            assert!(SetWindowSubclass(root, Some(input::host), SUB, 0).as_bool());
+            APP.set(Some(app));
+            with(|a| a.start(0, (20, 20)));
+            SendMessageW(root, WM_MOUSEMOVE, Some(WPARAM(1)), Some(LPARAM(200 | 200 << 16)));
+            assert!(desk_select::now().is_some());
+        };
+        drag();
+        SendMessageW(root, WM_MOUSEMOVE, Some(WPARAM(0)), Some(LPARAM(300 | 300 << 16)));
+        assert!(desk_select::now().is_none() && with(|a| a.gesture.is_none()).unwrap());
+        drag();
+        end(root);
+        assert!(desk_select::now().is_none() && GetCapture() != root);
+        // The desktop goes with this process: what animations of Windows leave behind can hold it a little longer.
+        DestroyWindow(root).unwrap();
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 #[ignore = "Win32 private desktop, run on its own for process counters"]
 fn private_desktop() {
     let dir = temporary();
@@ -138,12 +169,12 @@ fn private_desktop() {
         APP.set(None);
         assert!(IsWindowVisible(icons.window).as_bool());
         assert_eq!(icons.places().len(), 1);
-        icons.view().DestroyViewWindow().unwrap();
+        icons.view().unwrap().DestroyViewWindow().unwrap();
         DestroyWindow(root).unwrap();
         desk.0 as usize
     })
     .join()
-    .map(|handle| unsafe { CloseDesktop(HDESK(handle as _)).unwrap() })
+    .map(|handle| unsafe { CloseDesktop(HDESK(handle as _)) }.ok())
     .unwrap();
     assert_eq!(fs::read(&file).unwrap(), b"fixture");
     fs::remove_file(file).unwrap();

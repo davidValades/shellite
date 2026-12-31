@@ -2,7 +2,7 @@
 //! stays next to it, and that old program watches over the first seconds of the new one: if it does not
 //! start, everything goes back to how it was.
 use crate::jobs::{Link, Msg};
-use crate::{alone, guard, win};
+use crate::{alone, guard, recovery};
 use smooth_core::i18n::tr;
 use smooth_core::release::{self, Memory, Release, LARGEST, REPO};
 use smooth_core::store;
@@ -10,7 +10,7 @@ use smooth_platform::util::{sha256, thread};
 use smooth_platform::web;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS};
 
@@ -131,16 +131,20 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, next: Next) -> Result<(), Stri
         let _ = std::fs::remove_file(&aside);
         let _ = std::fs::rename(&old, aside);
     }
-    // Windows lets a program that is running be renamed, but not overwritten.
-    let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
-    swapped.map_err(|e| format!("{} {e}", tr("Shellite cannot change its own file:")))?;
+    swap(exe, &new, &old).map_err(|e| format!("{} {e}", tr("Shellite cannot change its own file:")))?;
     let Next::HandOver { trial } = next else { return Ok(()) };
     let mut c = Command::new(&old);
     c.args(["--handover", &std::process::id().to_string(), &r.version.to_string()]).args(trial.then_some("--try"));
     c.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(|e| {
-        let _ = std::fs::rename(exe, &new);
-        let _ = std::fs::rename(&old, exe);
+        rollback(exe, "handover-failed");
         e.to_string()
+    })
+}
+/// Windows lets a running program be renamed, but not overwritten. Keep its launch path usable on failure.
+fn swap(exe: &Path, replacement: &Path, backup: &Path) -> std::io::Result<()> {
+    std::fs::rename(exe, backup)?;
+    std::fs::rename(replacement, exe).inspect_err(|_| {
+        let _ = std::fs::rename(backup, exe);
     })
 }
 /// Right after an update the program before it still watches over this one, and Windows keeps the file of whatever is running.
@@ -154,25 +158,13 @@ fn make_room(old: &Path, time: Duration) {
 fn says(exe: &Path) -> Option<String> {
     let mut p = Command::new(exe).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()?;
     // Whoever looks for viruses wants to see a new program first, and may take a while.
-    let end = wait(&mut p, Duration::from_secs(20));
-    if end.is_none() {
-        let _ = p.kill();
+    if !guard::ended(p.id(), Duration::from_secs(20)) || !matches!(p.try_wait(), Ok(Some(_))) {
+        p.kill().ok()?;
+        let _ = p.wait();
+        return None;
     }
     let out = p.wait_with_output().ok()?;
-    end.filter(|ok| *ok).map(|_| String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-/// `Some(true)`: it has ended well. `None`: it is still running after that time.
-fn wait(p: &mut Child, time: Duration) -> Option<bool> {
-    let since = Instant::now();
-    loop {
-        if let Ok(Some(s)) = p.try_wait() {
-            return Some(s.success());
-        }
-        if since.elapsed() > time {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// The old program, started under its new name: wait for the running copy to end, start the new one,
@@ -188,14 +180,13 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
         return;
     }
     let start = || Command::new(&exe).args(args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
-    let ok = start().is_ok_and(|mut p| match wait(&mut p, Duration::from_secs(20)) {
-        // Somebody may have closed it already.
-        Some(ok) => ok,
-        None if win::there() => true,
-        None => {
-            let _ = p.kill();
-            false
+    let ok = start().is_ok_and(|mut p| {
+        if alone::stalled_at_start(&p, &mut None) && p.kill().is_ok() {
+            let _ = p.wait();
+            return false;
         }
+        // Somebody may have closed it already.
+        p.try_wait().is_ok_and(|status| status.is_none_or(|s| s.success()))
     });
     if ok {
         return;
@@ -203,9 +194,14 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
     take_back(&exe, version);
     let _ = start();
 }
+fn rollback(exe: &Path, reason: &'static str) -> bool {
+    let restored = swap_back(exe);
+    recovery::record(reason, if restored { "rollback" } else { "rollback-failed" }, None);
+    restored
+}
 /// The version before takes its place again.
 fn take_back(exe: &Path, version: &str) {
-    if swap_back(exe) {
+    if rollback(exe, "update-start-failed") {
         let mut m: Memory = store::load(&memory_file());
         m.failed = version.into();
         m.coming.clear();
@@ -213,23 +209,29 @@ fn take_back(exe: &Path, version: &str) {
     }
 }
 fn swap_back(exe: &Path) -> bool {
+    let old = old(exe);
+    if !old.is_file() {
+        return false;
+    }
+    // The new binary may have disappeared before its first launch.
+    if !exe.exists() {
+        return std::fs::rename(old, exe).is_ok();
+    }
     // Its guard may still be busy with the taskbar, so the file can be renamed but not deleted.
-    let _ = std::fs::remove_file(new(exe));
-    old(exe).exists() && std::fs::rename(exe, new(exe)).and_then(|_| std::fs::rename(old(exe), exe)).is_ok()
+    swap(exe, &old, &new(exe)).is_ok()
 }
 
 /// The desktop has just been replaced: start it, and go back to the one before if it ends badly or never gets anywhere.
 /// Returns what it has ended with.
-pub fn first_run(mut desktop: Command) -> std::io::Result<Option<i32>> {
+pub fn first_run(mut desktop: Command, sign_in: bool, startup: &mut Option<smooth_platform::desktop::Startup>) -> std::io::Result<Option<i32>> {
     let back = || take_back(&exe(), &store::load::<Memory>(&memory_file()).coming);
     let mut p = desktop.spawn().inspect_err(|_| back())?;
-    let early = wait(&mut p, Duration::from_secs(20)).is_some();
-    let lost = !early && !win::there();
-    if lost {
-        let _ = p.kill();
+    let lost = alone::stalled_at_start(&p, startup) && p.kill().is_ok();
+    if !lost && p.try_wait()?.is_none() {
+        return alone::wait_for_desktop(&mut p, sign_in, startup);
     }
     let code = p.wait()?.code();
-    if lost || early && !matches!(code, Some(0 | alone::TAKEN | alone::UPDATED)) {
+    if lost || !matches!(code, Some(0 | alone::TAKEN | alone::UPDATED)) {
         back();
     }
     Ok(code)
@@ -286,6 +288,23 @@ mod tests {
         std::fs::write(old(&exe), "the old one").unwrap();
         assert!(swap_back(&exe));
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the old one");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn rollback_keeps_the_launch_path_when_the_backup_is_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("smooth-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("shellite.exe");
+        std::fs::write(&exe, "new").unwrap();
+        std::fs::write(old(&exe), "old").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(old(&exe)).unwrap();
+        assert!(!swap_back(&exe));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        drop(held);
+        std::fs::remove_file(&exe).unwrap();
+        assert!(swap_back(&exe));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

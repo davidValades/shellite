@@ -1,7 +1,12 @@
-//! The icons on the desktop when Smooth is the shell. Windows has the view for it, the one Explorer uses itself:
-//! names, menus, dragging and the recycle bin come with it. It only asks for somebody to live with.
+//! Desktop files. Both views use the same shell namespace and file operations.
+#[cfg(test)]
+pub(crate) mod native;
+#[cfg(not(test))]
+mod native;
+use std::rc::Rc;
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::Com::IStream;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
@@ -80,12 +85,16 @@ impl ICommDlgBrowser_Impl for Host_Impl {
     fn OnDefaultCommand(&self, view: Ref<IShellView>) -> Result<()> {
         // It knows what a double click means, but for folders it would call Explorer.
         let folders = view.as_ref().and_then(|v| unsafe { chosen_folders(v).ok() }).unwrap_or_default();
-        if !folders.is_empty() && (folders.iter().all(|f| crate::desktop::folder(f)) || crate::desktop::testing()) {
-            return Ok(());
+        if open_all(folders) {
+            Ok(())
+        } else {
+            Err(S_FALSE.into())
         }
-        Err(S_FALSE.into())
     }
     fn OnStateChange(&self, _: Ref<IShellView>, _: u32) -> Result<()> {
+        if !self.all {
+            crate::desktop::icons_changed();
+        }
         Ok(())
     }
     fn IncludeObject(&self, _: Ref<IShellView>, item: *const ITEMIDLIST) -> Result<()> {
@@ -93,9 +102,19 @@ impl ICommDlgBrowser_Impl for Host_Impl {
             return Ok(());
         }
         let Ok(name) = (unsafe { SHGetNameFromIDList(item, SIGDN_DESKTOPABSOLUTEPARSING) }).map(crate::util::take) else { return Ok(()) };
+        self.include(&name)
+    }
+}
+impl Host {
+    fn new(window: HWND, all: bool) -> Self {
+        // Keep the configured path even when a redirected folder is temporarily missing.
+        let at = |id| unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None) }.map(crate::util::take).unwrap_or_default();
+        Self { window, folders: [at(&FOLDERID_Desktop), at(&FOLDERID_PublicDesktop)], home: at(&FOLDERID_Profile), all }
+    }
+    fn include(&self, name: &str) -> Result<()> {
         const HIDDEN: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
         let hidden = |id: &str| [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].iter().find_map(|root| crate::util::reg_u32(*root, HIDDEN, id));
-        if smooth_core::session::on_desktop(&name, &self.folders, &self.home, hidden) {
+        if smooth_core::session::on_desktop(name, &self.folders, &self.home, hidden) {
             Ok(())
         } else {
             Err(S_FALSE.into())
@@ -111,31 +130,98 @@ impl Drop for Item {
     }
 }
 
+/// `false` only when there was no folder: then it is up to Windows. One that did not open is not.
+fn open_all(folders: Vec<shellite_ahead::route::Route>) -> bool {
+    let any = !folders.is_empty();
+    let attempt = crate::desktop::Attempt::new();
+    for f in folders {
+        crate::desktop::route_as(f, &attempt);
+    }
+    any
+}
+
 /// The folders that are selected, also behind shortcuts, if there is nothing else among it.
-unsafe fn chosen_folders(view: &IShellView) -> Result<Vec<String>> {
+unsafe fn chosen_folders(view: &IShellView) -> Result<Vec<shellite_ahead::route::Route>> {
     unsafe {
         let items: IShellItemArray = view.cast::<IFolderView>()?.Items(SVGIO_SELECTION)?;
+        folders_in(&items)
+    }
+}
+unsafe fn folders_in(items: &IShellItemArray) -> Result<Vec<shellite_ahead::route::Route>> {
+    unsafe {
         // An archive is a folder, too, and a file at the same time.
         let ask = FOLDER | FILE_SYSTEM | STREAM | LINK;
         let mut out = vec![];
         for i in 0..items.GetCount()? {
             let mut item = items.GetItemAt(i)?;
             if item.GetAttributes(ask).unwrap_or_default().contains(LINK) {
-                item = item.BindToHandler(None, &BHID_LinkTargetItem)?;
+                let target: IShellItem = item.BindToHandler(None, &BHID_LinkTargetItem)?;
+                if items.GetCount()? == 1 && crate::desktop::alone() {
+                    let name = crate::util::take(target.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)?);
+                    if shellite_ahead::route::command(&name, "").is_some() {
+                        let shortcut = crate::util::take(item.GetDisplayName(SIGDN_FILESYSPATH)?);
+                        if let Some(route) = crate::apps::shortcut_route(std::path::Path::new(&shortcut)) {
+                            return Ok(vec![route]);
+                        }
+                    }
+                }
+                item = target;
             }
-            // This computer and the recycle bin are no folders of a disk.
+            // Virtual folders have parsing names but no filesystem path. Leave streams and app verbs alone.
             let name = crate::util::take(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)?);
-            if [crate::desktop::COMPUTER, crate::desktop::BIN].contains(&name.as_str()) {
-                out.push(name);
+            let attributes = item.GetAttributes(ask).unwrap_or_default() & ask;
+            if [crate::desktop::COMPUTER, crate::desktop::BIN].contains(&name.as_str()) || (attributes == FOLDER && shellite_ahead::route::location(&name)) {
+                out.push(shellite_ahead::route::Route::Folder(name));
                 continue;
             }
-            if item.GetAttributes(ask).unwrap_or_default() & ask != FOLDER | FILE_SYSTEM {
+            let archive = || attributes.contains(FILE_SYSTEM | STREAM) && crate::apps::explorers_archive(std::path::Path::new(&name));
+            if attributes != FOLDER | FILE_SYSTEM && !archive() {
                 return Ok(vec![]);
             }
-            out.push(crate::util::take(item.GetDisplayName(SIGDN_FILESYSPATH)?));
+            out.push(shellite_ahead::route::Route::Folder(crate::util::take(item.GetDisplayName(SIGDN_FILESYSPATH)?)));
         }
         Ok(out)
     }
+}
+
+/// The files behind the selected shortcuts, each to be shown in its folder. None of them if there is one that Windows has to
+/// explain, such as a shortcut to something that is gone.
+unsafe fn targets_in(items: &IShellItemArray) -> Result<Vec<shellite_ahead::route::Route>> {
+    unsafe {
+        let mut out = vec![];
+        for i in 0..items.GetCount()? {
+            // Only what the shortcut says. Asking for the item behind it makes Windows look for a lost one, with a dialog.
+            let (path, _) = crate::apps::behind(&crate::util::take(items.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?));
+            if !std::path::Path::new(&path).try_exists().unwrap_or(false) {
+                return Ok(vec![]);
+            }
+            out.push(shellite_ahead::route::Route::Select(path));
+        }
+        Ok(out)
+    }
+}
+#[test]
+fn a_shortcut_shows_its_file_in_the_folder() {
+    use shellite_ahead::route::Route;
+    unsafe { OleInitialize(None).unwrap() };
+    let dir = std::env::temp_dir().join(format!("shellite-target-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, gone) = (dir.join("a, b.txt"), dir.join("gone.txt"));
+    for f in [&file, &gone] {
+        std::fs::write(f, b"").unwrap();
+    }
+    let link = |name: &str, to: &std::path::Path| unsafe {
+        let at = dir.join(name);
+        crate::apps::write_link(&at, to.to_str().unwrap(), "", "").unwrap();
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(at.as_path()), None).unwrap();
+        SHCreateShellItemArrayFromShellItem::<_, IShellItemArray>(&item).unwrap()
+    };
+    let (alive, dead) = (link("alive.lnk", &file), link("dead.lnk", &gone));
+    let path = file.to_str().unwrap().to_owned();
+    assert_eq!(unsafe { targets_in(&alive) }.unwrap(), [Route::Select(path)]);
+    std::fs::remove_file(&gone).unwrap();
+    assert!(unsafe { targets_in(&dead) }.unwrap_or_default().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 unsafe fn folder(instead: Option<&std::path::Path>) -> Result<IShellFolder> {
@@ -148,8 +234,13 @@ unsafe fn folder(instead: Option<&std::path::Path>) -> Result<IShellFolder> {
 }
 
 #[derive(Clone)]
+enum View {
+    Windows(IShellView),
+    Native(Rc<native::List>),
+}
+#[derive(Clone)]
 pub struct Icons {
-    view: IShellView,
+    view: View,
     /// A folder that stands in for the desktop, to try things out.
     instead: Option<std::path::PathBuf>,
     pub window: HWND,
@@ -158,7 +249,7 @@ pub struct Icons {
 pub fn snapshot() -> Result<()> {
     use smooth_core::{session::Arrangements, store};
     use windows::Win32::System::{Com::*, Variant::VARIANT};
-    if !crate::desktop::explorer_is_shell() {
+    if crate::desktop::testing() || !crate::desktop::explorer_is_shell() {
         return Err(E_FAIL.into());
     }
     unsafe {
@@ -167,12 +258,13 @@ pub fn snapshot() -> Result<()> {
         let empty = VARIANT::default();
         let service: IServiceProvider = all.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut 0, SWFO_NEEDDISPATCH)?.cast()?;
         let browser: IShellBrowser = service.QueryService(&SID_STopLevelBrowser)?;
-        let icons = Icons { view: browser.QueryActiveShellView()?, window: HWND::default(), instead: None };
+        let icons = Icons { view: View::Windows(browser.QueryActiveShellView()?), window: HWND::default(), instead: None };
+        let key = crate::desktop::layout_key();
+        // Empty also when one of them could not be read: half an arrangement is worse than the one before.
         let places = icons.places();
-        if places.is_empty() {
+        if places.is_empty() || crate::desktop::layout_key() != key {
             return Err(E_FAIL.into());
         }
-        let key = crate::util::monitors().iter().map(|m| format!("{}x{}@{},{}", m.w, m.h, m.x, m.y)).collect::<Vec<_>>().join(" ");
         let path = crate::util::data_dir().join("desktop-explorer-v1.json");
         let mut data = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice::<Arrangements>(&bytes).map_err(|_| Error::from(E_FAIL))?,
@@ -182,6 +274,12 @@ pub fn snapshot() -> Result<()> {
         data.insert(key, places.into_iter().collect());
         store::save(&path, &data).map_err(|_| Error::from(E_FAIL))
     }
+}
+/// `snapshot` for whoever is about to do without Explorer. One that does not answer must not hold that up.
+pub fn import(wait: std::time::Duration) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let made = std::thread::Builder::new().name("explorer icons".into()).spawn(move || tx.send(snapshot().is_ok()));
+    made.is_ok() && rx.recv_timeout(wait).unwrap_or(false)
 }
 /// Read-only list of icon rectangles on Explorer's desktop so companion widgets avoid them.
 /// Requires COM/OLE to be initialised on the calling thread and never injects into Explorer.
@@ -213,6 +311,24 @@ pub(crate) fn explorer_occupied() -> Vec<smooth_core::widgets::Area> {
     }
 }
 impl Icons {
+    pub(crate) fn desktop(window: HWND) -> Option<Self> {
+        if std::env::var("SHELLITE_NATIVE_FILES").as_deref() == Ok("1") && !hidden() {
+            if let Ok(icons) = native::create(window, None) {
+                return Some(icons);
+            }
+            let windows = Self::new(window);
+            crate::recovery::record("files-create", if windows.is_some() { "windows-view" } else { "view-failed" }, None);
+            return windows;
+        }
+        Self::new(window)
+    }
+
+    pub(crate) fn native(&self) -> Option<&native::List> {
+        match &self.view {
+            View::Native(list) => Some(list),
+            _ => None,
+        }
+    }
     /// Put them into this window. `None` when they are switched off, or when Windows has no view to give.
     /// The thread must be a single-threaded apartment and go on handling messages.
     pub fn new(window: HWND) -> Option<Icons> {
@@ -220,14 +336,11 @@ impl Icons {
     }
     /// The same with a folder in place of the desktop.
     pub fn of(window: HWND, instead: Option<&std::path::Path>) -> Option<Icons> {
-        if crate::util::reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "HideIcons") == Some(1) {
+        if instead.is_none() && hidden() {
             return None;
         }
         unsafe {
-            let host: IShellBrowser = {
-                let at = |id| SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map(crate::util::take).unwrap_or_default();
-                Host { window, folders: [at(&FOLDERID_Desktop), at(&FOLDERID_PublicDesktop)], home: at(&FOLDERID_Profile), all: instead.is_some() }.into()
-            };
+            let host: IShellBrowser = Host::new(window, instead.is_some()).into();
             let view: IShellView = folder(instead).ok()?.CreateViewObject(window).ok()?;
             let mut r = RECT::default();
             GetClientRect(window, &mut r).ok()?;
@@ -239,11 +352,53 @@ impl Icons {
             }
             let _ = view.UIActivate(SVUIA_ACTIVATE_NOFOCUS.0 as u32);
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-            Some(Icons { view, instead: instead.map(Into::into), window: h })
+            Some(Icons { view: View::Windows(view), instead: instead.map(Into::into), window: h })
         }
     }
-    pub fn view(&self) -> &IShellView {
-        &self.view
+    /// Keep the native view and its F5 handler until Windows has a replacement.
+    pub(crate) fn fallback(&self, parent: HWND, failed: HWND) -> Option<Icons> {
+        if failed != self.window || self.native().is_none() {
+            return None;
+        }
+        let replacement = Self::of(parent, self.instead.as_deref());
+        if self.instead.is_none() {
+            crate::recovery::record("files-load", if replacement.is_some() { "windows-view" } else { "native-retained" }, None);
+        }
+        let replacement = replacement?;
+        crate::desktop::flush_icons();
+        crate::desk_widgets::end(parent);
+        let _ = unsafe { DestroyWindow(self.window) };
+        Some(replacement)
+    }
+
+    pub fn view(&self) -> Result<&IShellView> {
+        match &self.view {
+            View::Windows(view) => Ok(view),
+            _ => no(),
+        }
+    }
+    pub(crate) fn data(&self) -> Result<IDataObject> {
+        match &self.view {
+            View::Windows(v) => unsafe { v.GetItemObject(SVGIO_SELECTION) },
+            View::Native(list) => list.selection(self),
+        }
+    }
+    pub(crate) fn item(&self, n: i32) -> Result<IShellItem> {
+        match &self.view {
+            View::Windows(v) => unsafe { v.cast::<IFolderView2>()?.GetItem(n) },
+            View::Native(list) => list.item(self, n),
+        }
+    }
+    /// Open what is selected if it is nothing but folders. `false`: Windows has to do it.
+    pub(crate) fn open_folders(&self) -> bool {
+        match &self.view {
+            View::Windows(v) => open_all(unsafe { chosen_folders(v) }.unwrap_or_default()),
+            View::Native(list) => list.open_folders(self),
+        }
+    }
+    /// "Open file location" of shortcuts. `false`: Windows has to do it.
+    pub(crate) fn show_targets(&self) -> bool {
+        open_all(self.data().and_then(|d| unsafe { targets_in(&SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(&d)?) }).unwrap_or_default())
     }
     pub(crate) fn folder(&self) -> Result<IShellFolder> {
         unsafe { folder(self.instead.as_deref()) }
@@ -257,17 +412,23 @@ impl Icons {
         unsafe {
             if let Ok(list) = FindWindowExW(Some(self.window), None, w!("SysListView32"), None) {
                 SendMessageW(list, LVM_SETWORKAREAS, Some(WPARAM(areas.len())), Some(LPARAM(areas.as_ptr() as isize)));
+                if let Some(native) = self.native() {
+                    native.place(areas, crate::desktop::layout_key());
+                }
             }
         }
     }
     /// Where they all are now. Empty until Windows has found them.
     pub fn places(&self) -> Vec<(String, (i32, i32))> {
+        if let Some(list) = self.native() {
+            return list.places();
+        }
         unsafe { self.look().map(|v| v.into_iter().map(|(_, n, p)| (n, p)).collect()).unwrap_or_default() }
     }
     #[allow(clippy::type_complexity)]
     unsafe fn look(&self) -> Result<Vec<(Item, String, (i32, i32))>> {
         unsafe {
-            let v: IFolderView = self.view.cast()?;
+            let v: IFolderView = self.view()?.cast()?;
             let folder: IShellFolder = v.GetFolder()?;
             let mut out = vec![];
             for i in 0..v.ItemCount(SVGIO_ALLVIEW)? {
@@ -284,7 +445,10 @@ impl Icons {
     /// Put them where they were. `size` is that of the window.
     pub fn put_back(&self, kept: &smooth_core::session::Places, size: (i32, i32)) {
         unsafe {
-            let (Ok(all), Ok(v)) = (self.look(), self.view.cast::<IFolderView>()) else { return };
+            if let Some(list) = self.native() {
+                return list.restore(kept, size, 0);
+            }
+            let (Ok(all), Ok(v)) = (self.look(), self.view().and_then(Interface::cast::<IFolderView>)) else { return };
             let now: Vec<_> = all.iter().map(|(_, n, p)| (n.clone(), *p)).collect();
             let moves = smooth_core::session::put_back(&now, kept, size);
             let items: Vec<_> = moves.iter().map(|(i, _)| all[*i].0 .0 as *const ITEMIDLIST).collect();
@@ -296,7 +460,10 @@ impl Icons {
     }
     /// Select one, by its number.
     pub fn choose(&self, n: i32) -> Result<()> {
-        unsafe { self.view.cast::<IFolderView>()?.SelectItem(n, (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0) as u32) }
+        if let Some(list) = self.native() {
+            return list.choose(n);
+        }
+        unsafe { self.view()?.cast::<IFolderView>()?.SelectItem(n, (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0) as u32) }
     }
     /// F2, Delete and the like. `true` when the message has been used up.
     pub fn takes(&self, m: &MSG) -> bool {
@@ -304,6 +471,13 @@ impl Icons {
             return true;
         }
         // S_FALSE means no, although it is not a failure.
-        unsafe { self.view.TranslateAccelerator(m) == S_OK }
+        match &self.view {
+            View::Windows(v) => unsafe { v.TranslateAccelerator(m) == S_OK },
+            View::Native(list) => list.takes(self, m),
+        }
     }
+}
+
+fn hidden() -> bool {
+    crate::util::reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "HideIcons") == Some(1)
 }

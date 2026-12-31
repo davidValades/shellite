@@ -189,7 +189,7 @@ pub fn uninstall() -> Done {
     }
     let to = home().join("shellite.exe");
     // First of all: without it, leaving the desktop would keep the switch as it is.
-    crate::entry::disable();
+    crate::entry::disable()?;
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();

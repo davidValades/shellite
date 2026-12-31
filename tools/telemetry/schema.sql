@@ -1,0 +1,7 @@
+CREATE TABLE IF NOT EXISTS reports (
+ day TEXT NOT NULL, id TEXT NOT NULL, version TEXT NOT NULL,
+ taskbar INTEGER NOT NULL, widgets INTEGER NOT NULL, dialogs INTEGER NOT NULL,
+ cpu INTEGER, ram INTEGER, crash INTEGER, win11 INTEGER,
+ PRIMARY KEY(day,id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS installation ON reports(id,day);

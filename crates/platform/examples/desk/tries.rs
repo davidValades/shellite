@@ -53,7 +53,7 @@ unsafe extern "system" fn below(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize,
     unsafe {
         if m == WM_NOTIFY && [LVN_BEGINDRAG, LVN_BEGINRDRAG].contains(&(*(l.0 as *const NMHDR)).code) {
             if let (Some(c), Some((to, keys))) = (CTX.with_borrow(|c| c.clone()), GOAL.take()) {
-                let o = c.icons.view().GetItemObject::<IDataObject>(SVGIO_SELECTION).expect("selection");
+                let o = c.icons.view().unwrap().GetItemObject::<IDataObject>(SVGIO_SELECTION).expect("selection");
                 println!("     dragged: {:?}", c.drag(&o, to, keys));
                 return LRESULT(0);
             }
@@ -99,14 +99,14 @@ impl Ctx {
     fn shows(&self, name: &str) -> String {
         self.select(&[name.to_owned()]);
         unsafe {
-            let v: IFolderView2 = self.icons.view().cast().unwrap();
+            let v: IFolderView2 = self.icons.view().unwrap().cast().unwrap();
             let i: IShellItem = v.GetItem(v.GetFocusedItem().unwrap()).unwrap();
             take(i.GetDisplayName(SIGDN_PARENTRELATIVEEDITING).unwrap())
         }
     }
     fn select(&self, names: &[String]) {
         unsafe {
-            let v: IFolderView2 = self.icons.view().cast().unwrap();
+            let v: IFolderView2 = self.icons.view().unwrap().cast().unwrap();
             let _ = v.SelectItem(-1, SVSI_DESELECTOTHERS.0 as u32);
             for n in 0..v.ItemCount(SVGIO_ALLVIEW).unwrap() {
                 let i: IShellItem = v.GetItem(n).unwrap();

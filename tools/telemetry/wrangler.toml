@@ -1,0 +1,11 @@
+name = "shellite-statistics"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+[observability]
+enabled = false
+[triggers]
+crons = ["10 0 * * *"]
+[[d1_databases]]
+binding = "DB"
+database_name = "shellite-statistics"
+database_id = "REPLACE_WITH_FREE_D1_ID"

@@ -34,7 +34,7 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Mute,
-    /// Win+E, Win+R and Win+D, when there is no Explorer to answer them.
+    /// Win+E, Win+R and Win+D or Win+M, when there is no Explorer to answer them.
     Files,
     Run,
     Desktop,
@@ -317,7 +317,7 @@ impl Machine {
                     0x28 if on.alone && !self.shift => Some(Key::Snap(Arrow::Down)),
                     0x45 if on.alone && !self.shift => Some(Key::Files),
                     0x52 if on.alone && !self.shift => Some(Key::Run),
-                    0x44 if on.alone && !self.shift => Some(Key::Desktop),
+                    0x44 | 0x4D if on.alone && !self.shift => Some(Key::Desktop),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -642,6 +642,20 @@ mod tests {
         // Nothing else is touched when only this is on.
         let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &[(LWIN, true), (0x33, true), (0x33, false), (LWIN, false)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
+    fn win_m_is_ours_only_without_explorer() {
+        const M: u16 = 0x4D;
+        let keys = [(LWIN, true), (M, true), (M, true), (M, false), (LWIN, false)];
+        // Also in a game, where the other shortcuts stay with Windows.
+        for win in [true, false] {
+            let v = run(&mut Machine::default(), &On { alone: true, win, ..ALL }, &keys);
+            assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::Desktop) });
+            assert_eq!((v[2].key, v[2].swallow, v[3].swallow, v[4].key), (None, true, true, None));
+        }
+        assert!(run(&mut Machine::default(), &ALL, &keys).iter().all(|v| *v == Verdict::default()));
+        let shift = [(LWIN, true), (VK_LSHIFT.0, true), (M, true), (M, false), (VK_LSHIFT.0, false), (LWIN, false)];
+        assert!(run(&mut Machine::default(), &On { alone: true, ..ALL }, &shift).iter().all(|v| !v.swallow));
     }
     #[test]
     fn sound_shortcut() {

@@ -27,7 +27,8 @@ pub use job::leave_job;
 pub use lnk::shortcut_arguments;
 pub use paths::{desktop_dir, downloads_dir, file_command_lines, is_program, program_data_dir, program_files_dir, program_files_x86_dir, quoted_arg, system32_dir, system_program, syswow64_dir, windows_dir};
 pub use session::has_session_user_token;
-pub use url::{is_safe_http_url, url};
+pub use url::{deliver_path, deliver_uri, is_safe_http_url, url};
+pub(crate) use url::interactive_uri;
 
 use paths::{args_cmdline, cpl_target, exe_target, explorer_select_arg, ext_of, line_params, script_line, shortcut_line};
 use session::as_session_user;
@@ -52,22 +53,49 @@ pub fn give_args(args: Vec<String>) -> bool { GIVEN.set(args).is_ok() }
 enum ProgramAction {
     /// Elevated launch: session user token first, then `runas /trustlevel:0x20000` (never `ShellExecuteW`).
     DeElevate { cmdline: String, cwd: Option<std::path::PathBuf> },
-    /// Elevated fallback for non-program targets: hand off to `explorer.exe` via `executable_args`.
+    /// Elevated URI activation via the session-user `--open-uri` helper (no `explorer.exe`).
+    SessionUri { uri: String },
+    /// Elevated path or `shell:AppsFolder\...` activation via the session-user `--open-path` helper.
+    /// Fails closed if no session token can be borrowed (no `runas /trustlevel` and no elevated `ShellExecuteW`).
+    SessionPath { path: String },
+    /// Elevated fallback for non-program targets when Explorer IS the shell.
     Explorer { exe: String, target: String },
+    /// Elevated non-program/non-script target without Explorer and without a safe de-elevated handler.
+    Unsupported,
     /// Unelevated executable: `CreateProcessW` first, then `ShellExecuteW` for apps that ask UAC.
     CreateProcessOrShell { cmdline: String, target: String, cwd: Option<std::path::PathBuf> },
     /// Unelevated `ShellExecuteW("open", file, args)` (empty `args` for a direct open).
     ShellExecute { file: String, args: String },
 }
 
-fn plan_program(target: &str, is_elevated: bool) -> Option<ProgramAction> {
+fn is_shell_folder_location(target: &str) -> bool {
+    let low = target.to_ascii_lowercase();
+    if low.starts_with(r"shell:appsfolder\") || low.starts_with(r"shell:::{4234d49b-0245-4df3-b780-3893943456e1}\") || low.starts_with(r"::{4234d49b-0245-4df3-b780-3893943456e1}\") {
+        return false;
+    }
+    target.starts_with("::{") || low.starts_with("shell:")
+}
+
+fn plan_program_with(target: &str, is_elevated: bool, has_explorer: bool, file_manager: Option<&Path>, is_folder: bool) -> Option<ProgramAction> {
     let target = target.trim().trim_matches('"').trim();
     if target.is_empty() {
         return None;
     }
+    if is_elevated && url::allowed(target) {
+        return Some(ProgramAction::SessionUri { uri: target.to_string() });
+    }
+    // Before the extensions: a folder can be called example.com.
+    if is_elevated && (is_shell_folder_location(target) || is_folder) && let Some(files) = file_manager {
+        return Some(ProgramAction::DeElevate { cmdline: args_cmdline(files, &[target]), cwd: exe_dir(files) });
+    }
+    // What is on a server may be a folder called old.bat, and asking could take long: the helper finds out.
+    if is_elevated && !has_explorer && file_manager.is_some() && target.starts_with(r"\\") && !target.starts_with(r"\\?\") && url::allowed_session_path(target) {
+        return Some(ProgramAction::SessionPath { path: target.to_string() });
+    }
     let ext = ext_of(target);
     if ext == "cpl" {
-        // keep the applet path as the argument: `control.exe "C:\\Windows\\System32\\appwiz.cpl"` works for a full path too
+        // `control.exe` is Windows' standalone applet host (does not require Explorer as the shell).
+        // Keep the applet path as the argument: `control.exe "C:\\Windows\\System32\\appwiz.cpl"` works for a full path too.
         let cpl = cpl_target(target);
         let control = system_program("control.exe");
         return Some(if is_elevated {
@@ -91,23 +119,42 @@ fn plan_program(target: &str, is_elevated: bool) -> Option<ProgramAction> {
         let line = script_line(&exe_target("cmd.exe"), &exe_target(target), ext == "msc");
         return Some(ProgramAction::DeElevate { cmdline: line, cwd: None });
     }
-    Some(if is_elevated {
+    if !is_elevated {
+        return Some(ProgramAction::ShellExecute { file: target.to_string(), args: String::new() });
+    }
+    if !has_explorer && file_manager.is_some() && url::allowed_session_path(target) {
+        return Some(ProgramAction::SessionPath { path: target.to_string() });
+    }
+    // Explorer opens the rest while it is the shell. Without it there is no safe way for a bare name ("regedit") or
+    // without Files, so nothing is started rather than something with admin rights.
+    Some(if has_explorer {
         ProgramAction::Explorer { exe: system_program("explorer.exe"), target: target.to_string() }
     } else {
-        ProgramAction::ShellExecute { file: target.to_string(), args: String::new() }
+        ProgramAction::Unsupported
     })
 }
 
 /// Starts a program with the desktop user's normal token, without a UAC prompt: true when something was started.
-/// From an elevated caller every target stays de-elevated: `.cpl` goes through `control.exe`, scripts through `cmd.exe`,
-/// executables directly via the session user token (falling back to `runas /trustlevel:0x20000`), and any other target
-/// through `explorer.exe` via [`executable_args`] — never direct elevated `ShellExecuteW`.
+/// From an elevated caller every target stays de-elevated: `.cpl` goes through `control.exe` (standalone host),
+/// scripts through `cmd.exe`, executables directly via the session user token (falling back to `runas /trustlevel:0x20000`),
+/// supported URIs through the session-user `--open-uri` helper, and folders/shell locations through Files when available.
+/// Other targets go to `explorer.exe` while Explorer is the shell. Without it, absolute paths and `shell:AppsFolder\...` go
+/// through the session-user `--open-path` helper, and the rest returns `false` (never an elevated `ShellExecuteW`). With UAC
+/// turned off there is no token to borrow, so that helper starts nothing either.
 /// `control.exe appwiz.cpl` finds the applet in System32 and hosts it the way the Run box does; a bare `.cpl` file
 /// handed to ShellExecuteW has no "open" verb on Windows 11 (SE_ERR_NOASSOC, returns 31), so it is mapped to `control.exe`.
 pub fn program(target: &str) -> bool {
-    match plan_program(target, elevated()) {
-        None => false,
+    let is_elevated = elevated();
+    let has_explorer = is_elevated && crate::settings::explorer_shell();
+    // The running Files first: a packaged or portable one is not where file_manager() looks.
+    let files = is_elevated.then(|| crate::reveal_handler(std::env::current_exe().ok(), crate::file_manager)).flatten();
+    let trimmed = target.trim().trim_matches('"').trim();
+    let is_folder = is_elevated && !trimmed.is_empty() && !trimmed.starts_with(r"\\") && Path::new(trimmed).is_dir();
+    match plan_program_with(target, is_elevated, has_explorer, files.as_deref(), is_folder) {
+        None | Some(ProgramAction::Unsupported) => false,
         Some(ProgramAction::DeElevate { cmdline, cwd }) => as_session_user(&cmdline, cwd.as_deref()) || runas_basic(&cmdline, cwd.as_deref()),
+        Some(ProgramAction::SessionUri { uri }) => url::interactive_uri(&uri),
+        Some(ProgramAction::SessionPath { path }) => url::interactive_path(&path),
         Some(ProgramAction::Explorer { exe, target }) => executable_args(Path::new(&exe), &[target.as_str()]),
         Some(ProgramAction::CreateProcessOrShell { cmdline, target, cwd }) => create_process(&cmdline, cwd.as_deref()) || shell_execute(&target),
         Some(ProgramAction::ShellExecute { file, args }) => shell_execute_args(&file, &args),
@@ -181,8 +228,11 @@ pub fn new_instance(exe: &str, args: &str, shortcut: &str) -> bool {
     if !exe.is_empty() && start_line(&shortcut_line(exe, args), exe, args, shortcut_dir(shortcut).as_deref()) {
         return true;
     }
+    if shortcut.is_empty() || !crate::settings::explorer_shell() {
+        return false;
+    }
     let explorer = system_program("explorer.exe");
-    !shortcut.is_empty() && executable_args(Path::new(explorer.as_str()), &[shortcut])
+    executable_args(Path::new(explorer.as_str()), &[shortcut])
 }
 
 /// The "Start in" folder a `.lnk` sets, which the shell would apply to what it starts.
@@ -295,7 +345,7 @@ fn shell_execute_args(file: &str, args: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        ProgramAction, any_machine, console_exe, exe_dir, file_command_lines, is_program, plan_program, subsystem_at,
+        ProgramAction, any_machine, console_exe, exe_dir, file_command_lines, is_program, plan_program_with, subsystem_at,
         paths::{args_cmdline, cpl_target, exe_target, explorer_select_arg, line_params, script_line, shortcut_line, system32_dir, system_program_with, windows_dir},
         system_program, url,
     };
@@ -497,17 +547,19 @@ mod tests {
         let control = system_program("control.exe");
         let explorer = system_program("explorer.exe");
         let cmd = exe_target("cmd.exe");
+        let files = Path::new(r"C:\Program Files\rust-explorer\rust-explorer.exe");
+        let plan = |target: &str, has_explorer: bool, is_folder: bool| plan_program_with(target, true, has_explorer, Some(files), is_folder);
 
-        // .cpl: bare name, full path with spaces, quoted, uppercase — all de-elevate through control.exe (no ShellExecute fallback)
+        // .cpl: bare name, full path with spaces, quoted, uppercase — all de-elevate through standalone control.exe
         assert_eq!(
-            plan_program("appwiz.cpl", true),
+            plan("appwiz.cpl", false, false),
             Some(ProgramAction::DeElevate {
                 cmdline: args_cmdline(Path::new(&control), &[&cpl_target("appwiz.cpl")]),
                 cwd: None,
             })
         );
         assert_eq!(
-            plan_program(r#" "C:\Program Files\My App\custom applet.CPL" "#, true),
+            plan(r#" "C:\Program Files\My App\custom applet.CPL" "#, false, false),
             Some(ProgramAction::DeElevate {
                 cmdline: format!("\"{control}\" \"C:\\Program Files\\My App\\custom applet.CPL\""),
                 cwd: None,
@@ -516,25 +568,25 @@ mod tests {
 
         // .exe / .com / .scr: de-elevate directly (console keeps None cwd, windowed gets parent dir)
         assert_eq!(
-            plan_program("cmd.exe", true),
+            plan("cmd.exe", false, false),
             Some(ProgramAction::DeElevate { cmdline: format!("\"{cmd}\""), cwd: None })
         );
         assert_eq!(
-            plan_program("explorer.exe", true),
+            plan("explorer.exe", false, false),
             Some(ProgramAction::DeElevate {
                 cmdline: format!("\"{explorer}\""),
                 cwd: exe_dir(Path::new(&explorer)),
             })
         );
         assert_eq!(
-            plan_program(r"C:\Program Files\My App\tool.com", true),
+            plan(r"C:\Program Files\My App\tool.com", false, false),
             Some(ProgramAction::DeElevate {
                 cmdline: r#""C:\Program Files\My App\tool.com""#.into(),
                 cwd: Some(Path::new(r"C:\Program Files\My App").to_path_buf()),
             })
         );
         assert_eq!(
-            plan_program(r"C:\Windows\System32\mystify.scr", true),
+            plan(r"C:\Windows\System32\mystify.scr", false, false),
             Some(ProgramAction::DeElevate {
                 cmdline: r#""C:\Windows\System32\mystify.scr""#.into(),
                 cwd: Some(Path::new(r"C:\Windows\System32").to_path_buf()),
@@ -543,47 +595,96 @@ mod tests {
 
         // .bat / .cmd / .msc: de-elevate through cmd.exe
         assert_eq!(
-            plan_program(r"C:\Scripts\build app.bat", true),
+            plan(r"C:\Scripts\build app.bat", false, false),
             Some(ProgramAction::DeElevate {
                 cmdline: script_line(&cmd, r"C:\Scripts\build app.bat", false),
                 cwd: None,
             })
         );
         assert_eq!(
-            plan_program(r"C:\Scripts\run.cmd", true),
+            plan(r"C:\Scripts\run.cmd", false, false),
             Some(ProgramAction::DeElevate {
                 cmdline: script_line(&cmd, r"C:\Scripts\run.cmd", false),
                 cwd: None,
             })
         );
         assert_eq!(
-            plan_program("devmgmt.msc", true),
+            plan("devmgmt.msc", false, false),
             Some(ProgramAction::DeElevate {
                 cmdline: script_line(&cmd, &exe_target("devmgmt.msc"), true),
                 cwd: None,
             })
         );
 
-        // Unlisted extensions & extensionless targets: route through explorer.exe via executable_args, never ShellExecuteW
-        let shell_targets = [
+        // Supported URIs route through the session-user helper with or without Explorer
+        for uri in ["ms-settings:", "ms-settings:display", "https://example.com", "mailto:support@example.com"] {
+            assert_eq!(plan(uri, false, false), Some(ProgramAction::SessionUri { uri: uri.to_string() }));
+            assert_eq!(plan(uri, true, false), Some(ProgramAction::SessionUri { uri: uri.to_string() }));
+        }
+
+        // Folders and virtual shell locations route through Files when available, never explorer.exe
+        assert_eq!(
+            plan("shell:MyComputerFolder", false, false),
+            Some(ProgramAction::DeElevate {
+                cmdline: args_cmdline(files, &["shell:MyComputerFolder"]),
+                cwd: exe_dir(files),
+            })
+        );
+        assert_eq!(
+            plan(r"C:\Users", false, true),
+            Some(ProgramAction::DeElevate {
+                cmdline: args_cmdline(files, &[r"C:\Users"]),
+                cwd: exe_dir(files),
+            })
+        );
+        // Without Files and without Explorer, folders refuse to spawn explorer.exe or elevate
+        assert_eq!(plan_program_with("shell:MyComputerFolder", true, false, None, false), Some(ProgramAction::Unsupported));
+        // Store app identifiers route through the session-user `--open-path` helper when Files exists
+        assert_eq!(
+            plan(r"shell:AppsFolder\Vendor!App", false, false),
+            Some(ProgramAction::SessionPath { path: r"shell:AppsFolder\Vendor!App".to_string() })
+        );
+        assert_eq!(plan_program_with(r"shell:AppsFolder\Vendor!App", true, false, None, false), Some(ProgramAction::Unsupported));
+
+        // Absolute documents, shortcuts, scripts and installers route through `--open-path` when Files exists
+        let session_path_targets = [
             r"C:\Users\me\Desktop\App.lnk",
             r"C:\Scripts\setup.ps1",
             r"C:\Scripts\helper.vbs",
             r"C:\Tools\panel.hta",
             r"C:\Installers\setup.msi",
             r"C:\Users\me\README",
-            "regedit",
-            r"C:\Users",
-            "ms-settings:",
-            "shell:MyComputerFolder",
         ];
-        for target in shell_targets {
+        for target in session_path_targets {
             assert_eq!(
-                plan_program(target, true),
+                plan(target, false, false),
+                Some(ProgramAction::SessionPath { path: target.to_string() }),
+                "elevated target {target:?} should use SessionPath without Explorer"
+            );
+            assert_eq!(
+                plan_program_with(target, true, false, None, false),
+                Some(ProgramAction::Unsupported),
+                "elevated target {target:?} without Files or Explorer must stay Unsupported"
+            );
+            assert_eq!(
+                plan(target, true, false),
                 Some(ProgramAction::Explorer { exe: explorer.clone(), target: target.to_string() }),
-                "elevated target {target:?} must route through explorer.exe"
+                "elevated target {target:?} stays with Explorer while it is the shell (also with UAC off, where no token can be borrowed)"
             );
         }
+
+        // A network document or folder is asked for by the helper, never by the caller
+        for target in [r"\\server\share\dir", r"\\server\share\example.com", r"\\server\share\old.bat"] {
+            assert_eq!(plan(target, false, false), Some(ProgramAction::SessionPath { path: target.to_string() }));
+        }
+        // A folder with the name of a program is still a folder
+        for folder in [r"C:\Sites\example.com", r"C:\Sites\old.exe", r"C:\Sites\a.cpl"] {
+            assert_eq!(plan(folder, false, true), Some(ProgramAction::DeElevate { cmdline: args_cmdline(files, &[folder]), cwd: exe_dir(files) }));
+        }
+
+        // Bare non-program names remain Unsupported without Explorer
+        assert_eq!(plan("regedit", true, false), Some(ProgramAction::Explorer { exe: explorer.clone(), target: "regedit".to_string() }));
+        assert_eq!(plan("regedit", false, false), Some(ProgramAction::Unsupported));
 
         // Invariant across every target kind: elevated mode never produces ShellExecute or CreateProcessOrShell
         let all_targets = [
@@ -603,13 +704,17 @@ mod tests {
             r"C:\Setup\d.msi",
             r"C:\Tools\extensionless",
             "regedit",
+            "ms-settings:",
+            "shell:MyComputerFolder",
         ];
-        for target in all_targets {
-            let action = plan_program(target, true).expect("non-empty target has a plan");
-            assert!(
-                !matches!(action, ProgramAction::ShellExecute { .. } | ProgramAction::CreateProcessOrShell { .. }),
-                "elevated plan for {target:?} must not use ShellExecute: {action:?}"
-            );
+        for has_explorer in [false, true] {
+            for target in all_targets {
+                let action = plan(target, has_explorer, false).expect("non-empty target has a plan");
+                assert!(
+                    !matches!(action, ProgramAction::ShellExecute { .. } | ProgramAction::CreateProcessOrShell { .. }),
+                    "elevated plan for {target:?} (explorer={has_explorer}) must not use ShellExecute: {action:?}"
+                );
+            }
         }
     }
 
@@ -618,29 +723,30 @@ mod tests {
         let control = system_program("control.exe");
         let cmd = exe_target("cmd.exe");
         let explorer = system_program("explorer.exe");
+        let plan = |target: &str| plan_program_with(target, false, false, None, false);
 
         for empty in ["", "   ", r#""""#, r#""   ""#] {
-            assert_eq!(plan_program(empty, true), None);
-            assert_eq!(plan_program(empty, false), None);
+            assert_eq!(plan_program_with(empty, true, false, None, false), None);
+            assert_eq!(plan(empty), None);
         }
 
         // .cpl maps to control.exe via ShellExecuteW
         assert_eq!(
-            plan_program("appwiz.cpl", false),
+            plan("appwiz.cpl"),
             Some(ProgramAction::ShellExecute { file: control.clone(), args: cpl_target("appwiz.cpl") })
         );
         assert_eq!(
-            plan_program(r"C:\Program Files\App\test.cpl", false),
+            plan(r"C:\Program Files\App\test.cpl"),
             Some(ProgramAction::ShellExecute { file: control, args: r"C:\Program Files\App\test.cpl".into() })
         );
 
         // .exe / .com / .scr try CreateProcessW first, falling back to ShellExecuteW for UAC manifests
         assert_eq!(
-            plan_program("cmd.exe", false),
+            plan("cmd.exe"),
             Some(ProgramAction::CreateProcessOrShell { cmdline: format!("\"{cmd}\""), target: cmd, cwd: None })
         );
         assert_eq!(
-            plan_program("explorer.exe", false),
+            plan("explorer.exe"),
             Some(ProgramAction::CreateProcessOrShell {
                 cmdline: format!("\"{explorer}\""),
                 target: explorer.clone(),
@@ -651,7 +757,7 @@ mod tests {
         // scripts, .msc, and other shell targets open directly via ShellExecuteW when unelevated
         for target in [r"C:\Scripts\a.bat", r"C:\Scripts\b.cmd", "devmgmt.msc", r"C:\App.lnk", r"C:\a.ps1", r"C:\a.msi", "regedit"] {
             assert_eq!(
-                plan_program(target, false),
+                plan(target),
                 Some(ProgramAction::ShellExecute { file: target.to_string(), args: String::new() }),
                 "unelevated target {target:?} should use ShellExecute"
             );

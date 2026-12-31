@@ -6,10 +6,12 @@ pub mod gfx;
 pub mod glass;
 pub mod painter;
 pub mod parts;
+pub mod passage;
 pub mod play;
 pub mod thumbs;
 
 pub use gfx::{Gfx, Layer};
 pub use glass::{Backdrop, Glass, GlassStyle, Shape};
 pub use painter::{Align, Bitmap, Painter, TextStyle};
-pub use thumbs::Thumbs;
+pub use passage::{Passage, Stage};
+pub use thumbs::{Flying, Pose, Thumbs};

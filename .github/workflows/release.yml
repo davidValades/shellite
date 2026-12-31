@@ -32,6 +32,8 @@ jobs:
       - run: cargo test --locked --manifest-path files/Cargo.toml -p rust-explorer -p winrust-picker
       - run: cargo build --release --locked --manifest-path files/Cargo.toml -p rust-explorer
       - name: The program knows the file manager that belongs to it
+        env:
+          SHELLITE_STATS_HOST: ${{ vars.SHELLITE_STATS_HOST }}
         run: |
           mkdir out && cp files/target/release/rust-explorer.exe out/shellite-files.exe
           export SHELLITE_FILES_SHA256="$(sha256sum out/shellite-files.exe | cut -c1-64)"

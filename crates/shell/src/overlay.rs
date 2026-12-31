@@ -8,8 +8,9 @@ use crate::views;
 use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
+use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Passage, Stage, Thumbs};
 use smooth_core::config::{Edge, Island};
+use smooth_core::desktops::Command;
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -22,6 +23,11 @@ use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
 
+/// How many of them may play at the same time.
+const PASSAGES: usize = 3;
+/// The size of an icon on the bar, as good as.
+const ICON: f32 = 44.0;
+
 /// Something open on a screen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Panel {
@@ -29,6 +35,13 @@ pub struct Panel {
     pub monitor: isize,
     /// What it belongs to: an island, a button, the point of a click.
     pub from: Rect,
+}
+
+impl Panel {
+    pub fn dismiss_on_blur(&self, monitor: isize, soft: bool, overview: bool) -> bool {
+        // Settings and Alt+Tab can stay up without the keyboard. Win+Tab needs it.
+        self.monitor == monitor && (overview || !soft && !in_the_middle(&self.what))
+    }
 }
 
 /// A window taken from the bar by its picture, on its way to another place.
@@ -144,9 +157,11 @@ pub struct Overlay {
     pub input_bounds: (i32, i32, i32, i32),
     gfx: Rc<Gfx>,
     _target: DesktopWindowTarget,
-    /// The islands, and what opens above them.
+    /// What plays above the windows of programs, the islands, and what opens above them.
+    effects: ContainerVisual,
     bars: ContainerVisual,
     panels: ContainerVisual,
+    passages: Vec<(u32, Passage)>,
     touch: Touch,
     style: GlassStyle,
     wall: Option<Layer>,
@@ -201,9 +216,10 @@ impl Overlay {
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
-        let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        let (effects, bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let glow = st.pal.accent;
         let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.55))?;
+        root.Children()?.InsertAtTop(&effects)?;
         root.Children()?.InsertAtTop(&touch.visual)?;
         root.Children()?.InsertAtTop(&bars)?;
         root.Children()?.InsertAtTop(&panels)?;
@@ -216,6 +232,8 @@ impl Overlay {
             input_bounds: (0, 0, 1, 1),
             gfx: gfx.clone(),
             _target: target,
+            effects,
+            passages: vec![],
             bars,
             panels,
             touch,
@@ -605,6 +623,7 @@ impl Overlay {
     }
     /// Drop the thumbnail composition device after a display or graphics reset and refresh any open preview.
     pub fn recover_thumbs(&mut self) {
+        self.end_passages();
         self.thumbs.recover();
         self.thumbs_for.clear();
         let list = self.wanted_pictures();
@@ -651,7 +670,19 @@ impl Overlay {
     }
     fn wanted_pictures(&self) -> Vec<(isize, Rect)> {
         let k = self.scale;
-        [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().flat_map(|s| s.page.out.thumbs.iter().map(move |(h, r)| (*h, px(r.offset(s.rect.x, s.rect.y), k)))).collect()
+        // DWM draws above our entire composition tree, including context menus.
+        let menu = self.menu.as_ref().map(|m| m.rect);
+        [&self.sheet, &self.pop, &self.cargo]
+            .into_iter()
+            .flatten()
+            .flat_map(|s| {
+                s.page.out.thumbs.iter().filter_map(move |(h, r)| {
+                    let r = r.offset(s.rect.x, s.rect.y);
+                    let covered = menu.is_some_and(|m| r.x < m.right() && m.x < r.right() && r.y < m.bottom() && m.y < r.bottom());
+                    (!covered).then(|| (*h, px(r, k)))
+                })
+            })
+            .collect()
     }
 
     /// Take clicks exactly where there is glass.
@@ -745,11 +776,10 @@ impl Overlay {
     }
     /// What is at a point, from the top layer down.
     pub fn hit(&self, st: &State, x: f32, y: f32) -> Option<(Slot, Option<Place>)> {
-        let mut slots = vec![Slot::Menu, Slot::Toast, Slot::Sheet, Slot::Pop];
+        let slots = [Slot::Menu, Slot::Toast, Slot::Sheet, Slot::Pop];
         // An open panel covers its neighbours.
-        let (open, rest): (Vec<_>, Vec<_>) = self.bar.iter().filter(|b| self.side.shows(b.0)).partition(|b| !matches!(b.1.what, What::Island(_)));
-        slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
-        slots.into_iter().find_map(|s| {
+        let bar = |island| self.bar.iter().filter(move |b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_)) == island).map(|b| Slot::Bar(b.0));
+        slots.into_iter().chain(bar(false)).chain(bar(true)).find_map(|s| {
             let f = self.surface(s)?;
             let below = || {
                 let What::Island(i) = f.what else { return None };
@@ -759,6 +789,24 @@ impl Overlay {
             Some((s, f.page.hit(lx, ly)))
         })
     }
+    /// Dropping on a tile's close button still moves the window to that desktop.
+    /// Only the create button can target the position past the last desktop.
+    pub fn desktop_target(&self, st: &State, x: f32, y: f32) -> Option<usize> {
+        let view = st.overview.as_ref()?;
+        let (Slot::Sheet, Some(place)) = self.hit(st, x, y)? else { return None };
+        match self.spot(Slot::Sheet, place)?.0.act {
+            Act::Workspace(Command::Select(i) | Command::CloseAt(i)) if i != view.drag.as_ref().map_or(view.current, |d| view.source(d.window)) && i < view.groups.len() => Some(i),
+            Act::Workspace(Command::Create) => Some(view.groups.len()),
+            _ => None,
+        }
+    }
+
+    pub fn overview_menu_anchor(&self, window: isize) -> Option<Rect> {
+        let sheet = self.sheet.as_ref()?;
+        let button = sheet.page.out.spots.iter().find(|s| matches!(s.act, Act::Open(What::Menu(Menu::MoveWindow(h, _))) if h == window))?;
+        Some(button.r.offset(sheet.rect.x, sheet.rect.y))
+    }
+
     pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {
         let f = self.surface(s)?;
         Some((f.page.spot(p)?, f.page.place(p)?.offset(f.rect.x, f.rect.y)))
@@ -839,7 +887,8 @@ impl Overlay {
         let time = self.carry(st, motion, from, |i| Some(side.shows(i)).filter(|on| *on != was.shows(i)));
         if side == Side::Gone {
             // Gone from the screen altogether, so the system can hand it to the video or the game.
-            self.hide_at = Some(Instant::now() + time + Duration::from_millis(60));
+            let playing = self.passages.iter().map(|p| p.1.until()).max();
+            self.hide_at = playing.max(Some(Instant::now() + time + Duration::from_millis(60)));
             if !self.kept_off {
                 win::raise(self.input);
             }
@@ -951,6 +1000,72 @@ impl Overlay {
         win::visible(self.input, !gone);
     }
 
+    // Windows of programs that open, go and come back.
+
+    /// Let something play above the windows, or (`above`) above our own panels too. Returns whether it does.
+    pub fn play(&mut self, st: &State, motion: Motion, ticket: u32, above: bool, make: impl FnOnce(&Stage, &mut Thumbs) -> Result<Option<Passage>>) -> bool {
+        // More at once is only confusing.
+        while self.passages.len() >= PASSAGES {
+            self.passages.remove(0).1.end(&mut self.thumbs);
+        }
+        let stage = stage(&self.gfx, &self.style, st, motion, &self.m, self.scale);
+        let Ok(Some(p)) = make(&stage, &mut self.thumbs) else { return false };
+        let host = if above { &self.panels } else { &self.effects };
+        if host.Children().and_then(|c| c.InsertAtTop(&p.root)).is_err() {
+            p.end(&mut self.thumbs);
+            return false;
+        }
+        let until = p.until();
+        self.passages.push((ticket, p));
+        self.stay(until);
+        true
+    }
+    /// Tell one that is playing how it ends. `false` if it is over.
+    pub fn steer(&mut self, st: &State, motion: Motion, ticket: u32, f: impl FnOnce(&mut Passage, &Stage) -> Result<()>) -> bool {
+        let Some((_, p)) = self.passages.iter_mut().find(|p| p.0 == ticket) else { return false };
+        let stage = stage(&self.gfx, &self.style, st, motion, &self.m, self.scale);
+        let ok = f(p, &stage).is_ok();
+        let until = p.until();
+        self.stay(until);
+        ok
+    }
+    /// Be on the screen until then, even if the bar is not.
+    fn stay(&mut self, until: Instant) {
+        if self.side != Side::Gone {
+            return win::raise(self.show);
+        }
+        let until = self.hide_at.map_or(until, |t| t.max(until));
+        self.wake();
+        self.hide_at = Some(until);
+    }
+    pub fn end_passages(&mut self) {
+        for (_, p) in std::mem::take(&mut self.passages) {
+            p.end(&mut self.thumbs);
+        }
+    }
+    #[cfg(test)]
+    pub fn playing(&self) -> usize {
+        self.passages.len()
+    }
+    /// Where the icon of an app is, in pixels. Without one, the middle of the apps or of the edge has to do.
+    pub fn icon(&self, st: &State, id: Option<&str>) -> Rect {
+        let k = self.scale;
+        if self.side.shows(Island::Apps) {
+            if let Some(s) = self.surface(Slot::Bar(Island::Apps)) {
+                if let Some(r) = id.and_then(|id| s.page.sprite(id)) {
+                    return px(r.offset(s.rect.x, s.rect.y), k);
+                }
+                return px(s.rect.center(ICON, ICON), k);
+            }
+        }
+        let y = if st.cfg.bar.edge == Edge::Bottom { self.ctx.h - ICON / 2.0 } else { -ICON / 2.0 };
+        px(rect((self.ctx.w - ICON) / 2.0, y, ICON, ICON), k)
+    }
+    /// The panel in the middle of the screen, in pixels.
+    pub fn sheet(&self) -> Option<Rect> {
+        Some(px(self.sheet.as_ref()?.rect, self.scale))
+    }
+
     /// Finish what was scheduled. Returns when to look again.
     pub fn tick(&mut self, now: Instant, st: &State, motion: Motion) -> Option<Instant> {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
@@ -1004,6 +1119,10 @@ impl Overlay {
             now < *t
         });
         soon(self.fading_drags.iter().map(|f| f.1).min());
+        while let Some(i) = self.passages.iter().position(|p| p.1.until() <= now) {
+            self.passages.remove(i).1.end(&mut self.thumbs);
+        }
+        soon(self.passages.iter().map(|p| p.1.until()).min());
         if self.hide_at.is_some_and(|t| now >= t) {
             self.hide_at = None;
             win::visible(self.show, false);
@@ -1021,8 +1140,13 @@ impl Overlay {
     }
 }
 
+fn stage<'a>(gfx: &'a Rc<Gfx>, style: &'a GlassStyle, st: &'a State, motion: Motion, m: &Monitor, scale: f32) -> Stage<'a> {
+    Stage { gfx, style, pal: &st.pal, motion, size: (m.w as f32, m.h as f32), scale, top: st.cfg.bar.edge == Edge::Top }
+}
+
 impl Drop for Overlay {
     fn drop(&mut self) {
+        self.end_passages();
         self.thumbs.clear();
         self.strip = None;
         crate::uia::forget(self.input);
@@ -1058,6 +1182,245 @@ fn plan_thumbs(list: &[(isize, Rect)], shown: bool, pending_at: Option<Instant>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Once for all tests, which share the process.
+    fn classes() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| win::register().unwrap());
+    }
+
+    #[test]
+    fn overview_only_closes_when_its_own_screen_loses_focus() {
+        let panel = Panel { what: What::Switcher, monitor: 2, from: Rect::default() };
+        assert!(!panel.dismiss_on_blur(1, false, true));
+        assert!(panel.dismiss_on_blur(2, false, true));
+        assert!(!panel.dismiss_on_blur(2, false, false)); // Alt+Tab
+    }
+
+    #[test]
+    fn overview_on_private_desktop_with_mixed_dpi() {
+        use smooth_platform::util::{hwnd as handle, id};
+        use windows::Win32::Foundation::{GENERIC_ALL, LPARAM};
+        use windows::Win32::System::StationsAndDesktops::*;
+        use windows::Win32::System::WinRT::*;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+
+        // A fresh thread must join the private desktop before creating any windows.
+        let desk = std::thread::spawn(|| unsafe {
+            let name = HSTRING::from(format!("ShelliteOverview-{}", std::process::id()));
+            let desk = CreateDesktopW(&name, None, None, Default::default(), GENERIC_ALL.0, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            assert!(GetShellWindow().is_invalid());
+            let _queue =
+                CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })
+                    .unwrap();
+            classes();
+            let gfx = Gfx::new().unwrap();
+            let source = CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), w!("Test"), WS_OVERLAPPEDWINDOW, 0, 0, 400, 300, None, None, None, None).unwrap();
+            let hwnd = id(source);
+            win::visible(hwnd, true);
+            let look = smooth_platform::util::SystemLook { dark: true, transparency: false, animations: false, h24: true, language: "en", accent: None };
+            let mut st = State::new(Default::default(), look);
+            st.wins.push(smooth_platform::wins::Win { hwnd, title: "Test".into(), aumid: String::new(), exe: String::new(), pid: std::process::id(), minimized: false, monitor: 1 });
+            st.switch.push(hwnd);
+            st.overview = Some(Overview { groups: vec![vec![], vec![]], ..Default::default() });
+            let motion = Motion { reduced: true, ..Default::default() };
+            let primary = Monitor { id: 1, name: "Primary".into(), x: 0, y: 0, w: 1280, h: 720, scale: 1.0, primary: true };
+            let left = Monitor { id: 2, name: "Left".into(), x: -1440, y: -120, w: 1440, h: 1080, scale: 1.5, primary: false };
+            let mut shown = Shown { panel: Some(Panel { what: What::Switcher, monitor: left.id, from: Rect::default() }), ..Default::default() };
+            {
+                let mut other = Overlay::new(&gfx, &st, &primary).unwrap();
+                other.refresh(&st, motion, &shown, views::topic::ALL).unwrap();
+                assert!(other.sheet.is_none() && other.wanted_pictures().is_empty());
+                let m = left;
+                let mut screen = Overlay::new(&gfx, &st, &m).unwrap();
+                screen.refresh(&st, motion, &shown, views::topic::ALL).unwrap();
+                // SetFocus stays on this thread. The normal foreground helper sends input.
+                for input in [other.input, screen.input] {
+                    win::visible(input, true);
+                    let _ = SetFocus(Some(handle(input)));
+                    assert_eq!(GetFocus(), handle(input));
+                }
+                let events: Vec<_> = std::iter::from_fn(win::next).collect();
+                assert!(events.contains(&win::Ev::Active(other.input, false)));
+                assert!(events.contains(&win::Ev::Active(screen.input, true)));
+                let pictures = screen.wanted_pictures();
+                assert_eq!(pictures.len(), 1);
+                screen.tick(Instant::now(), &st, motion);
+                assert!(screen.thumbs.any(&pictures));
+                let point = |r: Rect| screen.desktop_point(m.x + r.cx().round() as i32, m.y + r.cy().round() as i32);
+                let hit = |r: Rect| {
+                    let (x, y) = point(r);
+                    let (Slot::Sheet, Some(place)) = screen.hit(&st, x, y).unwrap() else { panic!("missed sheet") };
+                    screen.spot(Slot::Sheet, place).unwrap().0.act.clone()
+                };
+                assert!(matches!(hit(pictures[0].1), Act::Window(h) if h == hwnd));
+                let sheet = screen.sheet.as_ref().unwrap();
+                let mut targets = vec![];
+                for spot in &sheet.page.out.spots {
+                    if let Act::Workspace(command) = spot.act {
+                        let r = px(spot.r.offset(sheet.rect.x, sheet.rect.y), screen.scale);
+                        assert!(matches!(hit(r), Act::Workspace(c) if c == command));
+                        let (x, y) = point(r);
+                        targets.push((command, screen.desktop_target(&st, x, y)));
+                    }
+                }
+                assert_eq!(targets, [(Command::Select(0), None), (Command::CloseAt(0), None), (Command::Select(1), Some(1)), (Command::CloseAt(1), Some(1)), (Command::Create, Some(2)),]);
+                // A captured move over the primary screen still arrives at the left input window.
+                win::capture(Some(screen.input));
+                assert!(win::captured());
+                let dx = 30 - m.x - screen.input_bounds.0;
+                let dy = 50 - m.y - screen.input_bounds.1;
+                SendMessageW(handle(screen.input), WM_MOUSEMOVE, None, Some(LPARAM(((dy << 16) | dx) as isize)));
+                assert_eq!(win::next(), Some(win::Ev::Move(screen.input, 30, 50)));
+                let (x, y) = screen.desktop_point(30, 50);
+                assert_eq!(screen.desktop_target(&st, x, y), None);
+                SendMessageW(handle(screen.input), WM_CANCELMODE, None, None);
+                assert!(!win::captured());
+                assert!(std::iter::from_fn(win::next).any(|e| e == win::Ev::Lost));
+                let at = screen.overview_menu_anchor(hwnd).unwrap();
+                assert!(matches!(hit(px(at, screen.scale)), Act::Open(What::Menu(Menu::MoveWindow(h, 0))) if h == hwnd));
+                shown.menu = Some(Panel { what: What::Menu(Menu::MoveWindow(hwnd, 0)), monitor: m.id, from: rect(at.cx(), at.bottom(), 0.0, 0.0) });
+                screen.refresh(&st, motion, &shown, views::topic::VIEW).unwrap();
+                assert!(!screen.thumbs.any(&pictures));
+                assert!(screen.menu.as_ref().unwrap().page.out.spots.iter().any(|s| matches!(s.act, Act::Workspace(Command::Move(h, 1)) if h == hwnd)));
+                shown.menu = None;
+                screen.refresh(&st, motion, &shown, views::topic::VIEW).unwrap();
+                screen.tick(Instant::now(), &st, motion);
+                assert!(screen.thumbs.any(&pictures));
+                crate::uia::check_overview(&screen, &st, "Test");
+                let away = AwayWindow { desktop: 1, pid: 1, title: "Test".into(), app: "test".into() };
+                let label = away.label();
+                st.overview.as_mut().unwrap().away.insert(-1, away);
+                st.switch.push(-1);
+                st.selected = 1;
+                screen.refresh(&st, motion, &shown, views::topic::VIEW).unwrap();
+                crate::uia::check_overview(&screen, &st, &label);
+                screen.refresh(&st, motion, &Shown::default(), views::topic::VIEW).unwrap();
+                assert!(!screen.thumbs.any(&pictures) && screen.thumbs_at.is_none());
+            }
+            win::destroy(hwnd);
+            desk.0 as usize
+        })
+        .join()
+        .unwrap();
+        // Animations of Windows can hold it a little longer. It goes with this process.
+        let _ = unsafe { CloseDesktop(HDESK(desk as _)) };
+    }
+
+    #[test]
+    fn windows_open_and_go_on_a_private_desktop() {
+        use smooth_platform::util::id;
+        use smooth_platform::wins;
+        use windows::Win32::Foundation::GENERIC_ALL;
+        use windows::Win32::System::StationsAndDesktops::*;
+        use windows::Win32::System::WinRT::*;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+
+        let desk = std::thread::spawn(|| unsafe {
+            let name = HSTRING::from(format!("ShelliteEffects-{}", std::process::id()));
+            let desk = CreateDesktopW(&name, None, None, Default::default(), GENERIC_ALL.0, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            let _queue =
+                CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })
+                    .unwrap();
+            classes();
+            let gfx = Gfx::new().unwrap();
+            let source = CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), w!("Test"), WS_OVERLAPPEDWINDOW, 200, 60, 700, 420, None, None, None, None).unwrap();
+            let h = id(source);
+            win::visible(h, true);
+            let look = smooth_platform::util::SystemLook { dark: true, transparency: false, animations: true, h24: true, language: "en", accent: None };
+            let st = State::new(Default::default(), look);
+            let motion = Motion::default();
+            let m = Monitor { id: 1, name: "Primary".into(), x: 0, y: 0, w: 1280, h: 720, scale: 1.0, primary: true };
+            {
+                let mut s = Overlay::new(&gfx, &st, &m).unwrap();
+                // It failed once while the computer was busy, and nobody saw why. If it does again, this says so.
+                let painted = (0..10).any(|n| {
+                    std::thread::sleep(Duration::from_millis(100 * n));
+                    s.refresh(&st, motion, &Shown::default(), views::topic::ALL).inspect_err(|e| println!("{e}")).is_ok()
+                });
+                assert!(painted);
+                let icon = s.icon(&st, None);
+                assert!(icon.cy() > 640.0 && icon.w == 44.0, "{icon:?}");
+                let at = wins::seen(h).unwrap().1;
+                assert!(at.w > 600.0 && at.h > 300.0);
+                // Minimised, it still says where it will be.
+                wins::still(h, true);
+                let _ = ShowWindow(source, SW_MINIMIZE);
+                assert!(wins::minimized(h) && !wins::goes_to_the_bar(h));
+                let back = wins::seen(h).unwrap().1;
+                assert!((back.x - at.x).abs() <= 1.0 && (back.y - at.y).abs() <= 1.0 && (back.w - at.w).abs() <= 2.0 && (back.h - at.h).abs() <= 2.0, "{at:?} {back:?}");
+                let picture = s.play(&st, motion, 90, false, |s, t| s.dissolve(t, h, at));
+                assert!(picture, "minimised windows keep their picture");
+                let _ = ShowWindow(source, SW_RESTORE);
+                wins::still(h, false);
+                assert!(wins::goes_to_the_bar(h));
+                s.end_passages();
+
+                type Make<'x> = Box<dyn Fn(&Stage, &mut Thumbs) -> Result<Option<Passage>> + 'x>;
+                let list: Vec<(&str, Make)> = vec![
+                    ("halo", Box::new(|s, _| s.halo(Some(icon.center_point()), at, false).map(Some))),
+                    ("halo back", Box::new(|s, _| s.halo(None, at, true).map(Some))),
+                    ("mist", Box::new(|s, _| s.mist(at).map(Some))),
+                    ("dissolve", Box::new(|s, t| s.dissolve(t, h, at))),
+                    ("drop away", Box::new(|s, t| Ok(s.fly(t, h, icon, at, true, true, None)?.map(|p| p.0)))),
+                    ("drop back", Box::new(|s, t| Ok(s.fly(t, h, icon, at, false, true, None)?.map(|p| p.0)))),
+                    ("flight", Box::new(|s, t| s.land(t, h, icon, at))),
+                    ("funnel away", Box::new(|s, t| Ok(s.funnel(t, h, icon, at, true)?.map(|p| p.0)))),
+                    ("funnel back", Box::new(|s, t| Ok(s.funnel(t, h, icon, at, false)?.map(|p| p.0)))),
+                ];
+                for round in 0..5 {
+                    for (name, make) in &list {
+                        let t = Instant::now();
+                        assert!(s.play(&st, motion, 1, false, make), "{name}");
+                        let took = t.elapsed();
+                        if round == 4 {
+                            println!("{name}: {:.2} ms", took.as_secs_f32() * 1000.0);
+                        }
+                        assert_eq!(s.passages.len(), 1);
+                        let end = s.passages[0].1.until();
+                        assert!(end - t < Duration::from_millis(1200), "{name}");
+                        // It asks to be woken once, at its end, and then not again.
+                        assert!(s.tick(Instant::now(), &st, motion).is_some_and(|t| t <= end));
+                        s.tick(end, &st, motion);
+                        assert!(s.passages.is_empty() && s.effects.Children().unwrap().Count().unwrap() == 0, "{name}");
+                    }
+                }
+                assert!(s.tick(Instant::now() + Duration::from_secs(9), &st, motion).is_none(), "nothing left to do");
+
+                // Glass that is sent out waits, arrives and clears; or it goes back.
+                let send = |s: &mut Overlay, n| s.play(&st, motion, n, false, |s, _| s.send(None, icon, at, Duration::from_secs(2)).map(Some));
+                assert!(send(&mut s, 7) && send(&mut s, 8));
+                assert!(s.steer(&st, motion, 7, |p, s| p.arrive(s, at)) && s.steer(&st, motion, 8, |p, s| p.turn_back(s, icon)));
+                assert!(!s.steer(&st, motion, 9, |p, s| p.arrive(s, at)));
+                assert!(s.passages.iter().all(|p| p.1.until() < Instant::now() + Duration::from_secs(1)));
+                for n in 10..20 {
+                    send(&mut s, n);
+                }
+                assert_eq!(s.passages.len(), PASSAGES);
+                // The bar leaves meanwhile, and the screen stays for as long as something plays on it.
+                s.step_aside(&st, motion, Side::Gone, None);
+                assert!(s.hide_at.unwrap() >= s.passages[PASSAGES - 1].1.until());
+                let end = s.hide_at.unwrap();
+                s.tick(end, &st, motion);
+                assert!(s.passages.is_empty() && s.hide_at.is_none());
+                // Hidden, it comes out for the effect only.
+                assert!(s.play(&st, motion, 30, false, |s, _| s.mist(at).map(Some)) && s.hide_at.is_some());
+                assert!(s.icon(&st, None).cy() >= 719.0);
+                // A window without a picture is no reason to stumble.
+                assert!(!s.play(&st, motion, 31, false, |s, t| s.dissolve(t, 1, at)));
+            }
+            win::destroy(h);
+            desk.0 as usize
+        })
+        .join()
+        .unwrap();
+        // Animations of Windows can hold it a little longer. It goes with this process.
+        let _ = unsafe { CloseDesktop(HDESK(desk as _)) };
+    }
+
     #[test]
     fn refreshes_do_not_starve_pending_window_previews() {
         let t0 = Instant::now();

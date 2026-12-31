@@ -7,7 +7,7 @@
 //! say: `accept` for the proposed name, names as in the box for the name (`'a.txt' 'b.txt'`), `cancel`, `windows` or `die` (the picker is ended at once), or `lines 3 5` to choose those and cancel after `--wait`.
 //! --busy holds the test application for 600 ms when it shows the first dialog.
 //! Run it on a desktop nobody sees (`crates/platform/examples/desk`, `on`).
-use std::time::{Duration, Instant};
+use std::{cell::Cell, time::{Duration, Instant}};
 use windows::Win32::{Foundation::*, System::{Com::*, Threading::GetCurrentThreadId}, UI::{Controls::Dialogs::*, Shell::{Common::COMDLG_FILTERSPEC, *}, WindowsAndMessaging::*}};
 use windows::core::*;
 
@@ -82,6 +82,11 @@ unsafe fn walk(a: &windows::Win32::UI::Accessibility::IAccessible, d: usize) {
 fn drive(picker: std::sync::Arc<std::sync::Mutex<std::process::Child>>, say: String, wait: u64, into: Option<String>) {
     let visible = |c: PCWSTR| unsafe { FindWindowW(c, None).ok().filter(|h| IsWindowVisible(*h).as_bool()) };
     let (dialog, ours) = (w!("#32770"), w!("Shellite.OpenPicker"));
+    // On screen and not clear: what somebody at the computer would see.
+    let seen = || visible(dialog).is_some_and(|h| unsafe {
+        let mut alpha = 255u8;
+        GetLayeredWindowAttributes(h, None, Some(&mut alpha), None).is_err() || alpha != 0
+    });
     let turn = |limit: u64, f: &dyn Fn() -> bool| {
         let t = Instant::now();
         while !f() { if t.elapsed().as_millis() as u64 > limit { return false; } std::thread::sleep(Duration::from_micros(300)); }
@@ -90,7 +95,9 @@ fn drive(picker: std::sync::Arc<std::sync::Mutex<std::process::Child>>, say: Str
     loop {
         turn(u64::MAX, &|| visible(dialog).is_some());
         let shown = Instant::now();
-        let hidden = turn(3000, &|| visible(dialog).is_none()).then(|| shown.elapsed());
+        let glimpse = Cell::new(Duration::ZERO);
+        let hidden = turn(3000, &|| { if seen() { glimpse.set(shown.elapsed()); } visible(dialog).is_none() }).then(|| shown.elapsed());
+        println!("the dialog of Windows could be seen until {:?}", glimpse.get());
         if !turn(3000, &|| visible(ours).is_some()) {
             println!("ours never came; the dialog of Windows was hidden after {hidden:?}, visible now {}", visible(dialog).is_some());
             std::thread::sleep(Duration::from_millis(wait));

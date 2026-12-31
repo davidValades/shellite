@@ -10,7 +10,7 @@
 
 <p align="center">Versión en desarrollo · 25 segundos · <a href="docs/images/dark.jpg">Imagen fija</a> · <a href="docs/demo/README.md">Cómo se hizo</a></p>
 
-> **Estado: 0.3.7, un experimento.** De momento lo usa una sola persona a diario.
+> **Estado: 0.3.8, un experimento.** De momento lo usa una sola persona a diario.
 > Arranca junto a Explorer. Prescindir de Explorer es un ajuste, y viene apagado.
 > Los programas aún no están firmados ([política de firma](docs/CODE-SIGNING.md), en inglés). Windows Defender ha parado uno mientras ocupaba el sitio de Explorer.
 
@@ -111,6 +111,21 @@ Escribe el nombre, pulsa **Intro** y confirma, o cancela con **Esc**. La rama ac
 > ¿Tienes los proyectos en otro sitio? Pon su carpeta en la variable de entorno `SHELLITE_REPOS`.
 
 ## Medido
+
+### 0.3.8 en lugar de Explorer, en reposo
+
+La sesión entera el 31 de diciembre de 2026, primero con Shellite 0.3.8 como shell y después con el Explorador de Windows. Medianas de cinco series de 60 segundos sin tocar el ordenador. Menos es mejor.
+
+| Medida | Shellite | Explorer |
+| --- | ---: | ---: |
+| Memoria privada residente, solo la shell | **47 MB** | 109 MB |
+| Memoria privada residente, con Inicio, Búsqueda y Widgets de Windows | **258 MB** | 317 MB |
+| CPU de la shell, sobre un núcleo | 0,15 % | **0,08 %** |
+| Lecturas y escrituras de disco de la shell | 0 | 0 |
+| Procesos de la shell | 7 | **2** |
+
+La CPU varía más entre series que entre Shellite y Explorer. Otros programas mantuvieron el equipo en torno al 11 % en las dos mitades, así que no era un reposo completo. Es un solo ordenador, el de David.
+Las piezas de Windows para Inicio, Búsqueda y Widgets siguen en memoria también sin Explorer. Por eso el conjunto ahorra unos 59 MB y no más.
 
 ### 0.3.7 «Optimium» frente a Explorer
 
@@ -220,7 +235,7 @@ No pregunta nada. Unas veces al día mira en GitHub si hay una versión nueva y 
 
 ## Privacidad
 
-Sin telemetría ni cuentas obligatorias. Unas veces al día Shellite comprueba en GitHub si hay una nueva versión (se puede desactivar). Todo lo demás que usa la red solo se activa cuando lo enciendes: el tiempo, los calendarios, la actividad de GitHub, los límites de planes de IA y los widgets opcionales de escritorio para Correo, GitHub y Calendario (con tokens OAuth de solo lectura cifrados en local con DPAPI de Windows y consultados solo al abrir cada panel).
+Sin cuenta. Las [estadísticas opcionales](tools/telemetry/README.md) están desactivadas por defecto. En las versiones compatibles puedes compartir desde Privacidad un identificador aleatorio, versión y funciones activadas una vez al día. El uso de CPU y memoria y los indicadores de fallo se autorizan por separado. Unas veces al día Shellite comprueba en GitHub si hay una nueva versión (se puede desactivar). Todo lo demás que usa la red solo se activa cuando lo enciendes: el tiempo, los calendarios, la actividad de GitHub, los límites de planes de IA y los widgets opcionales de escritorio para Correo, GitHub y Calendario (con tokens OAuth de solo lectura cifrados en local con DPAPI de Windows y consultados solo al abrir cada panel).
 
 ## Gracias
 

@@ -1,19 +1,6 @@
 use crate::proc;
 use std::{thread::sleep, time::Duration};
-use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM},
-    UI::{
-        Input::KeyboardAndMouse::keybd_event,
-        WindowsAndMessaging::{
-            EnumChildWindows, EnumWindows, FindWindowExW, GA_ROOT, GetAncestor, GetClassNameW,
-            GetDesktopWindow, GetShellWindow, GetWindow, GetWindowThreadProcessId, IsHungAppWindow,
-            IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
-        },
-    },
-};
-
-pub(super) const SETTINGS: &str = "SystemSettings.exe";
-pub(super) const ENROLL: &str = "CredentialEnrollmentManager.exe"; // the PIN / Windows Hello setup dialog
+use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{FindWindowExW, GetShellWindow, GetWindowThreadProcessId}};
 
 pub(super) fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -38,13 +25,6 @@ fn shell_is(exe: &str) -> bool {
     shell_pid().is_some_and(|p| proc::list().iter().any(|(i, n)| *i == p && n.eq_ignore_ascii_case(exe)))
 }
 
-/// A shell that can show Settings: Explorer, or ShellAppRuntime (since the Windows update of December 2026 it hosts the
-/// immersive shell without Explorer; rs-shell starts it once Explorer is gone, #242). With it, Settings opens straight away:
-/// lending the shell to Explorer only took our desktop away until Settings was closed.
-pub(super) fn settings_shell() -> bool {
-    explorer_shell() || shell_is("ShellAppRuntime.exe")
-}
-
 /// The shell's own taskbar comes last (the topbar has a Shell_TrayWnd of its own, so only one that belongs to the shell process counts).
 pub(super) fn explorer_tray() -> bool {
     let Some(sp) = shell_pid() else { return false };
@@ -59,100 +39,6 @@ pub(super) fn explorer_tray() -> bool {
             return true;
         }
     }
-}
-
-/// A Settings process's CoreWindow and the top-level frame that shows it. Older builds make the CoreWindow a top-level
-/// window owned by the ApplicationFrameWindow; newer ones (26300) make it a child of that frame, so a search of the
-/// top-level windows found nothing: Settings opened behind the other windows and the next Win+I ended it as "not showing".
-fn settings_window(pid: u32) -> Option<(HWND, HWND)> {
-    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> i32 {
-        let d = unsafe { &mut *(l as *mut (u32, HWND)) };
-        if pid_of(h) != d.0 {
-            return 1;
-        }
-        let mut buf = [0u16; 64];
-        let n = unsafe { GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32) } as usize;
-        if String::from_utf16_lossy(&buf[..n]) == "Windows.UI.Core.CoreWindow" {
-            d.1 = h;
-            return 0;
-        }
-        1
-    }
-    let mut d: (u32, HWND) = (pid, std::ptr::null_mut());
-    // from the desktop window down: every top-level window and, recursively, their children
-    unsafe { EnumChildWindows(GetDesktopWindow(), Some(cb), &mut d as *mut _ as LPARAM) };
-    let core = d.1;
-    if core.is_null() {
-        return None;
-    }
-    let root = unsafe { GetAncestor(core, GA_ROOT) };
-    let frame = if !root.is_null() && root != core {
-        root // newer builds: the frame is the CoreWindow's parent
-    } else {
-        let o = unsafe { GetWindow(core, 4) }; // GW_OWNER: the frame on older builds
-        if o.is_null() { core } else { o }
-    };
-    Some((core, frame))
-}
-
-/// A fullscreen game keeps the screen: Settings opens behind it unless it is brought to the front.
-pub(super) fn raise() {
-    let Some((_, frame)) = proc::pids(SETTINGS).into_iter().find_map(settings_window) else { return };
-    unsafe {
-        keybd_event(0x12, 0, 0, 0); // an Alt tap lets SetForegroundWindow through
-        keybd_event(0x12, 0, 2, 0);
-        if IsIconic(frame) != 0 {
-            ShowWindow(frame, 9); // SW_RESTORE, only when minimized: a maximized window stays maximized
-        }
-        SetForegroundWindow(frame);
-    }
-}
-
-unsafe extern "system" fn hung_cb(h: HWND, l: LPARAM) -> i32 {
-    let d = unsafe { &mut *(l as *mut (u32, bool)) };
-    if pid_of(h) == d.0 && unsafe { IsWindowVisible(h) != 0 && IsHungAppWindow(h) != 0 } {
-        d.1 = true;
-    }
-    1
-}
-
-fn hung(pid: u32) -> bool {
-    let mut d = (pid, false);
-    unsafe { EnumWindows(Some(hung_cb), &mut d as *mut _ as LPARAM) };
-    d.1
-}
-
-/// A window the user can see: visible and not cloaked by the shell (a minimized frame counts too).
-fn seen(h: HWND) -> bool {
-    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-    let mut cloaked = 0u32;
-    unsafe { IsWindowVisible(h) != 0 && (IsIconic(h) != 0 || DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as _, 4) != 0 || cloaked == 0) }
-}
-
-/// Whether a Settings process shows a window. A child CoreWindow is judged by its frame only: the cloak is on the frame,
-/// and asking a child window for it fails, which `seen` would take as "not cloaked".
-pub(super) fn showing(pid: u32) -> bool {
-    settings_window(pid).is_some_and(|(core, frame)| if frame == core { seen(core) } else { seen(frame) || (unsafe { GetAncestor(core, GA_ROOT) } == core && seen(core)) })
-}
-
-/// A Settings process that is no use: hung (opened before the shell was ready), or closed but kept alive suspended with
-/// its window cloaked. Either swallows every later launch, so the page never shows, and a closed one never exits, so the
-/// Explorer started for it was never ended.
-fn stale(pid: u32) -> bool {
-    hung(pid) || !showing(pid)
-}
-
-pub(super) fn any_hung() -> bool {
-    proc::pids(SETTINGS).into_iter().any(hung)
-}
-
-/// Before a launch: every Settings process that does not show a window. After it: only hung ones (a fresh one has no window yet).
-pub(super) fn kill_stale() {
-    proc::pids(SETTINGS).into_iter().filter(|&p| stale(p)).for_each(proc::kill);
-}
-
-pub(super) fn kill_hung() {
-    proc::pids(SETTINGS).into_iter().filter(|&p| hung(p)).for_each(proc::kill);
 }
 
 pub(super) fn wait(n: u32, mut done: impl FnMut() -> bool) {
@@ -245,10 +131,6 @@ pub fn wait_for_explorer(max: Duration) -> bool {
         sleep(Duration::from_millis(250));
     }
     true
-}
-
-pub(super) fn has_desktop(p: u32) -> bool {
-    proc::cmdline(p).is_some_and(|c| c.contains("--desktop"))
 }
 
 pub(super) const LENT: &str = "Local\\WinRust-ExplorerLent";

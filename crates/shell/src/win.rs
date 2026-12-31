@@ -343,6 +343,22 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         Ok((id(show), id(input)))
     }
 }
+/// A window as large as the desktop and directly above it, below all programs, through which every click goes. Also where it is.
+pub fn above_desktop(desktop: isize) -> Result<(isize, (i32, i32))> {
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        let mut r = RECT::default();
+        GetWindowRect(hwnd(desktop), &mut r)?;
+        let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        let h = CreateWindowExW(style, CLASS, w!(""), WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, Some(hi.into()), None)?;
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+        let _ = SetPropW(h, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
+        // Whatever is just above the desktop is above this as well.
+        let next = GetWindow(hwnd(desktop), GW_HWNDPREV).unwrap_or(HWND_TOP);
+        let _ = SetWindowPos(h, Some(next), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        Ok((id(h), (r.left, r.top)))
+    }
+}
 /// Move and resize a window without activating or redrawing it.
 pub fn place(h: isize, x: i32, y: i32, w: i32, h_px: i32) {
     unsafe {
@@ -485,6 +501,33 @@ pub fn cancel_ime(h: isize) {
 /// Whether an instance is running and has come far enough to be spoken to.
 pub fn there() -> bool {
     unsafe { FindWindowW(HOST, &home()).is_ok() }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    Missing,
+    Hung,
+    Ready,
+    Unknown,
+}
+
+/// Only probe the supervised child's UI thread. A failed send alone does not establish a hang.
+pub fn health(pid: u32) -> Health {
+    unsafe {
+        let Ok(h) = FindWindowW(HOST, &home()) else { return Health::Missing };
+        if smooth_platform::wins::pid(h) != pid {
+            return Health::Unknown;
+        }
+        // A hidden host can time out without Windows marking it as hung.
+        SetLastError(ERROR_SUCCESS);
+        if SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_BLOCK | SMTO_ERRORONEXIT, 2000, None).0 != 0 {
+            Health::Ready
+        } else if (GetLastError() == ERROR_TIMEOUT || smooth_platform::wins::hung(id(h))) && smooth_platform::wins::pid(h) == pid {
+            Health::Hung
+        } else {
+            Health::Unknown
+        }
+    }
 }
 /// Send a request to the instance that is already running.
 pub fn call(c: Call) -> Option<u32> {

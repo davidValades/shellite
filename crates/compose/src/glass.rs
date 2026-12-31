@@ -21,7 +21,7 @@ use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
 
 #[implement(IGeometrySource2D, IGeometrySource2DInterop)]
-struct PathSource(ID2D1Geometry);
+pub(crate) struct PathSource(pub(crate) ID2D1Geometry);
 
 impl IGeometrySource2D_Impl for PathSource_Impl {}
 impl IGeometrySource2DInterop_Impl for PathSource_Impl {

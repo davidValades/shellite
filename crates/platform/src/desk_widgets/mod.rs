@@ -4,7 +4,7 @@ mod input;
 mod paint;
 #[cfg(test)]
 mod tests;
-use crate::{desk_account, desk_icons::Icons, desk_menu, util};
+use crate::{desk_account, desk_icons::Icons, desk_menu, desk_select, util};
 use smooth_core::{
     i18n::tr,
     session::Arrangements,
@@ -328,6 +328,14 @@ impl Drop for App {
     }
 }
 
+pub(crate) fn high_contrast() -> bool {
+    let mut contrast = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as _, ..Default::default() };
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, Some((&raw mut contrast).cast()), Default::default());
+    }
+    contrast.dwFlags.contains(HCF_HIGHCONTRASTON)
+}
+
 fn default_widgets() -> Layout {
     let mut data = Layout::default();
     for s in [Service::Gmail, Service::GitHub, Service::GoogleCalendar] {
@@ -392,11 +400,7 @@ impl App {
                 }
             }
         }
-        let mut contrast = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as _, ..Default::default() };
-        unsafe {
-            let _ = SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, Some((&raw mut contrast).cast()), Default::default());
-        }
-        let contrast = contrast.dwFlags.contains(HCF_HIGHCONTRASTON);
+        let contrast = high_contrast();
         let mut app = Self {
             root,
             icons,
@@ -452,15 +456,10 @@ impl App {
             let folder = util::data_dir();
             let path = folder.join(if demo { "desktop-demo-v1.json" } else { "desktop-native-v1.json" });
             let data = settings(&path, demo);
-            let mut legacy = Arrangements::new();
-            if !demo {
-                for name in ["desktop-explorer-v1.json", "desktop.json"] {
-                    if let Some(saved) = std::fs::read(folder.join(name)).ok().and_then(|b| serde_json::from_slice::<Arrangements>(&b).ok()) {
-                        legacy.extend(saved);
-                    }
-                }
-            }
-            report(Reply::Settings(data, legacy));
+            let legacy = if demo { Some(Arrangements::new()) } else { crate::desktop::layouts_patiently() };
+            // Not known, and nothing newer to go by: do not start from the places that Windows gives them.
+            let data = data.filter(|d| legacy.is_some() || !d.files.is_empty());
+            report(Reply::Settings(data, legacy.unwrap_or_default()));
             while let Ok(mut next) = rx.recv() {
                 while let Ok(newer) = rx.try_recv() {
                     next = newer
@@ -1323,6 +1322,10 @@ pub(crate) fn end(root: HWND) {
     let _ = ACTIVE_ROOT.compare_exchange(util::id(root), 0, Ordering::SeqCst, Ordering::SeqCst);
     let detached = APP.with(|slot| slot.borrow_mut().take());
     let Some(mut app) = detached else { return };
+    // In the middle of a rectangle, that would stay on the glass.
+    if app.gesture.is_some() {
+        app.finish(None);
+    }
     app.close();
     app.clear_controls(true);
     unsafe {

@@ -372,6 +372,10 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Animate icons"), tr("When the pointer moves over them"), cfg.look.animated_icons, |c| c.look.animated_icons ^= true);
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
+            effects(l);
+            if !matches!(cfg.look.window_effect, WindowEffect::None | WindowEffect::Funnel) {
+                l.toggle(tr("Also when minimising and restoring"), tr("From the bar and with the shortcuts of Shellite"), cfg.look.effect_minimise, |c| c.look.effect_minimise ^= true);
+            }
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
@@ -640,9 +644,21 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Privacy => {
             l.section(tr("What stays here"));
-            l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
+            l.note(tr("Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.note(tr("Login codes are forgotten when Shellite closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
+            if crate::telemetry::AVAILABLE {
+                l.toggle(tr("Share usage statistics"), tr("Daily · random ID, version, taskbar, widgets and file dialogs"), cfg.general.statistics, |c| {
+                    c.general.statistics ^= true;
+                    c.general.performance_reports = false;
+                    c.general.error_reports = false;
+                });
+                if cfg.general.statistics {
+                    l.toggle(tr("Shellite CPU and RAM · Windows"), "", cfg.general.performance_reports, |c| c.general.performance_reports ^= true);
+                    l.toggle(tr("Report crashes without logs"), "", cfg.general.error_reports, |c| c.general.error_reports ^= true);
+                }
+                l.note(tr("Cloudflare · 90 days. Switch off to request deletion."));
+            }
             l.section(tr("What goes online"));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
@@ -661,6 +677,9 @@ fn rows(l: &mut List, p: Page) {
                 (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
             }
             l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+            if crate::telemetry::AVAILABLE {
+                l.button(tr("Share usage statistics"), "", tr("Privacy"), Act::Open(What::Settings(Page::Privacy)));
+            }
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
@@ -669,6 +688,117 @@ fn rows(l: &mut List, p: Page) {
 
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
+
+/// What plays when a window opens, as small pictures: a window above and the icon it came from below.
+fn effects(l: &mut List) {
+    let st = l.ui.st;
+    let cur = st.cfg.look.window_effect;
+    let name = |e| match e {
+        WindowEffect::None => tr("None"),
+        WindowEffect::Halo => tr("Halo"),
+        WindowEffect::Mist => tr("Mist"),
+        WindowEffect::Drop => tr("Drop"),
+        WindowEffect::Blind => tr("Blind"),
+        WindowEffect::Flight => tr("Flight"),
+        WindowEffect::Funnel => tr("Funnel"),
+    };
+    let about = match cur {
+        WindowEffect::None => tr("Windows open as they always do"),
+        WindowEffect::Halo => tr("Light runs from the icon around the window"),
+        WindowEffect::Mist => tr("Glass lies over the window and clears"),
+        WindowEffect::Drop => tr("A drop of glass leaves the icon and becomes the window"),
+        WindowEffect::Blind => tr("Glass unrolls from the bar and clears"),
+        WindowEffect::Flight => tr("The window flies out of its icon and back into it"),
+        WindowEffect::Funnel => tr("The window folds into its icon when it is minimised"),
+    };
+    const COLUMNS: usize = 4;
+    const TILE: f32 = 84.0;
+    const GAP: f32 = 8.0;
+    let lines = WindowEffect::ALL.len().div_ceil(COLUMNS) as f32;
+    let mut r = l.a.cut_top(DETAIL_HEIGHT + lines * (TILE + GAP) + 6.0).inset(0.0, 3.0);
+    if l.dry {
+        return;
+    }
+    let c = l.ui.c;
+    l.ui.p.fill(r, ROW_RADIUS, c.card);
+    let mut head = r.cut_top(DETAIL_HEIGHT - 6.0).inset(ROW_PAD, 0.0);
+    head.cut_top(9.0);
+    l.ui.text(tr("When windows open"), head.cut_top(20.0), 13.5, 400, c.text);
+    l.ui.text(about, head.cut_top(18.0), 12.0, 400, c.faint);
+    let mut r = r.inset(ROW_PAD, 0.0);
+    for line in WindowEffect::ALL.chunks(COLUMNS) {
+        let cells = r.cut_top(TILE).columns(COLUMNS, GAP);
+        r.cut_top(GAP);
+        for (&e, cell) in line.iter().zip(cells) {
+            let on = e == cur;
+            l.ui.p.fill(cell, 12.0, if on { c.raised } else { c.well });
+            if on {
+                l.ui.p.stroke(cell, 12.0, 1.8, c.accent);
+            }
+            let mut a = cell;
+            let label = a.cut_bottom(26.0).inset(6.0, 0.0);
+            sketch(l.ui, e, a.offset(0.0, 3.0).center(64.0, 46.0));
+            l.ui.center(name(e), label.offset(0.0, -2.0), 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+            let s = l.ui.spot(cell, name(e), 12.0, Act::Set(Rc::new(move |c| c.look.window_effect = e)));
+            s.role = Role::Radio(on);
+            s.detail = tr("When windows open").into();
+        }
+    }
+}
+fn sketch(ui: &mut Ui, e: WindowEffect, a: Rect) {
+    let c = ui.c;
+    let (glass, line) = (c.accent.alpha(0.30), c.accent);
+    let window = rect(a.x + 11.0, a.y + 1.0, 42.0, 27.0);
+    let icon = rect(a.cx() - 3.5, a.bottom() - 8.0, 7.0, 7.0);
+    let plain = |p: &smooth_compose::Painter, r: Rect| {
+        p.fill(r, 4.0, c.dim.alpha(0.28));
+        p.fill(rect(r.x + 4.0, r.y + 4.0, r.w * 0.36, 2.0), 1.0, c.dim.alpha(0.7));
+    };
+    let p = &*ui.p;
+    match e {
+        WindowEffect::None => plain(p, window),
+        WindowEffect::Halo => {
+            plain(p, window);
+            p.stroke(window.inset(-3.0, -3.0), 7.0, 1.6, line);
+            p.fill(rect(a.cx() - 0.8, window.bottom() + 3.0, 1.6, icon.y - window.bottom() - 4.0), 0.8, line);
+        }
+        WindowEffect::Mist => {
+            plain(p, window);
+            p.fill_gradient(window, 4.0, &[(0.0, line.alpha(0.75)), (1.0, line.alpha(0.05))], true);
+        }
+        WindowEffect::Drop => {
+            p.stroke(window, 4.0, 1.4, line.alpha(0.55));
+            for (w, h, y) in [(24.0, 15.0, 10.0), (13.0, 10.0, 24.0)] {
+                p.fill(rect(a.cx() - w / 2.0, a.y + y, w, h), 5.0, glass);
+            }
+        }
+        WindowEffect::Blind => {
+            p.stroke(window, 4.0, 1.4, line.alpha(0.35));
+            for (i, h) in [3.0, 4.5, 6.0].into_iter().enumerate() {
+                p.fill(rect(window.x, window.bottom() - 6.0 - i as f32 * 7.5, window.w, h), 1.5, line.alpha(0.75 - 0.2 * i as f32));
+            }
+            p.fill(rect(window.x, a.bottom() - 13.0, window.w, 2.0), 1.0, line);
+        }
+        WindowEffect::Flight => {
+            for (k, alpha) in [(0.3, 0.18), (0.6, 0.35), (1.0, 0.75)] {
+                let (w, h) = (window.w * k, window.h * k);
+                let y = icon.y + (window.cy() - icon.y) * k;
+                p.fill(rect(a.cx() - w / 2.0, y - h / 2.0, w, h), 4.0 * k, line.alpha(alpha));
+            }
+        }
+        WindowEffect::Funnel => {
+            let (top, end) = (window.y, icon.y);
+            let n = 24;
+            for i in 0..n {
+                let t = i as f32 / n as f32;
+                let k = 1.0 - t * t * (3.0 - 2.0 * t);
+                let w = 5.0 + (window.w - 5.0) * k;
+                p.fill(rect(a.cx() - w / 2.0, top + (end - top) * t, w, (end - top) / n as f32 + 0.2), 0.0, line.alpha(0.25 + 0.5 * t));
+            }
+        }
+    }
+    p.fill(icon, 2.2, if e == WindowEffect::None { c.dim.alpha(0.6) } else { line });
+}
 
 fn accent(l: &mut List) {
     let st = l.ui.st;

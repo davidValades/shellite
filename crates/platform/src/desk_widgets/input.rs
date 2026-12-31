@@ -65,6 +65,11 @@ fn handle_styled_menu_msg(m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     }
 }
 
+/// What the rectangle has just reached or left, by its number, and whether it is inside now. The first time that is everything.
+fn crossed(was: Option<Area>, now: Area, items: &[Area]) -> impl Iterator<Item = (usize, bool)> + '_ {
+    items.iter().enumerate().map(move |(n, a)| (n, a.overlaps(now), was.map(|w| a.overlaps(w)))).filter(|(_, now, was)| *was != Some(*now)).map(|(n, now, _)| (n, now))
+}
+
 impl App {
     fn select_file(&self, n: usize, yes: bool) {
         if self.list.is_invalid() {
@@ -166,6 +171,10 @@ impl App {
     }
 
     fn update_marquee_overlay(&mut self, r: Area) {
+        if desk_select::drawn() && !self.contrast {
+            desk_select::show_in(self.root, RECT { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h });
+            return;
+        }
         let (sx, sy) = self.to_screen((r.x, r.y));
         let guide_win = {
             let Some(g) = self.gesture.as_mut() else { return };
@@ -195,18 +204,21 @@ impl App {
                 g.guide = Some(r);
                 (g.initial.clone(), g.modified)
             };
-            self.selected = initial;
+            let before = std::mem::replace(&mut self.selected, initial);
             for (&tile_id, area) in &self.cells {
                 if area.overlaps(r) {
                     self.selected.insert(tile_id);
                 }
             }
-            for (i, file) in self.occupied.iter().enumerate() {
-                if !modified || file.overlaps(r) {
-                    self.select_file(i, file.overlaps(r));
+            for (i, inside) in crossed(old_guide, r, &self.occupied) {
+                if !modified || inside {
+                    self.select_file(i, inside);
                 }
             }
-            self.repaint_all_tiles();
+            // The mouse moves a hundred times a second, and a tile is a few milliseconds of work.
+            for id in before.symmetric_difference(&self.selected).copied().collect::<Vec<_>>() {
+                self.repaint_tile(id);
+            }
             self.update_marquee_overlay(r);
             return;
         }
@@ -240,6 +252,9 @@ impl App {
     pub(super) fn finish(&mut self, p: Option<Point>) {
         self.destroy_drag_overlays();
         let Some(g) = self.gesture.take() else { return };
+        if g.id == 0 {
+            desk_select::show(None);
+        }
         unsafe {
             let _ = ReleaseCapture();
         }
@@ -901,6 +916,8 @@ pub(super) unsafe extern "system" fn host(h: HWND, m: u32, w: WPARAM, l: LPARAM,
                     return false;
                 }
                 WM_WTSSESSION_CHANGE if w.0 as u32 == WTS_SESSION_LOCK => a.close(),
+                // The button of a rectangle was let go where nobody told this window.
+                WM_MOUSEMOVE if a.gesture.as_ref().is_some_and(|g| g.id == 0) && w.0 & 1 == 0 => a.finish(Some(point(l))),
                 WM_MOUSEMOVE if a.gesture.is_some() => {
                     let p = if a.companion {
                         let mut pt = POINT::default();
@@ -946,5 +963,21 @@ pub(super) unsafe extern "system" fn host(h: HWND, m: u32, w: WPARAM, l: LPARAM,
             return LRESULT(0);
         }
         DefSubclassProc(h, m, w, l)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rectangle_only_touches_what_it_reaches_or_leaves() {
+        let at = |x, w| Area { x, y: 0, w, h: 10, dpi: 96 };
+        let items = [at(0, 10), at(20, 10), at(40, 10)];
+        let touched = |was, now| crossed(was, now, &items).collect::<Vec<_>>();
+        assert_eq!(touched(None, at(0, 15)), [(0, true), (1, false), (2, false)], "nobody knows yet what was chosen before");
+        assert_eq!(touched(Some(at(0, 15)), at(0, 18)), [], "moving between two icons changes nothing");
+        assert_eq!(touched(Some(at(0, 18)), at(0, 45)), [(1, true), (2, true)]);
+        assert_eq!(touched(Some(at(0, 45)), at(12, 15)), [(0, false), (2, false)]);
     }
 }

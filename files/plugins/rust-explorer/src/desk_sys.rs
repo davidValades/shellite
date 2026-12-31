@@ -112,7 +112,7 @@ pub(crate) fn launch_dir(path: &Path) -> Option<Vec<u16>> {
 
 /// Opens a namespace row (`p` carries the desktop folder in front, the address is its file name): true when `p` was
 /// one and the action ran, so the caller stops. The Recycle Bin opens its own window, This PC our drive view (from
-/// the desktop in a new window, like any folder there), Control Panel and Network the Shell opens on a worker.
+/// the desktop in a new window, like any folder there), Control Panel and Network in their own file manager windows.
 pub(crate) fn activate_row(h: HWND, p: &Path) -> bool {
     let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { return false };
     if !name.starts_with("::{") { return false; }
@@ -124,13 +124,7 @@ pub(crate) fn activate_row(h: HWND, p: &Path) -> bool {
         if desk() { std::thread::spawn(|| { let _ = ahead::open(Path::new(THIS_PC), shellite_ahead::Open::Folder); }); } else { load(h, THIS_PC.into()) }
         return true;
     }
-    // on a worker: a slow handler must not hold the window's messages (like the file branch)
-    let hw = h as usize;
-    let file = w(&name);
-    std::thread::spawn(move || unsafe {
-        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-        ShellExecuteW(hw as HWND, w("open").as_ptr(), file.as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL);
-    });
+    namespace::launch(&name);
     true
 }
 

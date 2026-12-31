@@ -283,9 +283,9 @@ impl Sensors {
             }
         }
         if !out.gpu_deferred {
-            // The tiny bar sparkline does not need 2-second WDDM engine polls;
+            // The tiny bar sparkline does not need 2-second WDDM engine polls, and the bar asks every six;
             // keep full rate whenever the live performance panel is open.
-            self.gpu_due = (!gpu_panel && out.gpu.is_some()).then_some(now + Duration::from_secs(6));
+            self.gpu_due = (!gpu_panel && out.gpu.is_some()).then_some(now + Duration::from_secs(5));
         }
         out
     }

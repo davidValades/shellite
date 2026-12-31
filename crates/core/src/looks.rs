@@ -9,6 +9,7 @@ const ANYWAY: u32 = 200;
 
 /// Asked once every turn, with the mark as it is now.
 pub struct Looks<M> {
+    asked: bool,
     mark: Option<M>,
     confirm_in: u32,
     requested: bool,
@@ -16,13 +17,14 @@ pub struct Looks<M> {
 }
 impl<M> Default for Looks<M> {
     fn default() -> Self {
-        Looks { mark: None, confirm_in: 0, requested: false, skipped: 0 }
+        Looks { asked: false, mark: None, confirm_in: 0, requested: false, skipped: 0 }
     }
 }
 impl<M: PartialEq> Looks<M> {
     /// Is it worth a look? Without a mark it always is.
     pub fn due(&mut self, mark: Option<M>) -> bool {
         let requested = std::mem::take(&mut self.requested);
+        self.asked = requested || mark.is_none() || self.mark.is_none();
         if mark.is_none() || mark != self.mark {
             self.mark = mark;
             self.confirm_in = AFTER;
@@ -31,16 +33,49 @@ impl<M: PartialEq> Looks<M> {
             if self.confirm_in > 0 && !requested {
                 return false;
             }
-        } else if !requested && self.skipped < ANYWAY {
-            self.skipped += 1;
-            return false;
+        } else if !requested {
+            if self.skipped < ANYWAY {
+                self.skipped += 1;
+                return false;
+            }
+            self.asked = true;
         }
         self.skipped = 0;
         true
     }
+    /// Whether the look that is due has a reason besides the mark. Then nothing cheaper can stand in for it.
+    pub fn asked(&self) -> bool {
+        self.asked
+    }
     /// The last look was not the whole truth, or something is about to change.
     pub fn again(&mut self) {
         self.requested = true;
+    }
+}
+
+/// The mark moves with everything that is written there. A list of what matters, read from the same place, tells
+/// whether any of it was about that. What is written there comes a little before the rest of Windows knows it, so
+/// after a change there are more looks.
+pub struct Listed<T> {
+    last: Option<T>,
+    more: u32,
+}
+impl<T> Default for Listed<T> {
+    fn default() -> Self {
+        Listed { last: None, more: 0 }
+    }
+}
+impl<T: PartialEq> Listed<T> {
+    /// Is it worth a look? When the list cannot be read it always is.
+    pub fn due(&mut self, now: Option<T>) -> bool {
+        if now.is_none() || now != self.last {
+            self.last = now;
+            self.more = AFTER;
+            return true;
+        }
+        let due = self.more > 0;
+        self.more = self.more.saturating_sub(1);
+        due
     }
 }
 
@@ -113,6 +148,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn writes_about_something_else_need_no_look() {
+        let mut l = Listed::default();
+        assert!(l.due(Some([1, 2].as_slice())), "the first time");
+        assert!(l.due(Some(&[1, 2])) && l.due(Some(&[1, 2])), "Windows may hear of it later than it was written");
+        assert!((0..50).all(|_| !l.due(Some(&[1, 2]))));
+        assert!(l.due(Some(&[1, 2, 3])), "a new one is seen in the same turn");
+        assert!(l.due(Some(&[1, 2, 3])) && l.due(Some(&[1, 2, 3])) && !l.due(Some(&[1, 2, 3])));
+        assert!(l.due(Some(&[2, 3])), "and one that went");
+        assert!((0..5).all(|_| l.due(None)), "without a list there is no shortcut");
+        assert!(l.due(Some(&[2, 3])));
+    }
+    #[test]
+    fn looks_say_when_the_mark_is_not_the_reason() {
+        let mut l = Looks::default();
+        assert!(l.due(Some(1)) && l.asked(), "the first look");
+        assert!(l.due(Some(2)) && !l.asked());
+        assert!(!l.due(Some(2)) && l.due(Some(2)) && !l.asked(), "the confirmation");
+        l.again();
+        assert!(l.due(Some(3)) && l.asked());
+        turns(&mut l, Some(3), AFTER as usize);
+        assert_eq!(turns(&mut l, Some(3), ANYWAY as usize), 0);
+        assert!(l.due(Some(3)) && l.asked(), "the look in case the mark is wrong");
+        assert!(l.due(None) && l.asked());
+    }
     #[test]
     fn nothing_new_is_not_looked_at() {
         let mut l = Looks::default();

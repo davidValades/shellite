@@ -7,6 +7,7 @@ use shellite_look::{ask, bin, clash};
 use smooth_core::i18n::{plural, tr};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
@@ -47,7 +48,9 @@ fn say(a: &ask::Ask) -> ask::Answer {
 }
 fn worker(name: &str, f: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
-        let _ = unsafe { OleInitialize(None) };
+        if let Err(e) = unsafe { OleInitialize(None) } {
+            return wrong(&e);
+        }
         f();
         unsafe { OleUninitialize() };
     });
@@ -55,7 +58,7 @@ fn worker(name: &str, f: impl FnOnce() + Send + 'static) {
 
 /// Delete the chosen icons. `false`: they are something that Windows has to delete.
 pub(crate) fn delete(i: &Icons, for_good: bool) -> bool {
-    let items = unsafe { i.view().GetItemObject::<IDataObject>(SVGIO_SELECTION).and_then(|d| SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(&d)) };
+    let items = unsafe { i.data().and_then(|d| SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(&d)) };
     items.ok().and_then(|i| files(&i, SFGAO_CANDELETE)).map(|paths| discard(paths, for_good)).is_some()
 }
 /// Delete these, after a question if there has to be one.
@@ -156,7 +159,7 @@ unsafe fn delete_all(paths: &[PathBuf], for_good: bool) -> Went {
     }
 }
 /// Hears about every file that is deleted.
-#[implement(IFileOperationProgressSink)]
+#[implement(IFileOperationProgressSink, Agile = false)]
 struct Watch {
     for_good: bool,
     end: std::rc::Rc<RefCell<Option<Went>>>,
@@ -263,27 +266,76 @@ pub(crate) unsafe fn dropped(o: &IDataObject) -> Option<Vec<PathBuf>> {
         files(&SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(o).ok()?, SFGAO_FLAGS(0))
     }
 }
-/// What was copied or cut, if a name of it is taken on the desktop.
-pub(crate) fn paste(i: &Icons) -> bool {
+// The native view has no IShellView to handle an ordinary paste. Run the
+// directory walk and any conflict prompts on the file operation thread.
+pub(crate) fn paste_into(dir: &Path, paths: &[PathBuf], cut: bool) -> Result<bool> {
+    let plan = match clash::plan(paths, dir, cut, &mut which) {
+        clash::Planned::Go(plan) => plan,
+        clash::Planned::Cancelled => return Ok(false),
+        // Leave ambiguous names and links to IFileOperation, with its prompts enabled.
+        clash::Planned::Unclear => clash::Plan { steps: paths.iter().map(|from| clash::Step { from: from.clone(), dir: dir.into(), name: None, replace: false }).collect(), merged: Vec::new() },
+    };
+    if plan.steps.is_empty() {
+        return Ok(false);
+    }
+    unsafe { clash::perform(&plan, cut, 0, None) }
+}
+
+pub(crate) fn cut(o: &IDataObject) -> bool {
     unsafe {
-        let Ok(o) = OleGetClipboard() else { return false };
-        let Some(paths) = dropped(&o) else { return false };
         let kind =
             FORMATETC { cfFormat: RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
-        let cut = o.GetData(&kind).is_ok_and(|mut m| {
-            let p = GlobalLock(m.u.hGlobal) as *const u32;
-            let v = if p.is_null() { 0 } else { *p };
-            let _ = GlobalUnlock(m.u.hGlobal);
-            ReleaseStgMedium(&mut m);
-            v & DROPEFFECT_MOVE.0 != 0
-        });
+        let Ok(mut m) = o.GetData(&kind) else { return false };
+        let mut effect = 0;
+        if m.tymed == kind.tymed && GlobalSize(m.u.hGlobal) >= size_of::<u32>() {
+            let p = GlobalLock(m.u.hGlobal).cast::<u32>();
+            if !p.is_null() {
+                effect = p.read();
+                let _ = GlobalUnlock(m.u.hGlobal);
+            }
+        }
+        ReleaseStgMedium(&mut m);
+        effect == DROPEFFECT_MOVE.0
+    }
+}
+
+// A second paste must not start another move while a conflict dialog is open.
+static PASTING: AtomicBool = AtomicBool::new(false);
+struct Pasting;
+impl Drop for Pasting {
+    fn drop(&mut self) {
+        PASTING.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) fn paste(i: &Icons) -> bool {
+    unsafe {
         let now = GetClipboardSequenceNumber();
-        // What was cut is not where it was any more.
-        arrive(i, &paths, cut, move || {
-            if cut && GetClipboardSequenceNumber() == now {
+        let Ok(o) = OleGetClipboard() else { return false };
+        let Some(paths) = dropped(&o) else { return false };
+        let cut = cut(&o);
+        let clear = move || {
+            if cut && now != 0 && GetClipboardSequenceNumber() == now {
                 let _ = OleSetClipboard(None);
             }
-        })
+        };
+        if i.native().is_none() {
+            return arrive(i, &paths, cut, clear);
+        }
+        let Some(dir) = i.dir() else { return false };
+        if PASTING.swap(true, Ordering::Acquire) {
+            return true;
+        }
+        let pending = Pasting;
+        worker("paste", move || {
+            let _pending = pending;
+            match paste_into(&dir, &paths, cut) {
+                Ok(true) if cut && paths.iter().all(|p| p.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)) => clear(),
+                Ok(_) => {}
+                Err(e) => wrong(&e),
+            }
+        });
+        true
     }
 }
 
@@ -305,22 +357,38 @@ pub(crate) fn renamed(i: &Icons, l: LPARAM) -> Option<New> {
         if d.item.pszText.is_null() {
             return None;
         }
-        let item: IShellItem = i.view().cast::<IFolderView2>().ok()?.GetItem(d.item.iItem).ok()?;
+        let item = i.item(d.item.iItem).ok()?;
         let from = PathBuf::from(util::take(item.GetDisplayName(SIGDN_FILESYSPATH).ok()?));
         let shown = util::take(item.GetDisplayName(SIGDN_PARENTRELATIVEEDITING).ok()?);
-        let new = asked(from, &shown, &d.item.pszText.to_string().ok()?)?;
+        let typed = d.item.pszText.to_string().ok()?;
+        if let Some(list) = i.native() {
+            d.item.pszText = PWSTR::null();
+            if typed != shown {
+                list.renaming(&from);
+                worker("desktop rename", move || {
+                    if let Some(new) = prepare(from, &shown, &typed) {
+                        rename(new);
+                    }
+                });
+            }
+            return None;
+        }
+        let new = asked(from, &shown, &typed)?;
         d.item.pszText = PWSTR::null();
         Some(new)
     }
 }
 fn asked(from: PathBuf, shown: &str, typed: &str) -> Option<New> {
+    prepare(from, shown, typed).filter(|n| n.taken || n.other_end)
+}
+fn prepare(from: PathBuf, shown: &str, typed: &str) -> Option<New> {
     let name = new_name(&name(&from), shown, typed)?;
     let folder = from.symlink_metadata().ok()?.is_dir();
     let to = from.with_file_name(&name);
     let end = |p: &Path| p.extension().map(|e| e.to_ascii_lowercase());
     let taken = to.symlink_metadata().is_ok() && !to.as_os_str().eq_ignore_ascii_case(from.as_os_str());
     let other_end = !folder && from.extension().is_some() && end(&from) != end(&to);
-    (taken || other_end).then_some(New { from, name, folder, taken, other_end })
+    Some(New { from, name, folder, taken, other_end })
 }
 pub(crate) fn rename(mut n: New) {
     let sure = |head: &str, text: &str, yes: &str| {
@@ -377,7 +445,11 @@ pub(crate) fn takes(i: &Icons, m: &MSG) -> bool {
         return false;
     }
     let is = |k: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| m.wParam.0 == k.0 as usize;
-    (is(VK_DELETE) && delete(i, held(VK_SHIFT))) || (is(VK_V) && held(VK_CONTROL) && !held(VK_SHIFT) && paste(i))
+    if is(VK_V) && held(VK_CONTROL) && !held(VK_SHIFT) {
+        let repeated = m.lParam.0 & (1 << 30) != 0;
+        return (repeated && i.native().is_some()) || paste(i);
+    }
+    is(VK_DELETE) && delete(i, held(VK_SHIFT))
 }
 
 #[cfg(test)]
@@ -391,6 +463,28 @@ mod tests {
         std::fs::write(dir.join("b.txt"), "b").unwrap();
         dir
     }
+    #[test]
+    fn recycling_refuses_a_permanent_delete() {
+        let dir = folder("recycle-check");
+        let file = dir.join("b.txt");
+        unsafe {
+            OleInitialize(None).unwrap();
+            {
+                let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(file.as_path()), None).unwrap();
+                let end = std::rc::Rc::new(RefCell::new(None));
+                let sink: IFileOperationProgressSink = Watch { for_good: false, end: end.clone() }.into();
+                sink.PreDeleteItem(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as _, &item).unwrap();
+                assert!(end.borrow().is_none());
+                assert_eq!(sink.PreDeleteItem(0, &item).unwrap_err().code(), E_ABORT);
+                assert_eq!(end.take(), Some(Went::Refused(file.clone())));
+                assert!(sink.cast::<IAgileObject>().is_err());
+            }
+            OleUninitialize();
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), b"b");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn what_is_deleted_for_good_is_gone() {
         let dir = folder("delete");

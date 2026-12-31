@@ -661,6 +661,10 @@ impl Page {
         self.out.sprites = list;
         Ok(())
     }
+    /// Where one of them is on the page, in units of the interface.
+    pub fn sprite(&self, key: &str) -> Option<Rect> {
+        self.sprites.get(key).map(|l| l.sprite.r)
+    }
     /// Put a held sprite under the pointer.
     pub fn carry(&self, key: &str, x: f32, k: f32) -> Result<()> {
         if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {

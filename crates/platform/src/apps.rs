@@ -13,7 +13,7 @@ use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirst
 use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin, PackageOrigin_Inbox};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_NAME};
+use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_FILTER};
 use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
@@ -221,7 +221,7 @@ fn item(id: &str) -> Result<IShellItem> {
 }
 
 /// The program behind a shortcut, and the arguments it is started with.
-fn behind(id: &str) -> (String, String) {
+pub(crate) fn behind(id: &str) -> (String, String) {
     let Some(i) = item(id).ok().and_then(|i| i.cast::<IShellItem2>().ok()) else { return Default::default() };
     // Windows fills in `%windir%` and the like for a shortcut, but not for a program.
     let mut args = vec![0u16; 32_768];
@@ -351,14 +351,98 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
     }
 }
 
+/// Resolve only ordinary interactive opens. Keep elevation, startup, uninstall and recovery independent.
+pub(crate) fn file_route(id: &str) -> Option<shellite_ahead::route::Route> {
+    use shellite_ahead::route::{self, Route};
+    if let Some(route) = route::command(id, "") {
+        return Some(route);
+    }
+    if route::location(id) || id.eq_ignore_ascii_case("Microsoft.Windows.ControlPanel") {
+        return Some(Route::Folder(if route::location(id) { id.to_owned() } else { "shell:ControlPanelFolder".into() }));
+    }
+    let decoded = route::file_url(id);
+    let path = Path::new(decoded.as_deref().unwrap_or(id));
+    if !path.is_absolute() {
+        return None;
+    }
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        return shortcut_route(path);
+    }
+    (path.is_dir() || explorers_archive(path)).then(|| Route::Folder(path.to_string_lossy().into_owned()))
+}
+
+/// An archive that Windows would show in a window of Explorer. Files shows it like a folder. With another program for
+/// archives it stays a file for that program.
+pub(crate) fn explorers_archive(path: &Path) -> bool {
+    archive_of(path, || unsafe {
+        let mut kind = [0u16; 128];
+        let mut n = kind.len() as u32;
+        AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_PROGID, w!(".zip"), None, Some(PWSTR(kind.as_mut_ptr())), &mut n).is_ok().then(|| crate::util::text(&kind))
+    })
+}
+fn archive_of(path: &Path, kind: impl FnOnce() -> Option<String>) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && path.is_file() && kind().is_some_and(|k| k.eq_ignore_ascii_case("CompressedFolder"))
+}
+#[test]
+fn only_archives_that_explorer_would_show_are_folders() {
+    let dir = std::env::temp_dir().join(format!("shellite-zip-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("folder.zip")).unwrap();
+    let (zip, text) = (dir.join("a, b.ZIP"), dir.join("a.txt"));
+    for file in [&zip, &text] {
+        std::fs::write(file, b"").unwrap();
+    }
+    let explorer = || Some("CompressedFolder".to_owned());
+    assert!(archive_of(&zip, explorer));
+    assert!(!archive_of(&zip, || Some("7-Zip.zip".into())));
+    assert!(!archive_of(&zip, || None));
+    for other in [&text, &dir.join("folder.zip"), &dir.join("gone.zip")] {
+        assert!(!archive_of(other, || panic!("nothing to ask")), "{other:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+pub(crate) fn shortcut_route(path: &Path) -> Option<shellite_ahead::route::Route> {
+    use shellite_ahead::route::{self, Route};
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(path.as_os_str()), STGM_READ).ok()?;
+        if link.cast::<IShellLinkDataList>().ok()?.GetFlags().ok()? & SLDF_RUNAS_USER.0 as u32 != 0 {
+            return None;
+        }
+    }
+    let (target, args) = behind(&path.to_string_lossy());
+    route::command(&target, &args)
+        .or_else(|| (args.trim().is_empty() && (route::location(&target) || Path::new(&target).is_dir() || explorers_archive(Path::new(&target)))).then_some(Route::Folder(target)))
+}
+
+/// Only inspect classic Start shortcuts. Store app identifiers stay with their activation handler.
+fn start_route(id: &str) -> Option<shellite_ahead::route::Route> {
+    if id.contains(['!', ':', '\\', '/']) || folder_launcher(id) {
+        return None;
+    }
+    let item = item(id).ok()?;
+    let path = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH).ok().map(take)? };
+    let path = Path::new(&path);
+    path.extension().filter(|ext| ext.eq_ignore_ascii_case("lnk"))?;
+    shortcut_route(path)
+}
+
 pub fn launch(id: &str, admin: bool) -> bool {
+    if !admin && crate::desktop::alone() {
+        if let Some(route) = file_route(id).or_else(|| start_route(id)) {
+            return crate::desktop::route(route);
+        }
+        if folder_launcher(id) {
+            return crate::desktop::route(shellite_ahead::route::Route::Folder(crate::desktop::COMPUTER.into()));
+        }
+    }
     if !admin && folder_launcher(id) && crate::desktop::folder(crate::desktop::COMPUTER) {
         return true;
     }
     if id.starts_with("steam:") {
         return crate::util::open(id);
     }
-    let direct = id.contains(":\\");
+    let direct = Path::new(id).is_absolute();
     if admin && !direct {
         // Only a real program can be started as administrator.
         let (target, args) = behind(id);
@@ -426,7 +510,11 @@ fn pin(list: &[u8]) -> Option<Shortcut> {
         if id.is_empty() {
             id = file.clone();
         }
-        let plain = prop(&i, &PKEY_Link_Arguments).is_empty();
+        let args = prop(&i, &PKEY_Link_Arguments);
+        let plain = args.is_empty();
+        if !plain && !file.is_empty() && shellite_ahead::route::command(&target, "").is_some() {
+            id = file.clone();
+        }
         (!id.is_empty()).then_some(Shortcut { id, program: if plain { target } else { String::new() }, file })
     }
 }
@@ -476,37 +564,40 @@ pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
     }
 }
 
-enum Source {
+pub(crate) enum Source {
     Dir(HANDLE),
-    Reg(HKEY, HANDLE),
+    Reg(HKEY, HANDLE, REG_NOTIFY_FILTER),
 }
 impl Source {
     fn dir(path: &Path, subtree: bool) -> Option<Source> {
-        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME) }.ok()?;
+        Self::watch(path, subtree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME)
+    }
+    pub(crate) fn watch(path: &Path, subtree: bool, changes: windows::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE) -> Option<Source> {
+        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, changes) }.ok()?;
         (!h.is_invalid()).then_some(Source::Dir(h))
     }
-    fn reg(root: HKEY, path: &str) -> Option<Source> {
+    pub(crate) fn reg(root: HKEY, path: &str, changes: REG_NOTIFY_FILTER) -> Option<Source> {
         unsafe {
             let mut key = HKEY::default();
-            RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_NOTIFY | KEY_READ, &mut key).ok().ok()?;
+            RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_NOTIFY, &mut key).ok().ok()?;
             let Ok(event) = CreateEventW(None, false, false, None) else {
                 let _ = RegCloseKey(key);
                 return None;
             };
-            let s = Source::Reg(key, event);
+            let s = Source::Reg(key, event, changes);
             s.arm().then_some(s)
         }
     }
-    fn handle(&self) -> HANDLE {
+    pub(crate) fn handle(&self) -> HANDLE {
         match *self {
-            Source::Dir(h) | Source::Reg(_, h) => h,
+            Source::Dir(h) | Source::Reg(_, h, _) => h,
         }
     }
-    fn arm(&self) -> bool {
+    pub(crate) fn arm(&self) -> bool {
         unsafe {
             match *self {
                 Source::Dir(h) => FindNextChangeNotification(h).is_ok(),
-                Source::Reg(key, event) => RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_NAME, Some(event), true).is_ok(),
+                Source::Reg(key, event, changes) => RegNotifyChangeKeyValue(key, false, changes, Some(event), true).is_ok(),
             }
         }
     }
@@ -518,7 +609,7 @@ impl Drop for Source {
                 Source::Dir(h) => {
                     let _ = FindCloseChangeNotification(h);
                 }
-                Source::Reg(key, event) => {
+                Source::Reg(key, event, _) => {
                     // Cancel any pending notification on the key before closing its event handle.
                     let _ = RegCloseKey(key);
                     let _ = CloseHandle(event);
@@ -567,7 +658,7 @@ pub fn watch(post: Post<()>) {
         }
         const PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
         for (root, path) in [(HKEY_CURRENT_USER, PACKAGES)].into_iter().chain(LISTS) {
-            sources.extend(Source::reg(root, path));
+            sources.extend(Source::reg(root, path, REG_NOTIFY_CHANGE_NAME));
         }
         wait_loop(sources, None, post);
     });
@@ -628,6 +719,24 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn interactive_routes_do_not_execute_shortcuts() {
+        use shellite_ahead::route::Route;
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let windows = std::env::var("SystemRoot").unwrap();
+        let at = std::env::temp_dir().join(format!("smooth-select-{}.lnk", std::process::id()));
+        write_link(&at, &format!(r"{windows}\explorer.exe"), r#"/select,"%SystemRoot%\a,b c.txt""#, "").unwrap();
+        let route = file_route(&at.to_string_lossy());
+        let _ = std::fs::remove_file(&at);
+        assert_eq!(route, Some(Route::Select(format!(r"{windows}\a,b c.txt"))));
+        assert_eq!(file_route(&windows), Some(Route::Folder(windows)));
+        assert_eq!(file_route("control.exe"), Some(Route::Folder("shell:ControlPanelFolder".into())));
+        assert_eq!(file_route(r"shell:AppsFolder\Vendor!App"), None);
+        assert_eq!(file_route("ms-settings:display"), None);
+        assert_eq!(start_route("Vendor.Package!App"), None);
+        assert_eq!(start_route("Microsoft.Windows.Explorer"), None);
+    }
+
     #[test]
     fn a_shortcut_keeps_its_arguments() {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };

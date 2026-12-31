@@ -118,12 +118,24 @@ pub fn replacement_file_manager() -> Option<PathBuf> {
     (reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1)).then(file_manager).flatten()
 }
 
-/// "Show in folder": opens `path`'s folder with the file selected in the installed rust-explorer, else in Windows Explorer.
+fn reveal_handler(me: Option<PathBuf>, installed: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    me.filter(|p| p.file_name().is_some_and(|s| s.eq_ignore_ascii_case("shellite-files.exe") || s.eq_ignore_ascii_case("rust-explorer.exe")))
+        .or_else(installed)
+}
+
+#[test]
+fn show_in_folder_uses_the_running_packaged_manager() {
+    let packaged = PathBuf::from(r"D:\Tools\Shellite-Files.exe");
+    assert_eq!(reveal_handler(Some(packaged.clone()), || panic!("unexpected fallback")), Some(packaged));
+    assert_eq!(reveal_handler(Some("other.exe".into()), || None), None);
+}
+
+/// Show the selection in the running Files build, then the installed manager, with Explorer as the final fallback.
 pub fn reveal(path: &str) {
     if path.trim().is_empty() {
         return;
     }
-    match file_manager() {
+    match reveal_handler(std::env::current_exe().ok(), file_manager) {
         Some(rx) => { launch::executable_args(&rx, &["--select", path]); }
         None => { launch::explorer_select(path); }
     }

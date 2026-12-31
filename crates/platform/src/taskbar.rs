@@ -28,7 +28,7 @@ pub fn explorer_bars() -> Vec<HWND> {
             while let Ok(h) = FindWindowExW(None, after, class, None) {
                 let mut pid = 0;
                 GetWindowThreadProcessId(h, Some(&mut pid));
-                if pid != GetCurrentProcessId() && crate::util::process_path(pid).is_some_and(|p| p.to_lowercase().ends_with("\\explorer.exe")) {
+                if pid != GetCurrentProcessId() && of_explorer(pid) {
                     out.push(h);
                 }
                 after = Some(h);
@@ -37,6 +37,17 @@ pub fn explorer_bars() -> Vec<HWND> {
     }
     out
 }
+
+fn of_explorer(pid: u32) -> bool {
+    #[cfg(test)]
+    if STAND_IN.load(SeqCst) == pid {
+        return true;
+    }
+    crate::util::process_path(pid).is_some_and(|p| p.to_lowercase().ends_with("\\explorer.exe"))
+}
+/// A process that plays Explorer on the private desktop of a test.
+#[cfg(test)]
+pub(crate) static STAND_IN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 // Commands of Explorer's taskbar. Microsoft does not document the numbers. The official ways look for the first taskbar and may find
 // ours, or end in a message that no program can open this.
@@ -94,7 +105,7 @@ fn set_state(state: u32) {
 
 /// Whoever asks Explorer for something waits for its answer, and on some computers that takes very long. So a thread
 /// of its own does the asking, one thing after the other, and the interface never stands still for it.
-fn ask(what: impl FnOnce() + Send + 'static) {
+pub(crate) fn ask(what: impl FnOnce() + Send + 'static) {
     type Job = Box<dyn FnOnce() + Send>;
     static ASKER: OnceLock<Sender<Job>> = OnceLock::new();
     let asker = ASKER.get_or_init(|| {
@@ -179,8 +190,14 @@ pub fn give_back(time: Duration) {
         finish(time);
     }
 }
-/// Put everything back. Safe to call at any time, from any process, but it waits for Explorer.
+/// Called by the standalone supervisor even when the child could not run destructors.
+pub fn recover_work_areas() {
+    crate::tray::appbar::apply(true);
+}
+
+/// Restore Explorer's taskbar and any unfinished standalone reservations.
 pub fn restore() {
+    recover_work_areas();
     let Ok(t) = std::fs::read_to_string(note()) else { return };
     let bars = explorer_bars();
     if bars.is_empty() {
@@ -254,6 +271,12 @@ pub fn work_area(monitor: isize) -> Option<(i32, i32, i32, i32)> {
     })
 }
 
+/// A visible bar may have space reservation disabled. Its position and hide policy still matter to clients.
+pub fn positions(screens: impl Iterator<Item = (isize, isize, i32)>, top: bool, auto: bool) {
+    let edge = if top { ABE_TOP } else { ABE_BOTTOM };
+    crate::tray::appbar::positions(screens.map(|(window, screen, size)| (screen, (window, smooth_core::appbar::Dock { screen, edge, size }, auto))).collect());
+}
+
 /// Reserves a strip along the screen edge, so maximised windows do not go under the bar.
 pub struct Strip {
     hwnd: isize,
@@ -272,7 +295,8 @@ impl Strip {
     }
     pub fn set(&self, m: &crate::util::Monitor, top: bool, height: i32) {
         if crate::desktop::alone() {
-            return crate::desktop::reserve(m, top, height);
+            let dock = smooth_core::appbar::Dock { screen: m.id, edge: if top { ABE_TOP } else { ABE_BOTTOM }, size: height.clamp(0, m.h.max(0) / 2) };
+            return crate::tray::appbar::strip(self.hwnd, Some(dock));
         }
         let rc = strip_rect(m, top, height);
         let edge = if top { ABE_TOP } else { ABE_BOTTOM };
@@ -289,7 +313,7 @@ impl Strip {
 impl Drop for Strip {
     fn drop(&mut self) {
         if crate::desktop::alone() {
-            return;
+            return crate::tray::appbar::strip(self.hwnd, None);
         }
         let h = self.hwnd;
         ask(move || {

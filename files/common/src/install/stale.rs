@@ -201,15 +201,9 @@ pub fn restart_stale_component(
     if need_overlay && !run_task("rs-overlay") {
         let pf = PathBuf::from(crate::launch::program_files_dir());
         let sh = pf.join(r"rust-explorer\rs-shell.exe");
-        // Prefer starting rs-shell directly with the desktop user's normal token: `explorer.exe <shortcut>`
-        // shows error -2147219195 when Explorer is replaced by WinRust.
-        if !(sh.is_file() && crate::launch::executable_args(&sh, &["--overlay"])) {
-            let pd = crate::launch::program_data_dir();
-            let lnk = PathBuf::from(pd).join(r"plugin-launcher\rs-overlay.lnk");
-            if lnk.is_file() {
-                let _ = std::process::Command::new(crate::launch::system_program("explorer.exe")).arg(&lnk).spawn();
-            }
-        }
+        // Never fall back to `explorer.exe <shortcut>`: it shows error -2147219195 without Explorer
+        // and unnecessarily spawns Explorer when rs-shell is missing or fails to start.
+        let _ = start_overlay_direct(sh.is_file(), || crate::launch::executable_args(&sh, &["--overlay"]));
     }
     if need_rs_search && run_task_prefix("rs-search-") == 0 {
         use std::os::windows::process::CommandExt;
@@ -280,9 +274,23 @@ pub fn restart_all_stale_components(
     if errs.is_empty() { Ok(restarted) } else { Err(errs.join("; ")) }
 }
 
+fn start_overlay_direct(exists: bool, start: impl FnOnce() -> bool) -> bool {
+    exists && start()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_fallback_never_invokes_explorer_when_missing_or_failed() {
+        let mut called = false;
+        assert!(!start_overlay_direct(false, || { called = true; true }));
+        assert!(!called);
+        assert!(!start_overlay_direct(true, || { called = true; false }));
+        assert!(called);
+        assert!(start_overlay_direct(true, || true));
+    }
 
     #[test]
     fn rust_settings_component_tracks_wallpaper_player() {

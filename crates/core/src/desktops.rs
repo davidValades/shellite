@@ -6,7 +6,10 @@ pub enum Command {
     Left,
     Right,
     Close,
+    Select(usize),
+    CloseAt(usize),
     Move(isize, usize),
+    MoveNew(isize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +50,12 @@ impl Desktops {
 
     /// Compare membership with reality, including any previous show that failed.
     pub fn apply(&mut self, command: Command, visible: &[isize], hidden: &[isize]) -> Changes {
+        self.apply_with_dialogs(command, visible, hidden, &[])
+    }
+
+    pub fn apply_with_dialogs(&mut self, command: Command, visible: &[isize], hidden: &[isize], dialogs: &[isize]) -> Changes {
         self.refresh(visible, hidden);
+        let command = if command == Command::Close { Command::CloseAt(self.current) } else { command };
         match command {
             Command::Create => {
                 self.current = self.groups.len();
@@ -55,16 +63,24 @@ impl Desktops {
             }
             Command::Left => self.current = self.current.saturating_sub(1),
             Command::Right => self.current = (self.current + 1).min(self.groups.len() - 1),
-            Command::Close if self.groups.len() > 1 => {
-                let old = self.groups.remove(self.current);
-                self.current = self.current.saturating_sub(1);
-                self.groups[self.current].extend(old);
+            Command::Select(i) if i < self.groups.len() => self.current = i,
+            Command::CloseAt(i) if i < self.groups.len() && self.groups.len() > 1 => {
+                let old = self.groups.remove(i);
+                if self.current >= i {
+                    self.current = self.current.saturating_sub(1);
+                }
+                self.groups[i.saturating_sub(1)].extend(old);
             }
-            Command::Move(w, to) if to < self.groups.len() => {
+            Command::Move(w, _) | Command::MoveNew(w) => {
                 if let Some(from) = self.groups.iter().position(|g| g.contains(&w)) {
-                    if from != to {
-                        self.groups[from].retain(|&id| id != w);
-                        self.groups[to].push(w);
+                    let to = if let Command::Move(_, to) = command {
+                        to
+                    } else {
+                        self.groups.push(vec![]);
+                        self.groups.len() - 1
+                    };
+                    if let Ok([source, target]) = self.groups.get_disjoint_mut([from, to]) {
+                        target.extend(source.extract_if(.., |id| *id == w || dialogs.contains(id)));
                     }
                 }
             }
@@ -117,6 +133,23 @@ mod tests {
         }
         assert_eq!(d.current(), 1);
         assert_eq!(d.groups(), [vec![2], vec![1]]);
+    }
+
+    #[test]
+    fn move_to_new_keeps_dialogs_and_closing_another_desktop_keeps_selection() {
+        let mut d = Desktops::default();
+        assert_eq!(d.apply_with_dialogs(MoveNew(1), &[1, 2, 3], &[], &[3, 5]).hide, [1, 3]);
+        assert_eq!(d.current(), 0);
+        d.apply(Create, &[2], &[1, 3]);
+        assert_eq!(d.apply(CloseAt(1), &[4], &[1, 2, 3]), Changes::default());
+        assert_eq!(d.groups(), [vec![2, 1, 3], vec![4]]);
+        assert_eq!(d.current(), 1);
+        assert_eq!(d.apply(Select(0), &[4], &[1, 2, 3]).show, [1, 2, 3]);
+        assert_eq!(d.apply(CloseAt(1), &[1, 2, 3], &[4]).show, [4]);
+        for cmd in [MoveNew(9), Select(1), CloseAt(1), CloseAt(0)] {
+            assert_eq!(d.apply(cmd, &[1, 2, 3, 4], &[]), Changes::default());
+            assert_eq!(d.groups().len(), 1);
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Everything the shell decides without asking Windows. All of it is unit-tested.
 pub mod agents;
+pub mod appbar;
 pub mod basics;
 pub mod bubble;
 pub mod calc;
@@ -11,10 +12,12 @@ pub mod desktops;
 pub mod edit;
 pub mod feeds;
 pub mod i18n;
+pub mod icons;
 pub mod ics;
 pub mod layout;
 pub mod looks;
 pub mod monitor;
+pub mod places;
 pub mod quickadd;
 pub mod release;
 pub mod removal;

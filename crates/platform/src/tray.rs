@@ -1,5 +1,9 @@
 //! Notification-area icons. Programs send them to whatever window is called `Shell_TrayWnd`;
 //! this one stands in front of Explorer's, keeps a copy, and passes every message on.
+pub(crate) mod appbar;
+#[cfg(test)]
+mod quiet;
+mod watch;
 use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, text};
 use crate::Post;
@@ -343,6 +347,9 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
         return raw();
     }
     let mut msg = unsafe { std::ptr::read_unaligned(c.lpData as *const AppBarMsg) };
+    if crate::desktop::alone() {
+        return unsafe { appbar::receive(&mut msg) };
+    }
     if !appbar_needs_remarshal(c.cbData, &msg) {
         return raw();
     }
@@ -410,7 +417,69 @@ unsafe fn lend_tasks(h: HWND) -> isize {
     }
 }
 
-const RAISE: usize = 1;
+fn created() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
+fn shown() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("ShelliteTaskbarShown")) })
+}
+/// Somebody who listens anyway has seen a taskbar appear.
+pub(crate) fn look() {
+    let h = WINDOW.load(Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd(h)), shown(), WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+unsafe fn follow(h: HWND) {
+    let mut windows = HOST.with_borrow(|host| host.iter().flat_map(|host| host.icons.iter().map(|i| i.hwnd)).collect::<Vec<_>>());
+    windows.push(unsafe { GetPropW(h, w!("TaskbandHWND")) }.0 as isize);
+    if crate::desktop::alone() {
+        windows.extend(appbar::windows());
+    }
+    watch::follow(h, windows.into_iter());
+}
+
+/// Put in order whatever has changed. `settle`: some time has passed since the last look.
+unsafe fn tidy(h: HWND, settle: bool) {
+    unsafe {
+        let alone = crate::desktop::alone();
+        if alone {
+            appbar::prune();
+        }
+        let bar = lend_tasks(h);
+        let in_front = watch::raise(h, settle);
+        let mut ask = vec![];
+        let mut waits = false;
+        let dead = HOST.with_borrow_mut(|host| {
+            let host = host.as_mut()?;
+            let n = host.icons.len();
+            host.icons.retain(|i| IsWindow(Some(hwnd(i.hwnd))).as_bool());
+            // News must not shorten the time a new taskbar gets to settle.
+            if settle || bar != host.restart.bar || host.restart.wait == 0 {
+                ask = host.restart.tick(bar, in_front, &host.icons, window_pid);
+            }
+            waits = host.restart.wait > 0;
+            (n != host.icons.len()).then(|| (host.post.clone(), host.icons.clone()))
+        });
+        if let Some((p, i)) = dead {
+            p(Event::Icons(i));
+        }
+        for owner in ask {
+            let _ = PostMessageW(Some(hwnd(owner)), created(), WPARAM(0), LPARAM(0));
+        }
+        follow(h);
+        // Explorer has its list of tasks only some time after its taskbar.
+        let tasks = !GetPropW(h, w!("TaskbandHWND")).is_invalid();
+        if watch::leaving() || waits || !in_front || !tasks {
+            watch::unfinished(h);
+        }
+    }
+}
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -424,6 +493,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     }
                 }
                 let through = if c.dwData == 0 { forward_appbar(w, c) } else { forward(m, w, l) };
+                if c.dwData == 0 && crate::desktop::alone() && appbar::windows().iter().any(|w| !watch::knows(*w)) {
+                    follow(h);
+                }
                 if c.dwData != 1 || c.lpData.is_null() {
                     return through;
                 }
@@ -449,30 +521,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 for (p, e) in events {
                     p(e);
                 }
+                if r.what == DELETE || (r.hwnd != 0 && !watch::knows(r.hwnd)) {
+                    follow(h);
+                }
                 ok
             }
+            WM_SETTINGCHANGE if crate::desktop::alone() && w.0 == SPI_SETWORKAREA.0 as usize => {
+                appbar::schedule();
+                LRESULT(0)
+            }
+            WM_DISPLAYCHANGE | WM_DPICHANGED if crate::desktop::alone() => {
+                appbar::display();
+                LRESULT(0)
+            }
             WM_TIMER => {
-                let bar = lend_tasks(h);
-                // Explorer raises its own window now and then; whoever is in front gets the icons.
-                let mut first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
-                if first.is_some_and(|f| f != h) {
-                    let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
-                }
-                let mut ask = vec![];
-                let dead = HOST.with_borrow_mut(|host| {
-                    let host = host.as_mut()?;
-                    let n = host.icons.len();
-                    host.icons.retain(|i| IsWindow(Some(hwnd(i.hwnd))).as_bool());
-                    ask = host.restart.tick(bar, first == Some(h), &host.icons, window_pid);
-                    (n != host.icons.len()).then(|| (host.post.clone(), host.icons.clone()))
-                });
-                if let Some((p, i)) = dead {
-                    p(Event::Icons(i));
-                }
-                for owner in ask {
-                    let _ = PostMessageW(Some(hwnd(owner)), RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
-                }
+                watch::rang(h, w.0);
+                tidy(h, w.0 == watch::SETTLE);
                 LRESULT(0)
             }
             WM_CLOSE => {
@@ -480,12 +544,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_DESTROY => {
+                watch::stop();
                 let _ = RemovePropW(h, w!("TaskbandHWND"));
                 PostQuitMessage(0);
                 LRESULT(0)
             }
+            _ if m == shown() => {
+                watch::soon(h);
+                LRESULT(0)
+            }
             // Everything else that programs ask of the taskbar goes to the real one.
-            _ if m >= WM_USER => forward(m, w, l),
+            _ if m >= WM_USER => {
+                if m == created() {
+                    watch::soon(h);
+                }
+                forward(m, w, l)
+            }
             _ => DefWindowProcW(h, m, w, l),
         }
     }
@@ -497,11 +571,22 @@ pub fn start(post: Post<Event>) {
         return;
     }
     crate::util::thread("tray", move || unsafe {
-        let Ok(hi) = GetModuleHandleW(None) else { return };
+        if open(post).is_some() {
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                DispatchMessageW(&m);
+            }
+            close();
+        }
+    });
+}
+unsafe fn open(post: Post<Event>) -> Option<HWND> {
+    unsafe {
+        let hi = GetModuleHandleW(None).ok()?;
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&wc);
         HOST.set(Some(Host { icons: vec![], post, restart: Restart::default() }));
-        let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
+        let h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None).ok()?;
         // Programs look for the notification area inside.
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
         // Programs running as administrator are allowed to talk to us, and so are the ones below.
@@ -512,18 +597,25 @@ pub fn start(post: Post<Event>) {
                 host.restart.bar = bar;
             }
         });
-        let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         WINDOW.store(id(h), Relaxed);
-        SetTimer(Some(h), RAISE, 2000, None);
-        let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
-        let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {
-            DispatchMessageW(&m);
-        }
-        WINDOW.store(0, Relaxed);
-        let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(hi.into()));
-    });
+        // Listen first: what happens from here on is reported.
+        follow(h);
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        watch::soon(h);
+        let _ = SendNotifyMessageW(HWND_BROADCAST, created(), WPARAM(0), LPARAM(0));
+        Some(h)
+    }
 }
+unsafe fn close() {
+    WINDOW.store(0, Relaxed);
+    unsafe {
+        let _ = UnregisterClassW(w!("Shell_TrayWnd"), GetModuleHandleW(None).ok().map(Into::into));
+    }
+}
+pub fn fullscreen(screens: &[isize]) {
+    appbar::fullscreen(screens);
+}
+
 pub fn stop() {
     let h = WINDOW.load(Relaxed);
     if h != 0 {
@@ -536,6 +628,10 @@ pub fn stop() {
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+    if crate::desktop::alone() {
+        appbar::stop();
+        crate::taskbar::finish(std::time::Duration::from_secs(2));
     }
 }
 

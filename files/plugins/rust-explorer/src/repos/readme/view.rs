@@ -2,7 +2,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::{*, parse::*};
 use ui::{fill, kept_font, ui_face, mix};
-use winrust_common::dwrite;
 
 fn branches() -> &'static str {
     t!("Ветки", "Branches", es: "Ramas", cs: "Větve", ja: "ブランチ", pt: "Ramos", zh: "分支", de: "Zweige", fr: "Branches", tr: "Dallar", tw: "分支", ko: "브랜치", uk: "Гілки", ar: "الفروع", pl: "Gałęzie")
@@ -21,13 +20,33 @@ fn edit() -> &'static str {
 }
 
 const FLAGS: u32 = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
+thread_local! { static WIDE: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) }; }
+pub(in crate::repos) fn trim() { let _ = WIDE.try_with(|w| *w.borrow_mut() = Vec::new()); }
 fn blue() -> u32 { mix(pal().accent, pal().text, 0.26) }
-unsafe fn width(dc: HDC, s: &str) -> i32 { dwrite::measure_text(dc, s, 0, FLAGS).0 }
+unsafe fn width(dc: HDC, s: &str) -> i32 {
+    if s.is_empty() { return 0; }
+    WIDE.with_borrow_mut(|buf| {
+        buf.clear();
+        buf.extend(s.encode_utf16());
+        let mut size = RECT::default();
+        DrawTextW(dc, buf.as_ptr(), buf.len() as i32, &mut size, DT_CALCRECT | FLAGS);
+        size.right
+    })
+}
+unsafe fn draw_str(dc: HDC, s: &str, mut b: RECT, ink: u32, flags: u32) {
+    if s.is_empty() || b.right <= b.left || b.bottom <= b.top { return; }
+    SetTextColor(dc, ink);
+    WIDE.with_borrow_mut(|buf| {
+        buf.clear();
+        buf.extend(s.encode_utf16());
+        DrawTextW(dc, buf.as_ptr(), buf.len() as i32, &mut b, flags);
+    });
+}
 unsafe fn font(dc: HDC, size: i32, bold: bool) {
     SelectObject(dc, kept_font(size, if bold { 600 } else { 400 }, ui_face()) as _);
 }
 unsafe fn label(dc: HDC, s: &str, b: RECT, ink: u32) {
-    dwrite::draw_text(dc, s, b, ink, FLAGS | DT_CENTER);
+    draw_str(dc, s, b, ink, FLAGS | DT_CENTER);
 }
 impl Reader {
     pub(in crate::repos) unsafe fn header(&self, dc: HDC, right: i32) -> i32 {
@@ -86,10 +105,7 @@ impl Reader {
         }
         if area.bottom > area.top && area.right > area.left {
             IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
-            // One pass for all the words, as in the other panes.
-            dwrite::begin_text_frame(dc, area.right + sc(18), area.bottom);
             v.paint(dc, area, page, task, self.ticket);
-            dwrite::finish_text_frame();
             v.thumb(dc, area, page.document.blocks.len());
         }
         RestoreDC(dc, saved);
@@ -127,7 +143,8 @@ unsafe fn slanted(px: i32, weight: i32, face: &'static str) -> isize {
 /// The fonts are kept: a frame of text may still need them after the block is drawn.
 unsafe fn select(dc: HDC, px: i32, style: u8) {
     let px = if style & (SUB | SUP) != 0 { px * 3 / 4 } else { px };
-    let face = if style & CODE != 0 { "Consolas" } else { ui_face() };
+    let base = ui_face();
+    let face = if style & CODE != 0 { "Consolas" } else if px >= 24 && base.starts_with("Segoe UI Variable") { "Segoe UI Variable Display" } else { base };
     let weight = if style & BOLD != 0 { 600 } else { 400 };
     SelectObject(dc, if style & ITALIC != 0 { slanted(px, weight, face) } else { kept_font(px, weight, face) } as _);
 }
@@ -248,6 +265,7 @@ impl Layout {
             Kind::Code => row_height + sc(31),
             _ => row_height + sc(9),
         };
+        pieces.shrink_to_fit();
         Self { pieces, height, line, px, cols, row_height }
     }
 }
@@ -375,7 +393,7 @@ impl Viewport {
                         let x = left + match block.align { 1 => shift / 2, 2 => shift, _ => 0 };
                         let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER {
                             biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: p.size.0, biHeight: -p.size.1, biPlanes: 1,
-                            biBitCount: 32, biCompression: BI_RGB, ..Default::default()
+                            biBitCount: 24, biCompression: BI_RGB, ..Default::default()
                         }, ..Default::default() };
                         SetStretchBltMode(dc, HALFTONE);
                         StretchDIBits(dc, x, y, p.width, p.height, 0, 0, p.size.0, p.size.1, p.data.as_ptr().cast(), &info, DIB_RGB_COLORS, SRCCOPY);
@@ -437,7 +455,7 @@ impl Viewport {
                 font(dc, 12, true);
                 let name = copy();
                 let button = rc(b.right - width(dc, name) - sc(20), b.top + sc(3), b.right - sc(4), b.top + sc(25));
-                dwrite::draw_text_clipped(dc, name, button, clip(button, area), blue(), FLAGS | DT_CENTER);
+                draw_str(dc, name, button, blue(), FLAGS | DT_CENTER);
                 self.hits.push((clip(button, area), Action::Copy(index)));
                 top += sc(22);
             }
@@ -467,7 +485,7 @@ impl Viewport {
             }
             let ink = if target.is_some() { blue() } else if block.quote { pal().dim } else { pal().text };
             select(dc, layout.px, p.style);
-            dwrite::draw_text_clipped(dc, p.text(block), r, clip(r, area), ink, FLAGS);
+            draw_str(dc, p.text(block), r, ink, FLAGS);
             if p.style & STRIKE != 0 {
                 let middle = y + layout.line / 2;
                 fill(dc, rc(x, middle, r.right, middle + 1), ink, 0);

@@ -29,10 +29,35 @@ pub fn question(st: &State, id: &str) -> String {
     };
     tr("Uninstall {}?").replace("{}", &name)
 }
-fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
+fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
+    let monitor = ctx.monitor;
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
     let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
     match m {
+        Menu::MoveWindow(h, start) => {
+            use smooth_core::desktops::Command;
+            let Some(view) = &st.overview else { return vec![] };
+            let mut rows = vec![];
+            let page = ((ctx.h - 100.0) / ROW - 4.0).max(1.0) as usize;
+            let end = (start + page).min(view.groups.len());
+            let more = |at| Act::Open(What::Menu(Menu::MoveWindow(*h, at)));
+            if *start > 0 {
+                rows.push(i(g::LEFT, tr("Previous"), more(start.saturating_sub(page))));
+            }
+            for n in *start..end {
+                if n != view.source(*h) {
+                    let label = format!("{} · {} {}", tr("Move"), tr("Desktop"), n + 1);
+                    rows.push(i(g::WINDOW, &label, Act::Workspace(Command::Move(*h, n))));
+                }
+            }
+            if end < view.groups.len() {
+                rows.push(i(g::RIGHT, tr("Next"), more(end)));
+            }
+            rows.push(i(g::ADD, tr("New desktop"), Act::Workspace(Command::MoveNew(*h))));
+            rows.push(None);
+            rows.push(bad(g::CLOSE, tr("Close"), Act::CloseWindow(*h)));
+            rows
+        }
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
             let windows = st.windows_on(id, monitor).len();
@@ -187,7 +212,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
-    let v = items(st, ctx.monitor, m);
+    let v = items(st, ctx, m);
     let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
     let w = w.fold(120.0, f32::max).min(320.0);
     (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
@@ -196,7 +221,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
 pub fn draw(ui: &mut Ui, m: &Menu) {
     let c = ui.c;
     let mut a = ui.p.area().inset(7.0, 7.0);
-    for i in items(ui.st, ui.ctx.monitor, m) {
+    for i in items(ui.st, ui.ctx, m) {
         let Some(i) = i else {
             let r = a.cut_top(GAP);
             ui.p.fill(rect(r.x + 8.0, r.cy() - 0.5, r.w - 16.0, 1.0), 0.0, c.line);
@@ -216,5 +241,97 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         }
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overview_moves_from_a_to_c_while_b_stays_active() {
+        use smooth_core::desktops::Command::*;
+        use smooth_platform::{desktops::Workspaces, util::id};
+        use windows::core::{w, HSTRING};
+        use windows::Win32::{Foundation::GENERIC_ALL, System::StationsAndDesktops::*, UI::WindowsAndMessaging::*};
+        let name = "overview_moves_from_a_to_c_while_b_stays_active";
+        if std::env::var_os("SHELLITE_TEST_AWAY").is_none() {
+            let home = std::env::temp_dir().join(format!("ShelliteMove-{}", std::process::id()));
+            std::fs::create_dir(&home).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap()).arg(name).env("SMOOTH_HOME", &home).env("SHELLITE_TEST_AWAY", "1").status().unwrap();
+            std::fs::remove_dir_all(home).unwrap();
+            assert!(result.success());
+            return;
+        }
+        let desk = std::thread::spawn(|| unsafe {
+            let name = HSTRING::from(format!("ShelliteMove-{}", std::process::id()));
+            let desk = CreateDesktopW(&name, None, None, Default::default(), GENERIC_ALL.0, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            let make = |owner| CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), w!("Test"), WS_POPUP | WS_VISIBLE, 0, 0, 200, 100, owner, None, None, None).unwrap();
+            let root = make(None);
+            let dialog = make(Some(root));
+            let nested = make(Some(dialog));
+            let h = id(root);
+            let mut spaces = Workspaces::default();
+            spaces.change(Create, &[h]).unwrap();
+            spaces.change(Create, &[]).unwrap();
+            spaces.change(Select(1), &[]).unwrap();
+            let look = smooth_platform::util::SystemLook { dark: false, transparency: false, animations: false, h24: true, language: "en", accent: None };
+            let mut st = State::new(Default::default(), look);
+            st.switch.push(h);
+            let mut view = Overview { current: 1, groups: vec![vec![]; 3], ..Default::default() };
+            view.away.insert(h, AwayWindow { desktop: 0, pid: 0, title: "Test".into(), app: "test".into() });
+            st.overview = Some(view);
+            let rows = items(&st, Ctx { apps: 0, monitor: 0, w: 800.0, h: 600.0 }, &Menu::MoveWindow(h, 0));
+            let commands: Vec<_> = rows
+                .into_iter()
+                .flatten()
+                .filter_map(|row| match row.act {
+                    Act::Workspace(command) => Some(command),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(commands, [Move(h, 1), Move(h, 2), MoveNew(h)]);
+            crate::app::change_workspace(&st, &mut spaces, commands[1], &[]).unwrap();
+            assert_eq!(spaces.groups()[0].len(), 3);
+            st.overview.as_mut().unwrap().away.get_mut(&h).unwrap().pid = std::process::id();
+            crate::app::change_workspace(&st, &mut spaces, commands[1], &[]).unwrap();
+            assert_eq!(spaces.current(), 1);
+            assert_eq!(spaces.groups()[2].len(), 3);
+            assert!([root, dialog, nested].iter().all(|&w| !IsWindowVisible(w).as_bool()));
+            spaces.change(Select(2), &[]).unwrap();
+            assert!([root, dialog, nested].iter().all(|&w| IsWindowVisible(w).as_bool()));
+            DestroyWindow(root).unwrap();
+            desk.0 as usize
+        })
+        .join()
+        .unwrap();
+        // Animations of Windows can hold it a little longer. It goes with this process.
+        let _ = unsafe { CloseDesktop(HDESK(desk as _)) };
+    }
+
+    #[test]
+    fn move_pages_offer_every_other_desktop_exactly_once() {
+        let look = smooth_platform::util::SystemLook { dark: false, transparency: false, animations: false, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.overview = Some(Overview { current: 3, groups: vec![vec![]; 32], ..Default::default() });
+        let ctx = Ctx { apps: 0, monitor: 0, w: 640.0, h: 480.0 };
+        let mut found = vec![];
+        let mut start = 0;
+        loop {
+            let rows = items(&st, ctx, &Menu::MoveWindow(7, start));
+            assert!(rows.len() as f32 * ROW < ctx.h);
+            let mut next = None;
+            for item in rows.into_iter().flatten() {
+                match item.act {
+                    Act::Workspace(smooth_core::desktops::Command::Move(7, i)) => found.push(i),
+                    Act::Open(What::Menu(Menu::MoveWindow(7, i))) if i > start => next = Some(i),
+                    _ => {}
+                }
+            }
+            let Some(i) = next else { break };
+            start = i;
+        }
+        assert_eq!(found, (0..32).filter(|i| *i != 3).collect::<Vec<_>>());
     }
 }

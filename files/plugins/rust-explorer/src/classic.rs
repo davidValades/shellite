@@ -1,8 +1,7 @@
 //! rust-explorer --desktop: Explorer's own folder windows, which apps and scripts that start `explorer.exe /select,<file>`
 //! themselves still get (#342: rust-explorer only answers `SHOpenFolderAndSelectItems`), come here instead. Such a window is hidden as soon as it shows, its folder and selected file are
 //! read through `IShellWindows`, it is closed, and a window of ours opens on the same folder with the same file selected.
-//! Namespace folders (This PC, Control Panel, Recycle Bin, ZIP files...) have no file system folder: those stay in Explorer,
-//! where rust-explorer itself sends them (the "explore" verb).
+//! Keep the original until the new Shell view has actually navigated.
 use std::{cell::RefCell, os::windows::process::CommandExt, path::PathBuf, sync::atomic::{AtomicIsize, Ordering::Relaxed}, time::{Duration, Instant}};
 use windows::Win32::{System::{Com::*, Variant::VARIANT}, UI::Shell::*};
 use windows_core::Interface;
@@ -12,7 +11,7 @@ use windows_sys::Win32::{Foundation::HWND, UI::{Accessibility::{HWINEVENTHOOK, S
 pub const TIMER: usize = 14;
 static OWNER: AtomicIsize = AtomicIsize::new(0);
 thread_local! {
-    static PENDING: RefCell<Vec<(isize, Instant)>> = const { RefCell::new(Vec::new()) };
+    static PENDING: RefCell<Vec<(isize, Instant, Option<shellite_ahead::namespace::Transfer>)>> = const { RefCell::new(Vec::new()) };
     static KEPT: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) }; // given back: showing them again is not a new window
 }
 
@@ -43,7 +42,7 @@ unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, hwnd: HWND, obj: i32, 
     }
     unsafe {
         ShowWindow(hwnd, SW_HIDE);
-        PENDING.with_borrow_mut(|p| if !p.iter().any(|&(w, _)| w == h) { p.push((h, Instant::now())) });
+        PENDING.with_borrow_mut(|p| if !p.iter().any(|(w, ..)| *w == h) { p.push((h, Instant::now(), None)) });
         SetTimer(OWNER.load(Relaxed) as HWND, TIMER, 50, None);
     }
 }
@@ -57,7 +56,7 @@ fn is_explorer_window(hwnd: HWND) -> bool {
 /// What a hidden window shows so far.
 enum Seen {
     NotYet,
-    Namespace,
+    Namespace(PathBuf, Option<PathBuf>),
     Folder(PathBuf, Option<PathBuf>),
 }
 
@@ -72,11 +71,8 @@ fn look(h: isize) -> Seen {
             }
             let Some(view) = b.Document().ok().and_then(|d| d.cast::<IShellFolderViewDual>().ok()) else { return Seen::NotYet };
             let Some(dir) = text(view.Folder().and_then(|f| f.cast::<Folder2>()).and_then(|f| f.Self_()).and_then(|s| s.Path())) else { return Seen::NotYet };
-            if !dir.is_dir() {
-                return Seen::Namespace;
-            }
             let picked = view.SelectedItems().ok().filter(|s| s.Count().unwrap_or(0) > 0).and_then(|s| text(s.Item(&VARIANT::from(0)).and_then(|it| it.Path())));
-            return Seen::Folder(dir, picked);
+            return if dir.is_dir() { Seen::Folder(dir, picked) } else { Seen::Namespace(dir, picked) };
         }
     }
     Seen::NotYet
@@ -102,16 +98,18 @@ fn give_back(h: isize) {
 fn hand_over(h: isize, dir: PathBuf, file: Option<PathBuf>) {
     let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).raw_arg(open_args(&dir, file.as_deref())).spawn());
     match started {
-        Ok(_) => {
-            let mut pid = 0u32;
-            unsafe {
-                GetWindowThreadProcessId(h as HWND, &mut pid);
-                PostMessageW(h as HWND, WM_CLOSE, 0, 0);
-            }
-            end_host(h, pid);
-        }
+        Ok(_) => close_guest(h),
         Err(_) => give_back(h),
     }
+}
+
+fn close_guest(h: isize) {
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(h as HWND, &mut pid);
+        PostMessageW(h as HWND, WM_CLOSE, 0, 0);
+    }
+    end_host(h, pid);
 }
 
 /// The window's process is not the shell but a folder host: Windows starts one explorer.exe per folder command the shell
@@ -158,16 +156,27 @@ fn shows_a_window(pid: u32) -> bool {
 pub fn tick() -> bool {
     let now = Instant::now();
     let mut left = Vec::new();
-    for (h, since) in PENDING.take() {
+    for (h, since, transfer) in PENDING.take() {
         if unsafe { IsWindow(h as HWND) } == 0 {
             continue;
         }
-        let waited = now.duration_since(since);
+        if let Some(mut pending) = transfer {
+            match pending.ready() {
+                Some(true) => close_guest(h),
+                Some(false) => give_back(h),
+                None => left.push((h, since, Some(pending))),
+            }
+            continue;
+        }
+        let waited = now.saturating_duration_since(since);
         match look(h) {
             Seen::Folder(dir, file) if file.is_some() || waited >= SELECT_WAIT => hand_over(h, dir, file),
-            Seen::Namespace => give_back(h),
+            Seen::Namespace(dir, file) => {
+                let pending = std::env::current_exe().ok().and_then(|exe| shellite_ahead::namespace::Transfer::start(&exe, dir.to_str()?, file.as_deref().and_then(|p| p.to_str())));
+                if pending.is_some() { left.push((h, since, pending)); } else { give_back(h); }
+            }
             _ if waited >= GIVE_UP => give_back(h),
-            _ => left.push((h, since)),
+            _ => left.push((h, since, None)),
         }
     }
     let more = !left.is_empty();

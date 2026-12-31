@@ -132,7 +132,7 @@ pub fn no_more_ahead() {
 pub const TIMER: usize = 3;
 static OWNER: AtomicIsize = AtomicIsize::new(0);
 thread_local! {
-    static GUESTS: RefCell<Vec<(isize, Instant)>> = const { RefCell::new(vec![]) };
+    static GUESTS: RefCell<Vec<(isize, Instant, Option<shellite_ahead::namespace::Transfer>)>> = const { RefCell::new(vec![]) };
     /// Shown again, which is no reason to look at them once more.
     static KEPT: RefCell<Vec<isize>> = const { RefCell::new(vec![]) };
 }
@@ -156,8 +156,8 @@ unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, h: HWND, what: i32, ch
     unsafe {
         let _ = ShowWindow(h, SW_HIDE);
         GUESTS.with_borrow_mut(|g| {
-            if !g.iter().any(|(w, _)| *w == id(h)) {
-                g.push((id(h), Instant::now()));
+            if !g.iter().any(|(w, ..)| *w == id(h)) {
+                g.push((id(h), Instant::now(), None));
             }
         });
         SetTimer(Some(hwnd(OWNER.load(SeqCst))), TIMER, 50, None);
@@ -180,6 +180,10 @@ fn look(h: isize) -> Option<Shown> {
             }
             let view: IShellFolderViewDual = b.Document().ok()?.cast().ok()?;
             let folder = view.Folder().ok()?.cast::<Folder2>().ok()?.Self_().ok()?.Path().ok()?.to_string();
+            if crate::apps::explorers_archive(Path::new(&folder)) {
+                // What is chosen in it is no file that could be shown.
+                return Some(Shown { real: true, folder, chosen: None });
+            }
             let chosen = view.SelectedItems().ok().and_then(|s| s.Item(&VARIANT::from(0)).ok()?.Path().ok()).map(|p| p.to_string());
             return Some(Shown { real: Path::new(&folder).is_dir(), folder, chosen });
         }
@@ -189,18 +193,35 @@ fn look(h: isize) -> Option<Shown> {
 /// One turn of the timer. `false` when there is nothing left to follow.
 pub fn follow() -> bool {
     let mut left = vec![];
-    for (h, since) in GUESTS.take() {
+    for (h, since, transfer) in GUESTS.take() {
         if !unsafe { IsWindow(Some(hwnd(h))) }.as_bool() {
             continue;
         }
-        let ours = match session::guest(look(h).as_ref(), since.elapsed().as_millis() as u64) {
-            Guest::Wait => {
-                left.push((h, since));
-                continue;
+        let shown = transfer.is_none().then(|| look(h)).flatten();
+        let decision = session::guest(shown.as_ref(), since.elapsed().as_millis() as u64);
+        let transfer = transfer.or_else(|| {
+            let item = shown.as_ref()?;
+            if !matches!(decision, Guest::Keep) || item.real || !shellite_ahead::namespace::address(&item.folder) {
+                return None;
             }
-            Guest::Folder(f) => crate::desktop::folder(&f),
-            Guest::Reveal(f) => crate::desktop::select(&f),
-            Guest::Keep => false,
+            shellite_ahead::namespace::Transfer::start(&crate::desktop::file_manager()?, &item.folder, item.chosen.as_deref())
+        });
+        let ours = if let Some(mut pending) = transfer {
+            let Some(ready) = pending.ready() else {
+                left.push((h, since, Some(pending)));
+                continue;
+            };
+            ready
+        } else {
+            match decision {
+                Guest::Wait => {
+                    left.push((h, since, None));
+                    continue;
+                }
+                Guest::Folder(f) => crate::desktop::folder(&f),
+                Guest::Reveal(f) => crate::desktop::select(&f),
+                Guest::Keep => false,
+            }
         };
         if ours {
             end(h);

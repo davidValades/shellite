@@ -5,18 +5,76 @@ Diseño, implementación inicial en Rust y plan de evolución a partir de la ver
 ## Qué está implementado en esta rama
 
 - **Ajuste opcional «Widgets en el escritorio»** (`general.desktop_widgets = false` por defecto en `config.toml`, activable en **Ajustes → General → Windows** o mediante `SHELLITE_NATIVE_DESKTOP=1`). Es completamente opcional y en desactivado no arranca ventanas ni hilos adicionales.
-  - **En modo sin Explorer (`--shell`)**: se acopla en vivo a la vista de iconos (`IShellView` en `crates/platform/src/desktop.rs` y `crates/platform/src/desk_widgets/`). Los archivos reales siguen en manos de la vista de Windows, conservando operaciones, confirmaciones, menús de terceros y vuelta inmediata al desactivar el ajuste.
+  - En modo sin Explorer (`--shell`) los widgets se acoplan a la lista de iconos. La vista predeterminada sigue siendo `IShellView`. La vista experimental de archivos se activa por separado.
   - **En modo compatible (junto a Explorer)**: abre una ventana compañera fijada al fondo (`HWND_BOTTOM`, sin inyección ni hooks en Explorer), recortada exactamente a los iconos de widgets y al panel abierto para que todos los clics sobre el escritorio e iconos de Explorer pasen intactos, evitando además las celdas ocupadas por los iconos de Explorer mediante consulta de solo lectura (`IShellWindows`).
 - **Corrección de «Mostrar escritorio»**: tanto el botón de la barra como `Win+D` minimizan y restauran las ventanas abiertas directamente (`desktop::show_desktop` y `session::show_desktop_plan`) sin enviar el comando `407` a Explorer, evitando que Explorer suba el escritorio (`WorkerW`) por encima de la barra de navegación y de los widgets.
-- **Instantánea de solo lectura de Explorer** (`shellite --desktop-snapshot` en `crates/platform/src/desk_icons.rs`), que copia las posiciones activas de Explorer en `desktop-explorer-v1.json` sin crear ningún shell nuevo ni tocar el registro.
+- **Instantánea de solo lectura de Explorer** (`shellite --desktop-snapshot` en `crates/platform/src/desk_icons.rs`), que copia las posiciones activas de Explorer en `desktop-explorer-v1.json` sin crear ningún shell nuevo ni tocar el registro. Se hace también al activar el inicio sin Explorer, como se explica en [Modo shell](MODO-SHELL.md#iconos-que-tenía-explorer).
 - **Iconos profesionales de widgets en Rust** (`crates/platform/src/desk_widget_art.rs`): sobre azul de dos tonos para Correo, insignia circular oscura con Octocat para GitHub y hoja de calendario con anillas y rejilla mensual para Calendario. Se rasterizan una vez por `(tipo, tamaño)` con antialiasing en BGRA premultiplicado y caché acotada en `desk_widgets/paint.rs`. En modo demo los iconos del sistema se toman de los iconos grandes de Windows (`SHIL_JUMBO`). Sin grupos, sin tarjetas permanentes y sin modificar las islas flotantes de la barra.
-- **Interacción y persistencia en memoria** (`crates/core/src/widgets.rs` y `crates/platform/src/desk_widgets/input.rs`): cuadrícula por monitor y DPI, evitación de celdas ocupadas por archivos, intercambio de posición al arrastrar widgets, cancelación con `Esc`, selección por clic, `Ctrl`, `Mayús` y rectángulo, doble clic sobre el fondo para ocultar/mostrar iconos, teclado (`Tab`, flechas, `Intro`, `Espacio`, `Supr`, `Esc`, `Menu`/`Mayús+F10`), contraste alto y cierre automático del panel al bloquear sesión (`WTS_SESSION_LOCK`). Al activarse la vista nativa, la persistencia pasa a ser por eventos al terminar cada arrastre y se omite `keep_icons()` en el temporizador de 4 s.
+- **Interacción y persistencia en memoria** (`crates/core/src/widgets.rs` y `crates/platform/src/desk_widgets/input.rs`): cuadrícula por monitor y DPI, evitación de celdas ocupadas por archivos, intercambio de posición al arrastrar widgets, cancelación con `Esc`, selección por clic, `Ctrl`, `Mayús` y rectángulo, doble clic sobre el fondo para ocultar/mostrar iconos, teclado (`Tab`, flechas, `Intro`, `Espacio`, `Supr`, `Esc`, `Menu`/`Mayús+F10`), contraste alto y cierre automático del panel al bloquear sesión (`WTS_SESSION_LOCK`). Al activarse la vista nativa, la persistencia pasa a ser por eventos al terminar cada arrastre. La vista de Windows se consulta solo después de un cambio, como se explica en [Reposo y consumo](#reposo-y-consumo).
 - **Widgets de cuenta en modo lectura**:
   - **Correo** (Gmail y Outlook): lista de los últimos 4 mensajes en texto plano y vista de lectura.
   - **GitHub**: pestañas de repositorios recientes y revisiones solicitadas, detalle y botón **Abrir en GitHub** con URL reconstruida únicamente a partir de propietario, repositorio y número validados. Independiente del lector público de contribuciones de la barra (`crates/shell/src/jobs.rs`).
   - **Calendario** (Google Calendar y Microsoft Graph): próximas 4 citas no canceladas y vista de detalle.
   - **Separación de acciones**: **Quitar del escritorio** oculta el icono conservando la cuenta vinculada (reaparece bajo **Añadir widget**); **Desvincular cuenta** pide confirmación y borra el archivo cifrado local.
 - **Conectores OAuth reales y almacén seguro de Windows** (`crates/platform/src/desk_account.rs` y `crates/core/src/widgets/feed.rs`): autorización oficial en el navegador (PKCE + `state` en `127.0.0.1` para Google y Microsoft; Device Flow para GitHub App), permisos estrictamente de solo lectura, cero contraseñas en Shellite, cifrado por usuario con DPAPI (`CryptProtectData` con `CRYPTPROTECT_UI_FORBIDDEN`) en `%LOCALAPPDATA%\Shellite\accounts\<id>.dpapi` y cancelación inmediata al cerrar el panel.
+
+## Vista nativa de archivos en pruebas
+
+En una sesión de prueba con Shellite como escritorio, `SHELLITE_NATIVE_FILES=1` selecciona la [lista nativa](../crates/platform/src/desk_icons/native.rs) al arrancar. Para volver a la vista de Windows, omite la variable en el siguiente inicio. La opción es independiente de los widgets. En modo compatible, Explorer conserva sus iconos.
+
+Shellite crea el control Win32 `SysListView32` y usa el espacio de nombres de Windows para obtener nombres, iconos y operaciones. Identifica los elementos por su ruta de análisis, incluso cuando dos etiquetas coinciden. Si falla la creación o la primera carga, solicita la vista de Windows. Si tampoco se puede abrir esa vista, conserva la lista nativa ya creada. F5 vuelve a localizar las carpetas, registra sus avisos de cambios y repite la consulta. Los errores posteriores de enumeración conservan la última lista disponible.
+
+Un hilo espera avisos de las carpetas personal y pública y de los cambios de ruta en `User Shell Folders`. Si se sustituye una carpeta, vuelve a registrar los avisos en la nueva. Si falta, vigila la carpeta superior más cercana que admita avisos. Cuando Windows proporciona un identificador de archivo estable, los cambios en carpetas vecinas no recargan la lista. Si el proveedor no entrega avisos, F5 permite reintentar la carga.
+
+Al ocultar los iconos se suspenden las consultas. Las actualizaciones esperan a que termine el arrastre o la edición del nombre. El escritorio no tiene temporizadores periódicos en ninguna de las dos vistas.
+
+Al mover iconos se conserva la última distribución por configuración de pantallas. Los archivos de una carpeta que en ese momento no está disponible mantienen la posición guardada. El hilo guarda los cambios en `desktop.json`. También se puede recuperar una instantánea existente de `desktop-explorer-v1.json`. Si una posición cae entre monitores o en la barra de tareas, Shellite la ajusta al área de trabajo más cercana.
+
+Ctrl+Mayús+N crea una carpeta en el escritorio personal. Si ya existe un archivo o carpeta con el mismo nombre, se añade un número. Si la lista conserva el foco, se puede escribir el nombre directamente y confirmarlo con Intro. Esc conserva la carpeta con su nombre inicial.
+
+Ctrl+V y la opción de pegar del menú contextual admiten archivos copiados o cortados. Un hilo resuelve los conflictos de nombres y ejecuta la operación. La vista admite un pegado a la vez. Tras un corte solo solicita vaciar el portapapeles si los originales ya no están en su ubicación y el contenido del portapapeles no ha cambiado.
+
+### Comparación con la vista de Windows
+
+| Función | Vista de Windows | Vista nativa | Comprobado en escritorio privado | Falta |
+| --- | --- | --- | --- | --- |
+| Mover con el teclado | No lo ofrece | Alt+flechas mueve la selección una celda e intercambia el sitio con el icono que lo ocupe | Sí, también entre dos áreas | Que Narrador lo cuente |
+| Alinear a la cuadrícula | Sí | Sí, activado de forma predeterminada. Las posiciones guardadas no se tocan hasta mover el icono | Sí | Nada conocido |
+| Organización automática | Sí | Sí. Cierra huecos y permite soltar un icono entre otros dos | Sí | Nada conocido |
+| Ordenar | Nombre, tamaño, tipo y fecha | Lo mismo. Repetir invierte el orden | Sí | Nada conocido |
+| Tamaño | Tres tamaños y Ctrl+rueda | Lo mismo | Sí | Miniaturas de imágenes y vídeos |
+| Renombrar | F2 o segundo clic, con el nombre seleccionado sin la extensión | Lo mismo. El icono conserva el sitio, también si otro programa cambia el nombre | F2, Intro y Esc | Renombrar Este equipo y la papelera |
+| Menú contextual | Completo | Las opciones de Windows más Ver, Ordenar por, Actualizar y Pegar | Estructura y órdenes propias | Deshacer y Rehacer, también con Ctrl+Z y Ctrl+Y |
+| Papelera | Completa | Supr, Mayús+Supr y soltar encima. El icono se actualiza al llenarse o vaciarse | Solo el rechazo de un borrado permanente | Enviar, restaurar y vaciar con la papelera real |
+| Arrastrar y soltar | Completo | Mover, copiar y soltar sobre carpetas. Lo que llega de fuera queda donde se suelta | Sí, con dos procesos y OLE | Gestos reales y aplicaciones de terceros |
+| Selección | Clic, Ctrl, Mayús, rectángulo y búsqueda al escribir | Las da el mismo control de Windows | Selección por código y conservación tras los cambios | Rectángulo y teclado con entrada real |
+| Accesibilidad | Completa | Nombre, rectángulo y selección por UI Automation | Sí | Narrador |
+| Varias pantallas | Shellite guarda una distribución por configuración | Lo mismo. Al faltar una pantalla no se amontonan y después vuelven | Con áreas simuladas | Pantallas físicas y rotación |
+| Escala | La de la pantalla principal | Lo mismo, y cambia sin reiniciar | Al 100, 150 y 200 % simulados | Escalas mixtas reales |
+| Señales sobre el icono | Flecha de acceso directo y estados de sincronización | Lo mismo | Flecha | Un cambio de estado de sincronización puede necesitar F5. Los archivos cortados no se atenúan |
+
+El tamaño, la cuadrícula y la organización automática se guardan en `desktop-view.json`. Cuando Windows no tiene una lista de iconos del tamaño exacto, el hilo de archivos pide cada icono y Shellite forma una lista propia. Nunca pide el contenido del archivo. Con widgets en el escritorio, ellos deciden las posiciones y el menú solo añade Actualizar y Pegar.
+
+**La vista de Windows sigue siendo la predeterminada.** Antes de cambiarlo faltan Deshacer y las miniaturas, medir CPU, memoria y disco frente a ella, y comprobar en una sesión real lo que indica la última columna.
+
+### Comprobación sin cambiar la sesión
+
+`cargo test --locked -p smooth-platform arranging_on_private_desktop` ordena, mueve, renombra y cambia de tamaño y de pantalla archivos temporales en un escritorio oculto. El ejemplo `isolated` con `--native` abre Shellite completo con iconos grandes en un escritorio aparte y guarda una captura.
+
+
+`cargo test --locked -p smooth-platform native_files_on_private_desktop` usa una carpeta temporal en un escritorio Win32 oculto. Comprueba la carga sin `IShellView`, la selección, el menú contextual, F2 y Esc durante una actualización, el movimiento de iconos, la reanudación, el cierre del hilo y la solicitud de recuperación ante una carpeta inexistente. También crea una carpeta cuando el nombre inicial ya está ocupado, la renombra con Intro y comprueba los bytes del archivo anterior.
+
+La prueba entrega un objeto OLE en memoria para copiar y mover archivos sin leer ni escribir el portapapeles. También cancela y completa un arrastre sobre una carpeta mientras cambia la lista. Un cliente de UI Automation comprueba los nombres, los rectángulos y la selección de los elementos. Para dibujar las dos vistas con datos de prueba, define `SHELLITE_NATIVE_PREVIEW` con la ruta de un PNG. La variante clara se guarda junto a él con el sufijo `.light.png`.
+
+La prueba alterna entre una y dos áreas de trabajo simuladas con distinta altura. También comprueba que una actualización pendiente respeta el último movimiento. Con una carpeta inicialmente inaccesible, verifica la recuperación mediante F5, la sustitución completa de la carpeta sin pulsar F5 de nuevo, los avisos de nuevos archivos y el cambio a una vista real de Windows que permite seleccionar archivos.
+
+`cargo test --locked -p smooth-platform watch_recovers_a_missing_parent_and_ignores_siblings` recrea las carpetas una a una y cambia la ruta de prueba. Comprueba que se ignoran los cambios en la carpeta vecina y en la ruta anterior. La prueba usa directorios temporales y deja intacto el registro.
+
+`cargo test --locked -p smooth-platform files_between_processes` ejecuta el origen y el destino del arrastre en dos procesos de prueba en un mismo escritorio oculto. Invoca el destino OLE directamente, sin mover el puntero. Verifica la cancelación, la copia al escritorio y el movimiento a una carpeta cuando el origen sustituye la vista previa por el archivo definitivo.
+
+`cargo test --locked -p smooth-platform recycling_refuses_a_permanent_delete` comprueba que Shellite detiene el borrado si Windows retira la opción de reciclar. Solo simula el aviso previo y comprueba que el archivo temporal sigue intacto.
+
+Quedan por validar el escritorio personal y público real, las carpetas redirigidas, los gestos de arrastre y comandos de aplicaciones de terceros, el portapapeles, el envío y la restauración en la papelera real, Narrador, varias pantallas físicas y el rendimiento.
 
 ## Probarlo sin reiniciar Shellite
 
@@ -189,7 +247,7 @@ Ofrecer en el instalador **Modo compatible** y **Shellite completo** con explica
 - La salida voluntaria o tres fallos en un minuto devuelven Explorer. Verificar también una actualización interrumpida y una desinstalación.
 - Probar inicio directo, suspensión y reanudación, sesiones largas, dos monitores físicos, juegos con antitrampas, aplicaciones de la Tienda y recuperación tras un fallo del vigilante. Distinguir pruebas aisladas de sesiones reales.
 
-Quedan por cubrir el Panel de control y otras carpetas virtuales, barras de terceros que reservan espacio (AppBar), programas de inicio de la Tienda, entradas RunOnce del equipo, la selección de carpetas y la vista completa de Win + Tab. Los diálogos estándar de apertura y guardado se describen en [Abrir y guardar archivos](MODO-SHELL.md#abrir-y-guardar-archivos). La [documentación del prototipo](MODO-SHELL.md) distingue lo que ya se ha comprobado.
+El Panel de control y las demás carpetas virtuales se abren en Shellite Files, y las barras de terceros que reservan espacio (AppBar) las atiende la bandeja. Ambas cosas están probadas de forma aislada. Los programas de inicio de la Tienda y las entradas RunOnce del equipo siguen fuera del [inicio habitual](MODO-SHELL.md#usar-explorer-en-el-próximo-inicio), con una sesión de Explorer como alternativa. La selección de carpetas conserva el diálogo de Windows. Falta validar en una sesión real las barras de terceros y [Win+Tab](escritorios-virtuales.md), con varias pantallas y escalas. Los diálogos estándar de apertura y guardado se describen en [Abrir y guardar archivos](MODO-SHELL.md#abrir-y-guardar-archivos). La [documentación del prototipo](MODO-SHELL.md) distingue lo que ya se ha comprobado.
 
 ## Reposo y consumo
 
@@ -197,9 +255,12 @@ La [medición histórica](../README.es.md#medido) registró 66,8 MiB privados re
 
 ### Por dónde empezar
 
-El temporizador `ICONS_KEPT` de [desktop.rs](../crates/platform/src/desktop.rs) se programa cada cuatro segundos en modo escritorio. Son hasta 900 intervalos por hora. Llama a `tidy()` y `keep_icons()`. Con iconos estables, se consultan posiciones y pantallas y se vuelve a cargar la distribución. Solo se guarda si cambia. Falta medir el coste atribuible y distinguir las lecturas lógicas de la actividad física de disco.
+El escritorio ya no tiene el temporizador de cuatro segundos que consultaba las posiciones y las ventanas minimizadas. Ahora las comprobaciones parten de un evento y sus reintentos están acotados.
 
-- Separar la corrección del escritorio anfitrión y las ventanas minimizadas de la persistencia. Sustituir cada comprobación por eventos cuando sea fiable. Si hace falta, acotar los reintentos a la transición afectada y cancelarlos al estabilizarse.
+`IShellView` puede mover iconos sin enviar un mensaje a la lista ni un evento de accesibilidad. Ocurre, por ejemplo, cuando otro programa los coloca. Shellite observa también el redibujado (`WM_PAINT`) y su suspensión (`WM_SETREDRAW`), que acompañaron a todos los movimientos en las pruebas, incluso con la lista oculta. Consulta las posiciones un segundo después del primer redibujado, sin retrasar una consulta ya pendiente. Pasar el ratón por los iconos también redibuja la lista, así que mientras se mueve puede haber una consulta por segundo. Si `desktop.json` está ocupado por otro programa, Shellite no coloca ni guarda nada hasta poder leerlo. La vista nativa guarda al terminar cada arrastre y no necesita este mecanismo.
+
+El coste en CPU y disco está por medir en la misma máquina frente a la versión anterior.
+
 - Mantener la distribución en memoria. Reaccionar al final de un arrastre, a cambios de archivos, escala, monitores y área útil. Agrupar ráfagas y reconciliar la lista si se pierden notificaciones. Evitar E/S en el hilo de interfaz.
 - Actualizar la barra con eventos de ventanas, batería y red. Despertar el reloj al cambiar la unidad visible. Limitar muestreos al tiempo que sean visibles las métricas. Detener trabajo obsoleto y animaciones al ocultar o minimizar.
 - Medir por separado la precarga del explorador, el lector README y las vistas Git. No lanzar ni mantener Git en reposo. Contabilizar las comprobaciones programadas de actualizaciones por separado y declarar cualquier actividad incidental.

@@ -53,6 +53,10 @@ choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
+choice!(
+    /// What is seen when a window opens, on top of what Windows does or in place of it.
+    WindowEffect { None, Halo, Mist, Drop, Blind, Flight, Funnel }
+);
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
@@ -180,6 +184,9 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    pub statistics: bool,
+    pub performance_reports: bool,
+    pub error_reports: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -197,6 +204,9 @@ pub struct Look {
     pub marquee: bool,
     pub animated_icons: bool,
     pub album_colour: bool,
+    pub window_effect: WindowEffect,
+    /// Also when Shellite minimises a window or brings it back.
+    pub effect_minimise: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -464,6 +474,9 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            statistics: false,
+            performance_reports: false,
+            error_reports: false,
         }
     }
 }
@@ -480,6 +493,8 @@ impl Default for Look {
             marquee: true,
             animated_icons: true,
             album_colour: true,
+            window_effect: WindowEffect::None,
+            effect_minimise: true,
         }
     }
 }
@@ -669,6 +684,18 @@ mod tests {
         assert!(!old.look.marquee && old.look.animated_icons);
         assert!(Config::default().look.animated_icons);
         assert!(!Config::parse("[look]\nanimated_icons = false").look.animated_icons);
+    }
+
+    #[test]
+    fn windows_open_as_windows_does_it_until_someone_chooses() {
+        let old = Config::parse("[look]\nmarquee = false").look;
+        assert_eq!((old.window_effect, old.effect_minimise), (WindowEffect::None, true));
+        for e in WindowEffect::ALL {
+            let mut c = Config::default();
+            c.look.window_effect = *e;
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).look.window_effect, *e);
+        }
+        assert_eq!(Config::parse("[look]\nwindow_effect = \"genie\"").look.window_effect, WindowEffect::None);
     }
 
     #[test]

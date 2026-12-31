@@ -288,6 +288,18 @@ pub fn disks() -> Vec<Disk> {
         .collect()
 }
 
+/// One snapshot, without opening a monitor. CPU is in thousandths of one core since launch.
+pub fn own_usage() -> Option<(u64, u64)> {
+    use windows::Win32::System::{SystemInformation::GetSystemTimeAsFileTime, Threading::GetCurrentProcess};
+    unsafe {
+        let p = GetCurrentProcess();
+        let (mut birth, mut end, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        GetProcessTimes(p, &mut birth, &mut end, &mut k, &mut u).ok()?;
+        let elapsed = ft(GetSystemTimeAsFileTime()).checked_sub(ft(birth))?;
+        Some(((ft(k) + ft(u)).saturating_mul(1000).checked_div(elapsed)?, private_bytes(p)? >> 20))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

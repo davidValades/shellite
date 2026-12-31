@@ -9,6 +9,7 @@ use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
 use smooth_core::config::{Bar, Island};
+use smooth_core::desktops::Command;
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
@@ -21,12 +22,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 /// What the held mouse button is doing. Screens are given by their input window.
 pub enum Grab {
     None,
+    Workspace,
     /// Pressed on a place; it counts when released on the same one.
     Press {
         win: isize,
         slot: Slot,
         place: Place,
         label: String,
+        target: isize,
         button: Button,
         x: f32,
         y: f32,
@@ -99,6 +102,7 @@ impl App {
         self.screens[n].touched(&self.st, self.motion, x);
         self.after(Tick::Reveal, 30);
     }
+
     fn moved(&mut self, h: isize, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         let pos = (sx, sy);
@@ -113,6 +117,15 @@ impl App {
         self.at_the_edge(n);
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         match &self.grab {
+            Grab::Workspace => {
+                let target = self.screens[n].desktop_target(&self.st, x, y);
+                if let Some(drag) = self.st.overview.as_mut().and_then(|v| v.drag.as_mut()) {
+                    if drag.target != target {
+                        drag.target = target;
+                        self.dirty |= topic::VIEW;
+                    }
+                }
+            }
             Grab::None => {
                 self.point(n, Some((x, y)));
                 self.point_clip();
@@ -127,10 +140,27 @@ impl App {
                     self.take_out(id, scale);
                 }
             }
-            Grab::Press { slot, place, x: px, y: py, drag, button, .. } => {
+            Grab::Press { slot, place, x: px, y: py, drag, button, label, target, .. } => {
                 let far = (x - px).hypot(y - py);
                 if *button != Button::Left {
                     return;
+                }
+                if let Some(view) = self.st.overview.as_mut().filter(|_| far > APP_DRAG && *slot == Slot::Sheet) {
+                    let place = *place;
+                    let Some((spot, _)) = self.screens[n].spot(Slot::Sheet, place) else { return };
+                    let Act::Window(w) = spot.act else { return };
+                    if w != *target || spot.label != *label {
+                        return;
+                    }
+                    let Some(i) = self.st.switch.iter().position(|&id| id == w) else { return };
+                    self.st.selected = i;
+                    view.drag = Some(DesktopDrag { window: w, target: None });
+                    self.grab = Grab::Workspace;
+                    self.dirty |= topic::VIEW;
+                    self.feel(n, Slot::Sheet, place, None);
+                    self.point(n, None);
+                    self.hide_tip();
+                    return self.moved(h, sx, sy);
                 }
                 if far > ISLAND_DRAG && self.st.metric_edit.is_some() {
                     if let Some(i) = self.screens[n].spot(*slot, *place).and_then(|(s, _)| s.metric) {
@@ -397,7 +427,7 @@ impl App {
 
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window | Grab::Account) {
+        if matches!(self.grab, Grab::Window | Grab::Account | Grab::Workspace) {
             // Any other button means "never mind".
             win::capture(None);
             return self.let_go();
@@ -452,7 +482,7 @@ impl App {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                Grab::Press { win: h, slot, place, label: spot.label.clone(), target: window_target(&spot.act), button, x, y, drag: spot.drag.clone(), take: spot.take }
             }
         };
     }
@@ -493,13 +523,24 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, button: b, .. } if win == h && b == button => {
+            Grab::Workspace => {
+                let target = self.screens[n].desktop_target(&self.st, x, y);
+                if let Some(view) = &mut self.st.overview {
+                    let Some(DesktopDrag { window: w, .. }) = view.drag.take() else { return };
+                    self.dirty |= topic::VIEW;
+                    if let Some(i) = target.filter(|_| button == Button::Left) {
+                        let cmd = if i == view.groups.len() { Command::MoveNew(w) } else { Command::Move(w, i) };
+                        self.workspace(cmd);
+                    }
+                }
+            }
+            Grab::Press { win, slot, place, label, target, button: b, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
-                if hit != Some((slot, Some(place))) || spot.label != label {
+                if hit != Some((slot, Some(place))) || spot.label != label || window_target(&spot.act) != target {
                     return;
                 }
                 let at = At { monitor, slot, from, x, y };
@@ -575,6 +616,12 @@ impl App {
     pub fn let_go(&mut self) {
         match std::mem::replace(&mut self.grab, Grab::None) {
             Grab::None => {}
+            Grab::Workspace => {
+                if let Some(view) = &mut self.st.overview {
+                    view.drag = None;
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Grab::Press { win, slot, place, .. } => {
                 if let Some(n) = self.index(win) {
                     self.squeeze(n, slot, false);
@@ -973,8 +1020,23 @@ impl App {
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
             return;
         }
-        if self.overview && self.panel() == Some(&What::Switcher) {
-            return if k == VK_TAB { self.choose(if shift { -1 } else { 1 }) } else { self.switch_key(k) };
+        if self.st.overview.is_some() && self.shown.menu.is_none() {
+            return match k {
+                VK_ESCAPE if matches!(self.grab, Grab::Workspace) => self.cancel_overview_grab(),
+                _ if matches!(self.grab, Grab::Workspace) => {}
+                VK_TAB => self.choose(if shift { -1 } else { 1 }),
+                VK_LEFT if shift => self.workspace(Command::Left),
+                VK_RIGHT if shift => self.workspace(Command::Right),
+                VK_APPS | VK_F10 if k == VK_APPS || shift => {
+                    if let Some(&h) = self.st.switch.get(self.st.selected) {
+                        let monitor = self.st.monitor;
+                        if let Some(r) = self.screen(monitor).and_then(|s| s.overview_menu_anchor(h)) {
+                            self.open_menu(What::Menu(Menu::MoveWindow(h, 0)), monitor, r.cx(), r.bottom());
+                        }
+                    }
+                }
+                _ => self.switch_key(k),
+            };
         }
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
@@ -1217,7 +1279,6 @@ impl App {
 
     pub fn key(&mut self, k: keys::Key) {
         use keys::Key;
-        use smooth_core::desktops::Command;
         let toggle = |a: &mut App, w: What, any: bool| {
             let here = a.here();
             let open = a.shown.panel.as_ref().filter(|_| !a.soft).map(|p| (&p.what, p.monitor));
@@ -1283,11 +1344,12 @@ impl App {
                 }
             }
             Key::Overview => {
-                if self.overview {
+                if self.st.overview.is_some() {
                     return self.end_switch(true);
                 }
-                self.gather();
-                self.overview = true;
+                self.st.drafts.remove(&Field::Filter);
+                self.st.overview = Some(Overview::default());
+                self.windows();
                 self.open(What::Switcher, Some(self.here()), None);
             }
             Key::Tools => smooth_platform::desktop::tools(
@@ -1322,10 +1384,10 @@ impl App {
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
-                let to = self.st.switch.get(self.st.selected).copied();
+                let to = self.st.switch.get(self.st.selected).copied().filter(|&h| self.reveal_target(h));
                 self.end_switch(to.is_none());
                 if let Some(h) = to {
-                    wins::activate(h);
+                    self.bring(h);
                 }
             }
         }
@@ -1342,11 +1404,16 @@ impl App {
     fn native(&mut self, k: VIRTUAL_KEY, shift: bool) {
         let program = match k {
             VK_L => return util::session::lock(),
+            VK_DOWN if wins::goes_to_the_bar(wins::foreground()) => return self.put_away(wins::foreground()),
             VK_UP | VK_DOWN => return wins::resize(wins::foreground(), k == VK_UP),
             VK_S if shift => "ms-screenclip:",
             VK_G => "ms-gamebar:",
             VK_I => "ms-settings:",
             VK_P => "DisplaySwitch.exe",
+            VK_E if smooth_platform::desktop::alone() => {
+                self.close(false);
+                return util::thread("files", smooth_platform::desktop::files);
+            }
             VK_E => "explorer.exe",
             VK_R => {
                 self.close(false);
@@ -1381,10 +1448,19 @@ impl App {
             self.clear_switch();
         }
     }
+    pub fn cancel_overview_grab(&mut self) {
+        if matches!(self.grab, Grab::Workspace | Grab::Press { slot: Slot::Sheet | Slot::Menu, .. } | Grab::Text(_, Slot::Sheet)) {
+            self.let_go();
+            win::capture(None);
+        }
+    }
     pub fn clear_switch(&mut self) {
         self.cancel(Tick::Switcher);
         keys::SWITCHING.store(false, Relaxed);
-        self.overview = false;
+        if self.st.overview.is_some() {
+            self.cancel_overview_grab();
+        }
+        self.st.overview = None;
         self.st.switch.clear();
         self.switch_all.clear();
     }
@@ -1397,12 +1473,7 @@ impl App {
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
-                    wins::close(h);
-                    self.st.wins.retain(|x| x.hwnd != h);
-                    self.st.switch.retain(|x| *x != h);
-                    self.switch_all.retain(|x| *x != h);
-                    self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
-                    self.dirty |= topic::ALL;
+                    self.act(Act::CloseWindow(h), self.keyboard());
                 }
                 return;
             }
@@ -1428,23 +1499,41 @@ impl App {
     fn go_switcher(&mut self, dy: f32) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
-        let Some(here) = s.page.out.spots.get(self.st.selected).map(|s| s.r) else { return };
-        let best = s.page.out.spots.iter().enumerate().filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
+        let windows = s.page.out.spots.iter().filter_map(|s| match s.act {
+            Act::Window(h) => Some((h, s)),
+            _ => None,
+        });
+        let Some(&selected) = self.st.switch.get(self.st.selected) else { return };
+        let Some((_, spot)) = windows.clone().find(|(h, _)| *h == selected) else { return };
+        let here = spot.r;
+        let best = windows.filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
             let d = |r: &Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
             d(&a.1.r).total_cmp(&d(&b.1.r))
         });
-        if let Some((i, _)) = best {
+        let adjacent_page = || {
+            s.page.out.spots.iter().find_map(|s| match s.act {
+                Act::OverviewPage(i) if (i > self.st.selected) == (dy > 0.0) => Some(i),
+                _ => None,
+            })
+        };
+        if let Some(i) = best.and_then(|(h, _)| self.st.switch.iter().position(|&w| w == h)).or_else(adjacent_page) {
             self.st.selected = i;
             self.dirty |= topic::VIEW;
         }
     }
-    fn filter_switcher(&mut self) {
+    pub(crate) fn filter_switcher(&mut self) {
         let q = self.st.draft(Field::Filter).trim().to_string();
         let st = &self.st;
         let fits = |h: &isize| {
+            if q.is_empty() {
+                return true;
+            }
+            if let Some(w) = st.overview.as_ref().and_then(|v| v.away.get(h)) {
+                return smooth_core::search::score(&q, &st.app_name(&w.app)).max(smooth_core::search::score(&q, &w.title)).is_some();
+            }
             let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) else { return false };
             let app = st.owner.get(h).map(|o| st.app_name(o)).unwrap_or_default();
-            q.is_empty() || smooth_core::search::score(&q, &app).max(smooth_core::search::score(&q, &w.title)).is_some()
+            smooth_core::search::score(&q, &app).max(smooth_core::search::score(&q, &w.title)).is_some()
         };
         let v: Vec<isize> = self.switch_all.iter().filter(|h| fits(h)).copied().collect();
         self.st.switch = v;
@@ -1527,6 +1616,14 @@ impl App {
         let side = if ux + 180.0 > s.ctx.w { -90.0 } else { 90.0 };
         self.shown.picker = Some(Panel { what: What::Tip(text), monitor: id, from: rect(ux + side - 20.0, uy + 10.0, 40.0, 20.0) });
         self.dirty |= topic::VIEW;
+    }
+}
+
+// A refreshed tile can still say "Close" or have the same title as its predecessor.
+fn window_target(act: &Act) -> isize {
+    match *act {
+        Act::Window(h) | Act::CloseWindow(h) | Act::Open(What::Menu(Menu::MoveWindow(h, _))) | Act::Workspace(Command::Move(h, _) | Command::MoveNew(h)) => h,
+        _ => 0,
     }
 }
 
