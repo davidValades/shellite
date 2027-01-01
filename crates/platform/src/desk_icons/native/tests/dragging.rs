@@ -218,7 +218,8 @@ fn a_program_and_the_bin_take_the_drop_instead_of_a_place() {
         hold(list, LVN_BEGINDRAG, file, POINT { x: before[file].0 + 20, y: before[file].1 + 20 });
         let allowed = DROPEFFECT_MOVE | DROPEFFECT_COPY | DROPEFFECT_LINK;
         let font = HFONT(list.send(WM_GETFONT, 0, 0) as _);
-        let (ghost, source) = crate::desk_ghost::begin(vec![], false, font, 1.0, || Some(POINT { x: 900, y: 800 }));
+        // The label stays on the real screen, which may be as small as 1024 by 768.
+        let (ghost, source) = crate::desk_ghost::begin(vec![], false, font, 1.0, || Some(POINT { x: 500, y: 400 }));
         for name in ["receiver.exe", "bin.lnk"] {
             let n = row(list, name);
             let at = POINTL { x: before[n].0 + 24, y: before[n].1 + 24 };
@@ -247,7 +248,7 @@ fn a_program_and_the_bin_take_the_drop_instead_of_a_place() {
             let _ = source.GiveFeedback(effect);
             until(|| windows_of_ghost().len() == 1);
             let r = windows_of_ghost()[0];
-            assert_eq!((r.left, r.top), (920, 830));
+            assert_eq!((r.left, r.top), (520, 430));
             assert!(r.right - r.left > 40 && r.bottom - r.top > 15);
             door.DragLeave().unwrap();
             let _ = source.GiveFeedback(DROPEFFECT_NONE);
