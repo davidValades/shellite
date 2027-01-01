@@ -1,3 +1,5 @@
+> ⭐ Si te gusta la idea, una estrella ayuda muchísimo a que más gente lo descubra. ¡Gracias!
+
 <p align="center"><img src="docs/images/logo.png" width="160" alt="El caparazón de un cangrejo sobre dos cristales azules"></p>
 <h1 align="center">Shellite</h1>
 <p align="center">Windows 11 sin Explorer. Escritorio, barra, Inicio y carpetas, en Rust.<br>Y Explorer siempre está a un paso.</p>

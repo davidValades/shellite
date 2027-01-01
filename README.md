@@ -1,3 +1,5 @@
+> ⭐ If you like the idea, a star helps a lot for more people to discover it. Thank you!
+
 <p align="center"><img src="docs/images/logo.png" width="160" alt="The shell of a crab on top of two blue window panes"></p>
 <h1 align="center">Shellite</h1>
 <p align="center">Windows 11 without Explorer. A desktop, a bar, Start and folders, written in Rust.<br>And Explorer is always one step away.</p>
