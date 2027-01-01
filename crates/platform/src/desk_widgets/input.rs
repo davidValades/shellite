@@ -942,7 +942,8 @@ pub(super) unsafe extern "system" fn host(h: HWND, m: u32, w: WPARAM, l: LPARAM,
                 WM_CAPTURECHANGED if a.gesture.is_some() => a.finish(None),
                 WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize && a.gesture.is_some() => a.finish(None),
                 WM_LBUTTONDOWN if a.demo => a.start(0, point(l)),
-                WM_LBUTTONDBLCLK if a.demo => a.toggle(),
+                // The list is hidden along with its icons, so the double click that brings them back comes here.
+                WM_LBUTTONDBLCLK if a.demo || a.data.hidden => a.toggle(),
                 WM_CONTEXTMENU if a.demo => a.context(0, l, h),
                 WM_COMMAND => {
                     let target = HWND(l.0 as _);

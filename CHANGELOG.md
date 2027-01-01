@@ -3,6 +3,11 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.13
+
+- After a double-click on the desktop has hidden the icons, another one brings them back. Until now only the menu of the desktop did.
+- The check that runs at sign-in no longer shows a PowerShell window.
+
 ## 0.3.12
 
 Everything that was made for 0.3.11 is in here. 0.3.11 itself was never published.

@@ -2907,6 +2907,7 @@ impl App {
             util::thread("windows features", move || {
                 // First the version before has to see that this one is well.
                 std::thread::sleep(Duration::from_secs(12));
+                crate::entry::renew_check();
                 if let Err(e) = crate::entry::turn_off_replaced_after_update() {
                     link.send(jobs::Msg::WindowsFeatures(true, Err(e)));
                 }

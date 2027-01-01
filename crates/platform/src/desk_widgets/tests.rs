@@ -99,6 +99,29 @@ fn a_rectangle_does_not_outlive_its_button_or_the_widgets() {
 }
 
 #[test]
+fn a_double_click_brings_hidden_icons_back() {
+    let _turn = desk_select::TURN.lock().unwrap_or_else(|e| e.into_inner());
+    std::thread::spawn(|| unsafe {
+        let desk = CreateDesktopW(&HSTRING::from(format!("ShelliteHidden{}", std::process::id())), None, None, Default::default(), 0x1ff, None).unwrap();
+        SetThreadDesktop(desk).unwrap();
+        let root = CreateWindowExW(Default::default(), w!("STATIC"), None, WS_POPUP | WS_VISIBLE, 0, 0, 800, 600, None, None, None, None).unwrap();
+        let mut app = App::new(HWND::default(), None, false);
+        app.root = root;
+        app.demo = false;
+        app.data.hidden = true;
+        assert!(SetWindowSubclass(root, Some(input::host), SUB, 0).as_bool());
+        APP.set(Some(app));
+        // Windows sends it to the desktop itself, as the list with the icons is hidden.
+        SendMessageW(root, WM_LBUTTONDBLCLK, Some(WPARAM(1)), Some(LPARAM(300 | 300 << 16)));
+        assert_eq!(with(|a| a.data.hidden), Some(false));
+        end(root);
+        DestroyWindow(root).unwrap();
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 #[ignore = "Win32 private desktop, run on its own for process counters"]
 fn private_desktop() {
     let dir = temporary();

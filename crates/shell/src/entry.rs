@@ -39,6 +39,15 @@ fn powershell(script: &str) -> bool {
     let args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script];
     Command::new(exe).args(args).creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0).status().is_ok_and(|s| s.success())
 }
+/// The check at sign-in as this version sets it up. An update brings it to those who have an earlier one.
+pub fn renew_check() {
+    if cfg!(test) || desktop::testing() {
+        return;
+    }
+    if let Some(command) = value().ok().flatten().filter(|v| session::is_ours(v)) {
+        powershell(&session::check_task(TASK, command.trim()));
+    }
+}
 /// Off again. The value first: it is the one that matters.
 pub fn disable() -> windows::core::Result<()> {
     if value()?.is_some_and(|v| session::is_ours(&v)) {

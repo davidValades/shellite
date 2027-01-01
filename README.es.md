@@ -7,7 +7,7 @@
 
 <img src="docs/images/panels-es.jpg" width="100%" alt="Inicio, el panel principal, los ajustes rápidos y la barra de Shellite">
 
-> **Esta página describe la 0.3.12, un experimento.** Lo que puedes descargar está en [Releases](https://github.com/davidValades/shellite/releases).
+> **Esta página describe la 0.3.13, un experimento.** Lo que puedes descargar está en [Releases](https://github.com/davidValades/shellite/releases).
 > De momento lo usa una sola persona a diario. Cuenta con algún fallo.
 > Arranca junto a Explorer. Prescindir de Explorer es un ajuste, y viene apagado.
 > Los programas aún no están firmados ([política de firma](docs/CODE-SIGNING.md), en inglés). Windows Defender ha parado uno mientras ocupaba el sitio de Explorer.
@@ -68,7 +68,7 @@ Al elegir el inicio sin Explorer, Shellite también desactiva la búsqueda y los
 
 Menos es mejor. Todo se midió en un solo ordenador, el de David: es una indicación, no una promesa. Las cifras de días distintos nunca comparten tabla.
 
-**0.3.12: Pendiente.** Se medirá junto con Windows, en la misma sesión.
+**0.3.13: Pendiente.** Se medirá junto con Windows, en la misma sesión.
 
 ### 0.3.8 en lugar de Explorer, en reposo
 

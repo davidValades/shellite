@@ -50,9 +50,10 @@ pub fn check_task(name: &str, command: &str) -> String {
     // Encoded, so that no quotation mark can get lost on the way.
     let bytes: Vec<u8> = look.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let code = base64(&bytes);
+    // Hidden by PowerShell itself, its window is seen first. With Windows Terminal as the default it even stays.
     format!(
         "$ErrorActionPreference = 'Stop'; $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name; \
-         $a = New-ScheduledTaskAction -Execute \"$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {code}'; \
+         $a = New-ScheduledTaskAction -Execute \"$env:SystemRoot\\System32\\conhost.exe\" -Argument ('--headless \"' + $env:SystemRoot + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -EncodedCommand {code}'); \
          $t = New-ScheduledTaskTrigger -AtLogOn -User $me; \
          $p = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited; \
          $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5); \
@@ -393,6 +394,7 @@ mod tests {
         assert_eq!(["", "f", "fo", "foo", "foob"].map(|t| base64(t.as_bytes())), ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg=="]);
         let t = check_task("x", r#""C:\Apps\shellite.exe" --sign-in"#);
         assert!(t.contains("-EncodedCommand UwB0AGEAcgB0AC0AUwBsAGUAZQBwACAAMwAwA") && !t.contains("Remove-ItemProperty"));
+        assert!(t.contains(r"System32\conhost.exe") && t.contains("'--headless "), "no window at every sign-in");
     }
     #[test]
     fn rescue_only_removes_the_registered_command() {

@@ -7,7 +7,7 @@
 
 <img src="docs/images/panels.jpg" width="100%" alt="Start, the home panel, quick settings and the Shellite bar">
 
-> **This page describes 0.3.12, an experiment.** What you can download is under [Releases](https://github.com/davidValades/shellite/releases).
+> **This page describes 0.3.13, an experiment.** What you can download is under [Releases](https://github.com/davidValades/shellite/releases).
 > It is one person's daily computer so far. Expect rough edges.
 > It starts next to Explorer. Doing without Explorer is a switch, and it is off.
 > The programs are not signed yet ([code signing policy](docs/CODE-SIGNING.md)). Windows Defender has stopped one while it took the place of Explorer.
@@ -68,7 +68,7 @@ When you choose to sign in without Explorer, Shellite also turns off Windows Sea
 
 Lower is better. All of it was measured on a single computer, David's: an indication, not a promise. Figures of different days are never in one table.
 
-**0.3.12: Pending.** It will be measured together with Windows, in the same session.
+**0.3.13: Pending.** It will be measured together with Windows, in the same session.
 
 ### 0.3.8 in place of Explorer, at rest
 
