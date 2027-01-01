@@ -773,7 +773,7 @@ mod tests {
         if !crate::away::away("a_document_opens_in_the_program_it_is_from") {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("shellite-own-{}", std::process::id()));
+        let dir = crate::util::long_temp().join(format!("shellite-own-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
         let mut hive = HKEY::default();

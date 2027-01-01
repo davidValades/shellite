@@ -405,7 +405,7 @@ mod tests {
         std::fs::write(path, v).unwrap();
     }
     fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("shellite-jumps-{name}-{}", std::process::id()));
+        let dir = crate::util::long_temp().join(format!("shellite-jumps-{name}-{}", std::process::id()));
         for sub in ["AutomaticDestinations", "CustomDestinations"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }

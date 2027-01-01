@@ -328,8 +328,9 @@ mod tests {
         use windows::core::w;
         unsafe extern "system" fn big(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             unsafe {
+                // More than half of any screen, and never more than all of it.
                 if m == WM_GETMINMAXINFO {
-                    (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 1100, y: 640 };
+                    (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: GetSystemMetrics(SM_CXSCREEN) * 3 / 5, y: GetSystemMetrics(SM_CYSCREEN) * 3 / 5 };
                     return LRESULT(0);
                 }
                 DefWindowProcW(h, m, w, l)
