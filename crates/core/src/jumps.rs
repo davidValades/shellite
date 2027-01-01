@@ -269,7 +269,7 @@ mod tests {
         put(&2u16.to_le_bytes());
         "Ab".encode_utf16().for_each(|c| put(&c.to_le_bytes()));
         put(&2u32.to_le_bytes());
-        for x in [b'x', b'y'] {
+        for x in *b"xy" {
             put(&[7; 16]);
             put(&[2, x, 0]);
         }

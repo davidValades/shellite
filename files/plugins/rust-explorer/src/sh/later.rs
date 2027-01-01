@@ -118,6 +118,8 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
         // Without a desktop of a user (a service) the shell registers nobody.
+        // The machines of GitHub let us register, but have no Explorer that would pass anything on.
+        if std::env::var_os("GITHUB_ACTIONS").is_some() && told.iter().all(|(_, said)| said.is_none()) { return; }
         for (ours, said) in told { if ours > 0 { assert_eq!((ours, said), (1, Some(Some(file.clone())))); } }
     }
 }
