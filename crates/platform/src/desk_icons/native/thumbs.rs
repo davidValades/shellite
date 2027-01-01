@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn a_wide_picture_stands_in_the_middle() {
         let p = framed(Pixels { w: 4, h: 2, bgra: [[1, 2, 3, 0]; 8].concat() }, 4).unwrap();
-        let rows: Vec<_> = p.bgra.chunks_exact(16).map(|r| r[3]).collect();
+        let rows: Vec<_> = p.bgra.as_chunks::<16>().0.iter().map(|r| r[3]).collect();
         assert_eq!((p.w, p.h, rows), (4, 4, vec![0, 255, 255, 0]));
         assert!(framed(Pixels { w: 5, h: 2, bgra: vec![0; 40] }, 4).is_none());
     }

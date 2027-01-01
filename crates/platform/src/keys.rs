@@ -109,6 +109,8 @@ pub fn pick(on: bool) {
 }
 /// The shell has looked at one of them.
 pub fn picked() {
+    // Its new name, `try_update`, is not in the oldest Rust that builds this.
+    #[allow(deprecated)]
     let _ = WAITING.fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(1)));
 }
 
