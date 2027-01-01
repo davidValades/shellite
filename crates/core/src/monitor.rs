@@ -2,6 +2,84 @@
 use crate::basics::Window;
 use std::collections::BTreeMap;
 
+/// Logical dimensions of the standalone Task Manager. The smallest overview
+/// still has space for its four metrics, three rows and the paging controls.
+pub const MIN_WIDTH: f32 = 426.;
+pub const MIN_HEIGHT: f32 = 394.;
+
+pub struct Layout {
+    pub title: crate::Rect,
+    pub tabs: crate::Rect,
+    pub cards: Option<[crate::Rect; 4]>,
+    pub heading: crate::Rect,
+    pub labels: crate::Rect,
+    pub body: crate::Rect,
+    pub footer: crate::Rect,
+    pub row: f32,
+    pub inline_io: bool,
+    pub stacked: bool,
+}
+
+impl Layout {
+    pub fn title_height(height: f32) -> f32 {
+        if height < 546. {
+            40.
+        } else {
+            58.
+        }
+    }
+
+    pub fn new(bounds: crate::Rect, metrics: bool) -> Self {
+        let stacked = bounds.w <= 570.;
+        let inline_io = bounds.w <= 690.;
+        let short = bounds.h < 546.;
+        let mut a = bounds.inset(if inline_io { 14. } else { 20. }, 0.);
+        let title = a.cut_top(Self::title_height(bounds.h));
+        let footer = a.cut_bottom(if short { 34. } else { 52. });
+        let tabs = a.cut_top(if short { 34. } else { 42. });
+        let cards = metrics.then(|| {
+            let gap = if short || stacked { 6. } else { 11. };
+            a.cut_top(if short { 6. } else { 15. });
+            let cols = if stacked { 2 } else { 4 };
+            let width = (a.w + gap) / cols as f32 - gap;
+            let height = match (stacked, short) {
+                (true, true) => 54.,
+                (true, false) => 72.,
+                (false, true) => 85.,
+                (false, false) => 125.,
+            };
+            let band = a.cut_top(if stacked { height * 2. + gap } else { height });
+            std::array::from_fn(|i| crate::rect(band.x + (width + gap) * (i % cols) as f32, band.y + (height + gap) * (i / cols) as f32, width, height))
+        });
+        let heading = a.cut_top(if short { 35. } else { 59. });
+        let labels = a.cut_top(if short { 23. } else { 28. });
+        Self { title, tabs, cards, heading, labels, body: a, footer, row: if short { 36. } else { 45. }, inline_io, stacked }
+    }
+}
+
+#[test]
+fn task_window_fits_while_crossing_each_breakpoint() {
+    for w in [MIN_WIDTH, 570., 571., 690., 691., 900., 1920.] {
+        for h in [MIN_HEIGHT, 545., 546., 710.] {
+            for metrics in [false, true] {
+                let v = Layout::new(crate::rect(0., 0., w, h), metrics);
+                assert!(v.body.h >= 3. * v.row, "{w} x {h}");
+                assert_eq!(v.body.bottom(), v.footer.y);
+                assert_eq!(v.footer.bottom(), h);
+                if let Some(cards) = v.cards {
+                    assert_eq!(cards[0].y == cards[2].y, w > 570.);
+                    for (i, c) in cards.iter().enumerate() {
+                        assert!(c.x >= 0. && c.right() <= w && c.y >= v.tabs.bottom() && c.bottom() <= v.heading.y);
+                        for other in &cards[..i] {
+                            assert!(other.right() <= c.x || other.bottom() <= c.y);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct Id {
     pub pid: u32,

@@ -98,6 +98,8 @@ pub mod g {
     pub const EJECT: char = '\u{F847}';
     pub const USB: char = '\u{E88E}';
     pub const SCREEN: char = '\u{E7F4}';
+    pub const MOUSE: char = '\u{E962}';
+    pub const COMPUTER: char = '\u{E977}';
     pub const PLACE: char = '\u{E707}';
     pub const CAST: char = '\u{EC15}';
     pub const PICKER: char = '\u{EF3C}';
@@ -175,6 +177,41 @@ impl PartialEq for Drawn {
     }
 }
 
+/// A list in the chrome of a page with more lines than there is room for. Every line has a spot, so that the keyboard and a
+/// screen reader get to all of them. Only those in `area` are painted and can be clicked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Side {
+    pub area: Rect,
+    /// Which of the spots are its lines.
+    pub spots: std::ops::Range<usize>,
+    /// The first line that is shown, and how many are.
+    pub top: usize,
+    pub room: usize,
+}
+impl Side {
+    /// The first line to show so that this spot is among them. Nothing if it is already, or belongs to something else.
+    pub fn to_show(&self, spot: usize) -> Option<usize> {
+        let line = self.spots.contains(&spot).then(|| spot - self.spots.start)?;
+        let top = following(self.top, self.room, line);
+        (top != self.top).then_some(top)
+    }
+    /// The first line after turning the wheel.
+    pub fn turned(&self, by: isize) -> usize {
+        self.top.saturating_add_signed(by).min(self.spots.len().saturating_sub(self.room))
+    }
+}
+/// The first of `room` lines that has `line` among them, as near to `top` as possible.
+pub fn following(top: usize, room: usize, line: usize) -> usize {
+    top.min(line).max((line + 1).saturating_sub(room.max(1)))
+}
+/// Where the list beside a page stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SideAt {
+    pub top: usize,
+    /// Go on until the page that is open can be seen.
+    pub follow: bool,
+}
+
 /// Everything a view declares besides what it paints.
 #[derive(Default, Clone)]
 pub struct Out {
@@ -184,6 +221,8 @@ pub struct Out {
     pub metric_frame: Option<Rect>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
+    /// A list of its own beside it, which goes line by line.
+    pub side: Option<Side>,
     pub caret: Option<Rect>,
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
@@ -242,6 +281,7 @@ pub enum Kind {
 
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
+        p.edges.set(st.pal.edges.then_some(st.pal));
         Ui { p, st, c: st.pal, out: Out::default(), ctx, animations: None, layered: false }
     }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {

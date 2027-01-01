@@ -605,7 +605,14 @@ fn recovery(exe: &str, home: &std::path::Path, watch: &PROCESS_INFORMATION, star
 fn display_trial(exe: &str, home: &std::path::Path) {
     use smooth_platform::displays::{pretend, Owner};
     let seen = |what: &str| std::fs::read_to_string(home.join("recovery.log")).unwrap_or_default().matches(what).count();
-    let note = || std::fs::read_dir(home).into_iter().flatten().flatten().any(|f| f.file_name().to_string_lossy().starts_with("display-trial-"));
+    // The lock file stays after the last holder leaves. Only the JSON note means a trial is pending.
+    let note = || {
+        std::fs::read_dir(home).into_iter().flatten().flatten().any(|f| {
+            let name = f.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("display-trial-") && name.ends_with(".json")
+        })
+    };
     let owner = |p: HANDLE| Owner::of(p).expect("owner");
     // With Explorer: `--watch` is what stays of the guard.
     let crash = |of: Option<Owner>| unsafe {

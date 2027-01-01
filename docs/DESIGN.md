@@ -50,6 +50,13 @@ cheapest that still looks like glass) and *solid* (also used when Windows is tol
 The live backdrop shows what is behind the *window*, never the glass below in the same window. So a menu, which opens over panels, has a second
 blur between backdrop and tint that takes care of those (`Glass::over`).
 
+What is selected, and the rectangle that selects, are glass of another kind: a small picture in nine parts, without anything live behind it.
+`files/look/src/glass.rs` makes its pixels. The bar hands them to the compositor, the folders and the icons of the desktop draw them with
+`AlphaBlend`. What touches is one piece: a side that goes on in its neighbour is cut off past the edge, so whoever changes one item repaints
+the ones beside it. The sheets are tuned so that text on them keeps a contrast of 4.5 with any accent, under the rectangle too; a test holds
+that. With a contrast theme the folders draw as before. The shell takes the four colours of the theme
+(`Palette::contrast`), without glass, and `Painter::fill` adds an edge to whatever has the colour of the window.
+
 ## Movement
 
 `motion` describes springs by angular frequency and damping, and keeps an exact model of each one that runs. When a movement is
@@ -91,8 +98,32 @@ waits above their icon.
 New windows are heard of through the hook that is there anyway, and only with an effect chosen (`wins::OPENED`). There is one
 appointment for what comes next (`Tick::Effects`) and none when nothing plays.
 
-A minimised window has to stay hidden until its picture is there, or both would be seen. It is brought back after about 205 ms, and
-after 394 ms with the funnel. Any other action on a window brings it back at once.
+For the same reason nothing may cover a window that can be seen already: glass over it and the window again would be a flash. But every
+opening has its effect, and there are three ways to it.
+
+- Glass that lay over the place before the window came goes on as it was (`Passage::covers`).
+- A window that is there first stays as it is. What comes out of the bar goes in behind it: it is drawn above, like everything of
+  ours, with the window cut out of it (`Stage::beside`, `Passage::slip_behind`). A window that leaves no room between itself and
+  the icon, as a maximised one, has it above, never more than half opaque.
+- Our own file manager can wait, and says so (`platform::arrive` and `arrive.rs` in its `ui`). Its window opens as always, has the
+  keyboard and takes clicks, but is as good as clear: 1 of 255, since clicks fall through a window with nothing to see. The shell
+  hears of it by a message, plays what it plays when a window comes back, and makes the window opaque under the last picture.
+  Without an answer within 120 ms, or 200 ms after the time in the answer, the window does that itself. It looks for a mark on the
+  window of the shell first, so without an effect nothing of this happens.
+
+Only less movement, a game or something else that fills the screen, and windows that are not those of an app go without. Windows tells
+us of apps from the Store by uncovering them, as it does with every window when somebody goes to another desktop. So only a frame of
+the Store that was never seen before counts as new.
+
+A minimised window has to stay hidden until its picture is there, or both would be seen. It is brought back after about 205 ms, after
+390 ms with the funnel. Mist dissolves the picture in place and asks for the window immediately. Any other action on a window brings it back at once.
+
+When it comes back, the window manager throws its picture away, and there is nothing in the window until the program has painted.
+So the last picture is frozen (`FREEZE` in `Thumbs::fly`) and lies above the window for at least 150 ms before it fades. Everything
+on the screen waits for a frame for each frozen picture. That is why the 8 strips of the funnel are live ones, and one frozen picture
+takes their place when they have unfolded. Their sides are slanted, so 8 look like a curve. There were 48 straight ones once.
+
+These pictures are solid even if the window lets something through. They turn solid and clear again within 90 ms.
 
 Somebody may go to another window in that time, and then that one keeps the keyboard. A change of the window in front does not say so:
 Windows makes one by itself when the one in front closes. `Coming::look` wants a click on that very window or the Tab key as well.
@@ -107,9 +138,42 @@ leaves them out, so `thumbs::part` skips them. A test compares the last picture 
 
 The whole of it runs in a test that starts the shell on a private desktop. It needs an empty folder:
 `SMOOTH_HOME=<folder> cargo test -p smooth-shell every_effect -- --ignored`.
+`nothing_flickers` in place of `every_effect` films every effect on such a desktop, with windows that are slow, clear or maximised, and
+looks for holes, flashes and a window manager that stands still. With a folder in `FILM_OUT` it keeps the pictures. Closing hides the
+window as a program that stays in the tray would, so the very same window can open again. Only Halo draws anything on close.
+
+`every_opening` films windows that open at once, soon, late, maximised, translucent, unasked and two in a row, `FILM_ROUNDS` times each.
+It wants to see the effect every time, and no frame in which a window is covered again. With the path of the file manager in
+`FILM_FILES` it opens that instead, with and without one that waits, and says when its window can be used and when it is opaque.
+
+For timings, add `--nocapture` after `--ignored`. Set `FILM_PACE=3` for three rounds without the camera, and `FILM_SCREEN=1` or
+`2` for the first or second screen. It measures the time spent starting the effect, the longest turn of the main loop, and the
+intervals between returns from `DwmFlush` on a separate thread. The two counts estimate how many refresh periods those gaps
+would miss at 60 and 144 Hz. A private desktop does not present to either display. Check actual frame delivery on screen.
 `measure_shell` in the examples of `platform` compares what builds and settings cost at rest.
 It names the thread behind every read and write. Now and then there are some: 23 reads of 90 KB in all by `notifications`, each time
 Windows has written to its own list of them (`notify::listed`). That happens with and without effects.
+
+### Our colours around them
+
+Off at first. `shell/frames.rs` decides which windows get them, `platform/frames.rs` asks Windows for them with `DwmSetWindowAttribute`:
+the colour of the line, round corners, and the colours of the title bar. Nothing enters a program, and no style of a window changes. There are
+no cases for single programs either. [docs/demo/marcos](demo/marcos/README.md) has the table of what works where.
+
+A program that draws its own title bar gets the line and the corners only. Windows does not tell which colours a program has chosen, so one pixel
+of the title bar is looked at before its first change and before every later one. If the colour is somebody else's, it stays. Corners can be
+read, so those a program has chosen stay too. **The line cannot be read. A colour a program has given to its own line is lost**, until it sets it
+again: switching off gives back the one of Windows. The dark title bar and the material behind windows belong to the programs and are left alone.
+
+Games, windows that fill a screen and the apps in `look.frames_except` are left out. A window that takes no mark, such as one of a program that
+runs as administrator, is not touched at all.
+
+It hangs on what is heard anyway: a window came, went, was minimised or got the keyboard, or the colours changed. Only differences are written, each once.
+There is a thread for it while it is on, which waits in between, and none while it is off. The marks are like those of the effects: when Shellite has
+ended without tidying up, the guard, the supervisor or the next start gives the windows back to Windows.
+
+`cargo test -p smooth-shell frames_on_a_private_desktop -- --ignored` runs it with the shell, with `SMOOTH_TEST=1` and an empty `SMOOTH_HOME`.
+`probe_frames` and `probe_halo` in the examples of `platform` are where the table and the delay of a light around windows come from.
 
 ## Painting
 
@@ -218,13 +282,18 @@ goes, and a screenshot that nobody took flies back into the pill.
 Whoever asks Explorer for something waits for its answer. That is what the thread `taskbar` is for: the interface only ever leaves a
 request there and goes on, even if Explorer never answers. On the way out it waits two seconds, and leaves the rest to the guard.
 
-The bar reserves its strip as an ordinary app bar, so maximised windows end above it. A bar that hides by itself reserves nothing.
+The bar reserves just the height of the tallest island and its distance to the screen edge. Maximised windows meet that island
+on either edge, at the scale of each screen. A bar that hides by itself reserves nothing.
 When our tray host forwards an app bar message to Explorer, it re-allocates the shared `APPBARDATA` block for Explorer's process and
 copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes.
 
 Without Explorer, the tray answers app bar requests directly. It packs registered strips in registration order on each monitor,
 after Shellite's own strip. Auto-hide ownership is per edge and monitor. Screen changes, full-screen windows and client removal
 trigger notifications. The taskbar worker records original and requested rectangles in `appbars.json` before changing the work area.
+At takeover, a single bottom inset of 48 logical pixels can still be there from the Windows 11 taskbar, even in an old journal.
+Only when Explorer and its bars are gone can the tray reclaim that exact footprint. An unregistered program that already reserved
+exactly the same area is indistinguishable at handoff. Registered app bars are packed afterwards. This is decided once per screen and process, at the first look without Explorer. Later changes are
+left alone, also when the screens change or Shellite goes back to Explorer.
 The supervisor restores matching edges after a crash. It leaves changed display layouts alone. When the journal cannot be read,
 every present screen gets its whole area back. `appbars.seen` lists those screens, so one that was away, such as the monitor of an
 undocked laptop, is given its whole area once when it returns. Nothing is touched if Explorer owns the desktop by then. Requests to change Shellite's
@@ -260,6 +329,21 @@ Windows keeps it on its screen otherwise. Everything is posted, never sent, so a
 
 The live picture is moved, not registered again, or it would blink with every step of the mouse.
 
+Settings can stay between screens. One overlay holds the surface, including the scroll position, text and focus.
+Each neighbour it reaches shows that surface through a CompositionVisualSurface with its own local backdrop.
+The input windows keep their own regions. A hit on the neighbour is translated through desktop pixels to the
+surface that holds the controls. Menus open on the screen where their anchor is visible.
+
+The surface changes hands only if more of it is on the other screen at both the old size and the new one.
+At a tie it stays where it is. This keeps a change of scale from sending it straight back. A different scale
+requires one new painting, and the same part of the title stays under the pointer. Letting go leaves at least
+120 units of the title within reach. A change to the set or size of the screens centres the page again.
+
+Run the check on a private desktop with an empty `SMOOTH_HOME` and `SMOOTH_TEST=1`:
+`cargo test -p smooth-shell settings_across_a_private_desktop -- --ignored`. For the time to handle the same
+pointer trace and the private bytes of the test process use `--release` and `measure_settings_drag` with
+`--ignored --nocapture`. The latter omits services and uses a quiet interval without input.
+
 ## Halves and quarters
 
 Without Explorer, Win and the arrows are ours. `core/tiles.rs` has the rules: from a half to a quarter and back, over the edge to the screen
@@ -271,7 +355,52 @@ changed its size on its way to a screen with another scale is put right, and one
 
 Windows reports when somebody begins and ends to move a window. In between, and only then, a timer looks at the pointer every 30 ms. An edge
 shows the outline of the place, the first and the last sixth of a side count as corners, and letting go puts the window there. If Windows turns out to have
-done that by itself, the outline is left to Windows from then on. Its own settings for snapping are respected.
+done that by itself, the outline is left to Windows from then on.
+
+### The drop
+
+While a window moves, a small handle hangs from the top of the screen under the pointer. Near the top it opens into five layouts: halves,
+60/40, thirds, 25/50/25 and quarters. `core/zones.rs` has their shapes. Neighbours share the same rounded boundary, so there is neither a gap nor
+an overlap between them. On an upright screen the parts are rows, read from top to bottom. The very edge of the screen still maximises.
+Win+Z opens the same choices for the window in front, for the arrows, Tab, Enter and Escape. A preview dragged out of the bar has them too.
+
+After a window is placed, a list next to each empty part offers the other windows. A part that has a window already is left out.
+Escape, the cross or a click elsewhere ends it. Win+Shift and an arrow put a placed window in the same part of the next screen.
+The same looks as above follow each window on its own, so filling one part does not stop putting the one before right.
+
+It all hangs on the move that Windows reports. Nothing looks at the pointer and no surface exists for it in between.
+
+### Instead of the snapping of Windows
+
+Two sets of outlines would appear otherwise. Where Shellite is the desktop, the settings have one choice for it, `general.snapping`: Shellite,
+Windows or off. Without a choice it is Shellite, or off if the user has turned off snapping in Windows.
+
+| | Our edges, drop and Win+Z | Windows docks what is moved |
+| --- | --- | --- |
+| Shellite | Yes | No |
+| Windows | No | As its own switch says |
+| Off | No | No |
+
+Win and the arrows are ours in all three: the hook takes the keys before Windows gets them, and nobody knows that Windows would act on them
+without Explorer. With "off", only up and down do something. With "Windows", Win+Z goes to Windows. While a window that runs as
+administrator is in front, the hook hears nothing and Windows is on its own.
+
+`platform/arranging.rs` turns off `SPI_SETDOCKMOVING` only, and only for this session. `SPI_SETWINARRANGING` above it stays on, because a
+maximised window would not come loose any more when it is dragged by its title. `SPI_SETDRAGFROMMAXIMIZE` and `SPI_SETSNAPSIZING` are not touched.
+The bar that Windows 11 shows at the top of the screen has no documented switch. Whether it still comes without docking has to be seen.
+
+The supervisor makes an event before it starts the desktop. The desktop sets it before it changes anything, and whoever finds it set turns docking
+on again: the desktop when it ends, the supervisor when it crashed. Without that way back nothing is changed, and ours stays off too.
+If both are ended at once, `arranging.txt` in the data folder identifies the process that turned docking off. The next start, `--restore` and
+the uninstaller restore docking only if the owner is gone, the profile wants it on and Windows confirms it is off. A failed query keeps the
+note for a later attempt. The note covers only `DockMoving`. Recovery leaves `WindowArrangementActive` alone.
+
+What the user wants is read from the profile and not from the session, which may be our own doing. We change the profile only when the user
+turns a switch. "When dragged to an edge" counts for our edges too, not for the drop. Turned while ours is in charge, it goes into the profile and
+Windows still does not dock in this session. To choose "Windows" turns on `SPI_SETWINARRANGING` for good if it was off.
+
+`cargo test -p smooth-shell drop_and_fill_on_a_private_desktop -- --ignored` checks the drop, the keyboard and the list, with `SMOOTH_TEST=1`
+and an empty `SMOOTH_HOME`. It does not change the setting of Windows.
 
 ## Notification-area icons
 
@@ -304,9 +433,18 @@ again forgets its listeners, so every listing registers anew. Folder contents do
 
 `ShellAppRuntime.exe` stays for the whole session. Other programs open Store apps, `ms-*` links and notices without asking Shellite, and Windows refuses those without
 it, so there is no moment at which Shellite could still start it. It also has to come before any other program owns the desktop window.
-At every start it loads the Start menu and the search of Windows. "Turn off Windows search" (`search_policy.rs`) sets the documented policy
-`DisableSearch`, which the host checks before it loads the search. Shellite writes it only on request, through an elevated copy of itself with a fixed option, marks it as its own,
-and never changes one that somebody else has set. Microsoft documents no such switch for the Start menu.
+The Apps page can turn off the Windows Search interface and Widgets together. A single administrator request sets `DisableSearch` to 1
+and `AllowNewsAndInterests` to 0 (`search_policy.rs`). A configured policy is left alone. Each policy is on its own: what Windows refuses for one, or
+somebody else manages, does not hold up the other, and the settings say which one is left. Some Windows guard `AllowNewsAndInterests` against every
+program, administrators included. That is reported and not worked around.
+A mark is written before the policy and then records the last write time of its key. If that no longer fits but the value is still ours, because the key
+was written to or the process died in between, the origin is doubtful: it is only removed after a question that says so. Any other value belongs to
+somebody else and is never removed. The legacy Search mark has no timestamp.
+The same request comes by itself when the user chooses the desktop of Shellite: with the switch in the settings, with `--desktop on` or with
+`--install --desktop`. It comes after the desktop is there, so the answer never holds it up. An update that the user started asks once,
+for those who had this desktop before. Signing in never asks. Somebody who refuses, or takes
+the two back on the Apps page, is not asked again (`windows-parts-kept.txt` in the data folder). Turning them off there forgets that.
+Returning permanently to Explorer or uninstalling offers to restore our changes, and asks about doubtful ones. Crash recovery and Shift never wait for approval.
 
 Phones, players and media servers appear under This PC without a drive. Listing This PC to find them loads 25 DLLs and 1.1 MiB into every window of the
 file manager, so `sh/portable.rs` first asks the Plug and Play manager whether any such device is present at all.
@@ -389,18 +527,39 @@ without anything that was in it, other than what was to be taken off, is put bac
 
 Opening the Settings app wakes up `ShellAppRuntime`, and with it the Start menu and the search of Windows. What is used every day has a page of its own:
 `Page::WINDOWS` in `shell/state.rs`, drawn in `views/control.rs`. `shell/control.rs` has what they know (`Control`) and what they can change (`Ask`).
-Each page reads on a thread when it opens, forgets everything when it closes, and keeps a button that opens the one of Windows. Nothing is read on a timer.
-Only documented interfaces are used. [AJUSTES-WINDOWS.md](AJUSTES-WINDOWS.md) lists them, the links that stay and why, and what has to be tried by hand.
+Each page reads on a thread when it opens, forgets everything when it closes, and keeps a button that opens the one of Windows, except those with
+the screens and for snapping, where nothing is missing. Nothing is read on a timer.
+Documented interfaces come first. Where there is none, as for the scale of a screen or the night light, what Windows says has to make sense before
+anything is offered, what was set is read again, and a format that is not known byte for byte is left alone.
+The mouse, the keyboard, snapping and the aids go through `platform/params.rs`: a value is set, read again, and the earlier one is put back if it did
+not take. An aid somebody may depend on is only switched after a question. `shell/search.rs::PAGES` is the one list of what leads where, for Start
+and for the field above the pages.
+[AJUSTES-WINDOWS.md](AJUSTES-WINDOWS.md) lists the interfaces, the links that stay and why, and what has to be tried by hand.
 
 A change of the screens is on trial for 15 seconds (`core/screens.rs`, `platform/displays.rs`). A thread of its own waits for the answer and puts the
 screens back, so it works even if the panel is gone or the interface hangs. Windows is told to remember the change only once it is confirmed, so a
-restart brings the old one back in any case.
+restart brings the old one back in any case. Two changes are written down by Windows itself at once: HDR, so the note below says what to put back, and
+showing something else on every screen, where a crash leaves them all on.
+
+On the map of the page (`views/control.rs::arrangement`) a screen is dragged as `Moving`. `core/screens.rs` decides where it may lie: always against
+another one, never on top of one, and in line with an edge that is near. Windows closes gaps by its own rules, so none is ever sent.
 
 That thread dies with the process, so a note stays on disk during the trial (`display-trial-<session>.json`), and without a note nothing is changed.
 Whoever watches the process reads it when the process ends and asks Windows for the setup it has written down (`displays::recover`): the guard
 (`shell/guard.rs`) next to Explorer, the supervisor (`shell/alone.rs`) without it. The note names the process by its number and the moment it
 started, so one of another session or from before a restart changes nothing. The guard is not always there: `--try` starts none, and it can fail to
 start or be ended itself. If it is gone and the process dies too, the screens stay as they are until they are set up again or the computer restarts.
+
+While the computer is locked, or somebody asks for an administrator, another desktop has the input and Windows lets nobody else touch the screens
+(error 5). That counts as nothing: the trial and `recover` look once a second whether the desktop is back, without asking for a change, and then go on.
+Any other refusal counts, and ten in a row end it as `Stuck`, with the note still there. `recover` comes back after 2.5 seconds at most, so the guard
+and the supervisor look after the rest, and they wait for it before they end themselves. A lock on `display-trial-<session>.lock` belongs to the one who
+is at it. After Windows accepts a layout the worker adds the active paths to the note with an atomic replacement. That lets the guard
+recognise a later choice even if the desktop locked before the first attempt. If the layout differs from the last one seen, that choice stays.
+
+HDR counts as back only when Windows says so, for which a monitor gets three seconds. Windows remembers HDR for a monitor that is unplugged during its
+trial, so what it had before goes to `display-owed.json` and is set when the screens change or Shellite starts and that monitor is there again. Nobody
+waits for it in between.
 
 An entry of the user that is switched off at startup is moved out of the place Windows looks at and kept whole in the folder `startup` of our data
 (`platform/startup.rs`). It is written there and read back before it is deleted, a list that cannot be read is never replaced, and uninstalling puts
@@ -463,6 +622,20 @@ Every file is written next to the old one and then swapped in, so a power cut le
 The bar menu, Start search, the processor and memory panels and Shellite's Win+X menu launch
 `shellite --tasks`. This opens a separate, resizable window without taking over the desktop.
 Ctrl+Shift+Esc still reaches Windows Task Manager even if Shellite fails.
+
+The manager has its own window icon (resource 2). The bar and switcher use a
+separate picture key for this window so the icon of `shellite.exe` stays intact.
+During an interactive resize Windows dispatches messages in a nested loop.
+Only the standalone manager paints from `WM_SIZE` in that loop. The outer loop
+releases the frame before dispatch, and a nested paint cannot borrow it twice.
+On exit the manager checks for a sample that arrived during the drag. No resize
+timer runs. At narrow widths the four graphs use two rows and the I/O rates move
+below each name. The arrow headings still sort the rates.
+
+Use `--render tasks out.png es compact` to see the smallest layout. Run
+`verify_tasks` with `--measure` after the executable path to compare previous
+builds. It checks four intermediate sizes per drag and reports process CPU
+during resizing and while paused on the private desktop.
 
 Overview groups processes by executable path when the program has a window on the current desktop.
 Closing an application requests a normal close from the windows in the confirmed snapshot. In Processes,

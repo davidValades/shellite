@@ -4,7 +4,9 @@ use std::path::Path;
 
 pub const README: &str = "# Shellite\n\nTu escritorio de Windows 11, en Rust.\n\n## Repositorios\n\n- Explora las ramas\n- Compara dos commits\n- Prepara tus cambios\n\n## Atajos\n\n| Tecla | Acción |\n| --- | --- |\n| D | Dividir la vista |\n| F3 | Siguiente bloque |\n| M | Marcar commit |\n";
 
-pub unsafe fn capture(win: HWND, page: HWND, dir: &Path) {
+pub const README_EN: &str = "# Shellite\n\nYour Windows 11 desktop, in Rust.\n\n## Repositories\n\n- Explore the branches\n- Compare two commits\n- Prepare your changes\n\n## Shortcuts\n\n| Key | Action |\n| --- | --- |\n| D | Split the view |\n| F3 | Next block |\n| M | Mark a commit |\n";
+
+pub unsafe fn capture(win: HWND, page: HWND, dir: &Path, english: bool) {
     unsafe {
         assert_eq!(windows::Win32::UI::HiDpi::GetDpiForWindow(win), 96, "capture at 100% scaling");
         let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
@@ -68,7 +70,8 @@ pub unsafe fn capture(win: HWND, page: HWND, dir: &Path) {
         assert!(IsWindowVisible(edit).as_bool());
         key(9);
         snap("changes");
-        for (i, part) in ["Act", "ual", "izar ", "la ", "guía ", "de ", "Git"].iter().enumerate() {
+        let parts = if english { ["Up", "da", "te ", "the ", "guide ", "to ", "Git"] } else { ["Act", "ual", "izar ", "la ", "guía ", "de ", "Git"] };
+        for (i, part) in parts.iter().enumerate() {
             let s = HSTRING::from(*part);
             SendMessageW(edit, 0x00c2, Some(WPARAM(1)), Some(LPARAM(s.as_ptr() as isize)));
             wait(80);

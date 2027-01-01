@@ -1,7 +1,7 @@
 //! A normal top-level window in its own process. It neither owns the desktop nor installs hooks.
 mod view;
 mod window;
-pub use window::run;
+pub use window::{handle, logo, run};
 
 use crate::ui::g;
 use smooth_compose::Bitmap;
@@ -66,6 +66,7 @@ struct Selection {
 }
 
 struct Manager {
+    logo: Option<Rc<Bitmap>>,
     palette: Palette,
     accent: Color,
     tint: f32,
@@ -94,6 +95,7 @@ struct Manager {
 impl Manager {
     fn new(dark: bool, accent: Color, tint: f32) -> Self {
         Self {
+            logo: logo().map(|p| Bitmap::new(p.w, p.h, p.bgra)),
             palette: Palette::new(dark, accent, tint),
             accent,
             tint,
@@ -164,6 +166,18 @@ impl Manager {
     fn hit(&self, x: f32, y: f32) -> Option<Action> {
         self.spots.iter().rev().find(|s| s.rect.contains(x, y)).map(|s| s.action)
     }
+    fn fit_page(&mut self, page: usize) {
+        self.page = page.max(1);
+        self.offset = self.offset.min(self.rows.len().saturating_sub(self.page));
+        if let Some(Action::Details(id)) = self.focus {
+            if let Some(i) = self.rows.iter().position(|row| row.id == id) {
+                self.offset = self.offset.clamp((i + 1).saturating_sub(self.page), i);
+            } else {
+                self.focus = None;
+            }
+        }
+    }
+
     fn scroll(&mut self, delta: isize) {
         if self.selection.is_none() {
             self.offset = self.offset.saturating_add_signed(delta).min(self.rows.len().saturating_sub(self.page));
@@ -203,6 +217,8 @@ impl Manager {
                 self.rebuild();
                 self.focus = Some(Search)
             }
+            // That of a contrast theme is not ours to change.
+            Theme if self.palette.edges => {}
             Theme => self.palette = Palette::new(!self.palette.dark, self.accent, self.tint),
             Pause => self.paused = !self.paused,
             Details(id) => {
@@ -262,11 +278,14 @@ impl Manager {
 }
 
 /// Fictional measurements for --render only. Never enumerate running programs in a screenshot.
-pub fn render(gfx: &smooth_compose::Gfx, name: &str, out: &str, k: f32, pal: Palette) -> windows::core::Result<()> {
+pub fn render(gfx: &smooth_compose::Gfx, name: &str, out: &str, k: f32, pal: Palette, compact: bool) -> windows::core::Result<()> {
     use smooth_core::basics::Window;
     use smooth_platform::image::{save_png, Pixels};
     use std::time::Duration;
     let mut m = Manager::new(pal.dark, rgb(if pal.dark { 0x998aff } else { 0x7157d8 }), 0.68);
+    if pal.edges {
+        m.palette = pal;
+    }
     m.tab = match name {
         "tasks-performance" => Tab::Performance,
         "tasks-processes" => Tab::Processes,
@@ -315,7 +334,9 @@ pub fn render(gfx: &smooth_compose::Gfx, name: &str, out: &str, k: f32, pal: Pal
     if name == "tasks-detail" {
         m.perform(Action::Details(m.rows[0].id));
     }
-    let (w, h) = ((900. * k) as u32, (710. * k) as u32);
+    let (width, height) = if compact { (smooth_core::monitor::MIN_WIDTH, smooth_core::monitor::MIN_HEIGHT) } else { (900., 710.) };
+    let (w, h) = ((width * k).ceil() as u32, (height * k).ceil() as u32);
+    gfx.shared.cut();
     let bgra = gfx.offscreen(w, h, k, |p| {
         let c = m.palette;
         let a = p.area();
@@ -333,6 +354,22 @@ pub fn render(gfx: &smooth_compose::Gfx, name: &str, out: &str, k: f32, pal: Pal
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shrinking_keeps_the_focused_process_visible() {
+        let mut m = Manager::new(true, rgb(0x9586ff), 0.8);
+        m.rows = (1..=7).map(|pid| Row { id: Id { pid, started: 1 }, ..Row::default() }).collect();
+        let action = Action::Details(m.rows[6].id);
+        m.focus = Some(action);
+        m.fit_page(7);
+        m.fit_page(3);
+        assert_eq!((m.offset, m.focus), (4, Some(action)));
+        m.fit_page(7);
+        assert_eq!(m.offset, 0);
+        m.rows.pop();
+        m.fit_page(3);
+        assert_eq!(m.focus, None);
+    }
+
     #[test]
     fn process_detail_does_not_follow_the_sort_order_or_recycled_pids() {
         let mut m = Manager::new(true, rgb(0x9586ff), 0.8);

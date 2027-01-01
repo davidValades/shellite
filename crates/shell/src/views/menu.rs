@@ -23,7 +23,7 @@ const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
 /// Marks a line that only says something.
 const QUESTION: char = ' ';
-/// Marks the name of a group of lines.
+/// Marks the name of a group of lines, or what else there is to say about a question.
 const TITLE: char = '\u{1}';
 const HEAD: f32 = 26.0;
 /// The pin at the end of a line.
@@ -169,7 +169,14 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
         Menu::Confirm(ask) => {
             let (question, label) = ask.question();
             let first = Item { glyph: QUESTION, label: question, act: Act::None, bad: false, pin: None, icon: None };
-            vec![Some(first), None, bad(g::DELETE, label, Act::Control(ask.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
+            let mut accepted = ask.clone();
+            if let crate::control::Ask::Lock { confirmed, .. } = &mut accepted {
+                *confirmed = true;
+            }
+            let act = Act::Control(accepted);
+            let go = if matches!(ask, crate::control::Ask::Access(_) | crate::control::Ask::Lock { .. }) { i(g::CHECK, label, act) } else { bad(g::DELETE, label, act) };
+            let notes = ask.notes(&st.control).into_iter().map(|label| Some(Item { glyph: TITLE, label, act: Act::None, bad: false, pin: None, icon: None }));
+            [Some(first)].into_iter().chain(notes).chain([None, go, i(g::CLOSE, tr("Cancel"), Act::None)]).collect()
         }
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]

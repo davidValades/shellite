@@ -1,7 +1,7 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
 pub mod clips;
-mod control;
+pub(crate) mod control;
 pub mod emoji;
 pub mod home;
 pub mod menu;
@@ -76,9 +76,11 @@ pub fn title(st: &State, w: &What) -> String {
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
         What::Welcome(_) => smooth_core::APP.into(),
+        What::Arrange(crate::arrange::Pick::Fill(..)) => tr("Fill the empty space").into(),
+        What::Arrange(_) => tr("Arrange windows").into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
-        What::Menu(Menu::Confirm(ask)) => ask.question().0,
+        What::Menu(Menu::Confirm(ask)) => [vec![ask.question().0], ask.notes(&st.control)].concat().join(" "),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::Performance(i) if st.cfg.bar.members(*i).len() == 1 => settings::island_name(*i).into(),
@@ -125,13 +127,13 @@ pub fn topics(st: &State, w: &What) -> u32 {
         What::Weather => WEATHER,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
-        What::Menu(_) => VIEW,
+        What::Menu(_) | What::Arrange(_) => VIEW,
         What::Tip(_) => 0,
         // `SOUND` also stands for the brightness.
-        What::Settings(Page::Sound | Page::Display) => VIEW | SOUND | ICONS,
-        What::Settings(Page::Power) => VIEW | POWER,
+        What::Settings(Page::Sound | Page::Display) => VIEW | EDIT | SOUND | ICONS,
+        What::Settings(Page::Power) => VIEW | EDIT | POWER,
         What::Settings(Page::Time) => VIEW | EDIT | CLOCK,
-        What::Settings(Page::Wallpaper) => VIEW | WALL | ICONS,
+        What::Settings(Page::Wallpaper) => VIEW | EDIT | WALL | ICONS,
         What::Settings(Page::Apps) => VIEW | EDIT | ICONS,
         What::Settings(Page::Network | Page::Bluetooth) => VIEW | NET | EDIT,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
@@ -142,6 +144,7 @@ pub fn topics(st: &State, w: &What) -> u32 {
 /// in Home is in neither: opening it only makes the panel taller, painted in place.
 #[derive(PartialEq)]
 pub enum Key {
+    Arrange,
     Pill(Pill),
     Media(String),
     Shot(u64),
@@ -192,6 +195,7 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Start => Key::Start(st.draft(Field::Search).is_empty()),
         What::Update => Key::Update(std::mem::discriminant(&st.update.stage)),
         What::Settings(p) => Key::Settings(*p),
+        What::Arrange(_) => Key::Arrange,
         w => Key::Other(w.clone()),
     }
 }
@@ -212,6 +216,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Quick(q) => quick::size(st, ctx, *q),
         What::Performance(_) | What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
+        What::Arrange(p) => p.size(st, ctx),
         What::Menu(m) => menu::size(st, sh, ctx, m),
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
@@ -221,7 +226,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
 
 /// Whether one simply takes the place of the other, as colours under a moving pointer do.
 pub fn flows(a: &What, b: &What) -> bool {
-    matches!((a, b), (What::Tip(a), What::Tip(b)) if swatch(a).is_some() && swatch(b).is_some())
+    matches!((a, b), (What::Arrange(_), What::Arrange(_))) || matches!((a, b), (What::Tip(a), What::Tip(b)) if swatch(a).is_some() && swatch(b).is_some())
 }
 /// A tip that names a colour shows it too.
 fn swatch(t: &str) -> Option<smooth_core::color::Color> {
@@ -255,6 +260,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Switcher => switcher::draw(ui),
         What::Quick(q) => quick::draw(ui, *q),
         What::Performance(_) | What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
+        What::Arrange(p) => p.draw(ui),
         What::Menu(m) => menu::draw(ui, m),
         What::Tip(t) => {
             let mut a = ui.p.area();

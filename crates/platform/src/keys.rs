@@ -55,6 +55,7 @@ pub enum Key {
     Snip,
     /// Win and an arrow.
     Snap(Arrow),
+    Arrange,
     /// Win+Shift and an arrow: to the screen on the right, or on the left.
     Throw(bool),
     /// Win+Tab, Win+X and Win+P.
@@ -370,6 +371,7 @@ impl Machine {
                     0x09 if on.alone => Some(Key::Overview),
                     0x58 if on.alone && !self.shift => Some(Key::Tools),
                     0x50 if on.alone && !self.shift => Some(Key::Project),
+                    0x5A if on.alone && !self.shift && crate::tiles::ACTIVE.load(std::sync::atomic::Ordering::Relaxed) => Some(Key::Arrange),
                     0x25 if on.alone && !self.shift => Some(Key::Snap(Arrow::Left)),
                     0x26 if on.alone && !self.shift => Some(Key::Snap(Arrow::Up)),
                     0x27 if on.alone && !self.shift => Some(Key::Snap(Arrow::Right)),
@@ -638,11 +640,65 @@ mod tests {
         assert_eq!(v[2], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
         assert!(v.iter().all(|v| !v.swallow));
     }
+    /// With sticky keys a modifier is let go of before the other key is pressed, and Windows goes on saying that it is held.
+    #[test]
+    fn what_sticky_keys_hold_goes_to_windows() {
+        let up = Held { win: false, alt: false, shift: false, ctrl: false };
+        let tapped = |on: &On, modifier: u16, key: u16, held: Held| {
+            let mut m = Machine::default();
+            [(modifier, true, up), (modifier, false, held), (key, true, held), (key, false, up)].map(|(vk, down, held)| {
+                m.agree(vk, held, 0);
+                m.step(vk, down, on, 0, false)
+            })
+        };
+        for on in [ALL, On { alone: true, ..ALL }] {
+            // Windows gets every one of these keys, so it can put them together itself.
+            for (modifier, key, held) in [
+                (ALT, TAB, Held { alt: true, ..up }),
+                (ALT, VK_F4.0, Held { alt: true, ..up }),
+                (VK_LCONTROL.0, VK_ESCAPE.0, Held { ctrl: true, ..up }),
+                (VK_LCONTROL.0, VK_C.0, Held { ctrl: true, ..up }),
+                (VK_LSHIFT.0, VK_A.0, Held { shift: true, ..up }),
+            ] {
+                assert!(tapped(&on, modifier, key, held).iter().all(|v| *v == Verdict::default()), "{modifier:x} {key:x}");
+            }
+            // Win opens Start as soon as it is let go of, with a key of ours after it. So the settings do not promise that
+            // Win and E work one after the other.
+            let v = tapped(&on, LWIN, VK_E.0, Held { win: true, ..up });
+            assert_eq!(v[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
+            assert!([&v[0], &v[2], &v[3]].into_iter().all(|v| *v == Verdict::default()));
+        }
+    }
     #[test]
     fn windows_shortcuts_stay_with_windows() {
         // Win+E, Win+Shift+S
         for keys in [&[(LWIN, true), (0x45, true), (0x45, false), (LWIN, false)][..], &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)]] {
             assert!(run(&mut Machine::default(), &ALL, keys).iter().all(|v| *v == Verdict::default()));
+        }
+    }
+    #[test]
+    fn win_z_and_arrows_have_only_one_owner() {
+        // ACTIVE is shared with the drag tests. Exercise it in a separate process.
+        if !crate::away::away("win_z_and_arrows_have_only_one_owner") {
+            return;
+        }
+        for active in [false, true, false] {
+            crate::tiles::ACTIVE.store(active, Relaxed);
+            for alone in [false, true] {
+                let on = On { alone, ..ALL };
+                for (vk, key, ours) in [
+                    (VK_Z, Key::Arrange, alone && active),
+                    (VK_LEFT, Key::Snap(Arrow::Left), alone),
+                    (VK_UP, Key::Snap(Arrow::Up), alone),
+                    (VK_RIGHT, Key::Snap(Arrow::Right), alone),
+                    (VK_DOWN, Key::Snap(Arrow::Down), alone),
+                ] {
+                    let v = run(&mut Machine::default(), &on, &[(LWIN, true), (vk.0, true), (vk.0, true), (vk.0, false), (LWIN, false)]);
+                    assert_eq!(v[1].key, ours.then_some(key));
+                    assert!(v[2..].iter().all(|e| e.key.is_none()));
+                    assert!(v[1..4].iter().all(|e| e.swallow == ours));
+                }
+            }
         }
     }
     #[test]

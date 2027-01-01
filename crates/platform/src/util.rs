@@ -243,6 +243,13 @@ pub fn typed_languages() -> Vec<String> {
     let n = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutList(Some(&mut all)) };
     all.iter().take(n.max(0) as usize).map(|k| language_name(k.0 as usize as u16)).collect()
 }
+/// The colours of the contrast theme as `0xrrggbb`, if one is on: window, text, selection and the text on it.
+pub fn contrast() -> Option<[u32; 4]> {
+    use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT};
+    // Kept as 0xbbggrr.
+    let colour = |c| unsafe { GetSysColor(c) }.swap_bytes() >> 8;
+    crate::desk_widgets::high_contrast().then(|| [COLOR_WINDOW, COLOR_WINDOWTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT].map(colour))
+}
 pub fn system_look() -> SystemLook {
     const P: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     unsafe {
@@ -350,13 +357,16 @@ pub fn reveal(path: &str) {
     run("explorer.exe", &format!("/select,\"{path}\""), false);
 }
 
+/// Whether Windows takes input from programs. While some games run it does not.
+pub(crate) fn heard() -> bool {
+    let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
+    unsafe { SendInput(&nothing, size_of::<INPUT>() as i32) == 1 }
+}
 /// Bring a window to the front and give it the keyboard.
 pub fn foreground(w: HWND) {
     unsafe {
-        // Windows grants the right to do so to whoever sent the last input. While some games run it takes no input from
-        // programs; then only the way Alt+Tab goes is open.
-        let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
-        if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 {
+        // Windows grants the right to do so to whoever sent the last input. If it takes none, only the way Alt+Tab goes is open.
+        if heard() {
             let _ = SetForegroundWindow(w);
         } else {
             SwitchToThisWindow(w, true);

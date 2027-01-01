@@ -131,7 +131,22 @@ pub(crate) unsafe fn paint(h: HWND, i: usize) {
         if selected.contains(&k) {
             // while dragging, dim the selection as feedback that it is picked up (for reorder or desktop release)
             let fill = if releasing { desk_icons::argb((body_a / 4).max(1), sel_fill) } else { a_of(sel_fill) };
-            surf.fill_round(RECT { left: x, top: y, right: x + cw, bottom: y + ch }, fill, sc(4));
+            let cell = RECT { left: x, top: y, right: x + cw, bottom: y + ch };
+            if ui::glass::on() {
+                // What touches is one piece, as in the folders: along a line of icons, or down a list.
+                let (before, after) = (k > 0 && selected.contains(&(k - 1)), k + 1 < n && selected.contains(&(k + 1)));
+                let same_line = |o: usize| icon_slot(o, rc.right, sh.scale).1 == y;
+                let joined = if big { ui::glass::Joined { left: before && same_line(k - 1), right: after && same_line(k + 1), ..Default::default() } }
+                    else { ui::glass::Joined { top: before, bottom: after, ..Default::default() } };
+                if let Some(sc_) = Scratch::new(cw, ch) {
+                    let m = sc(1);
+                    let inner = RECT { left: if joined.left { 0 } else { m }, top: if joined.top { 0 } else { m }, right: if joined.right { cw } else { cw - m }, bottom: if joined.bottom { ch } else { ch - m } };
+                    ui::glass::in_group(sc_.dc, inner, c.dark, c.text, joined, if releasing { 0.35 } else { 1.0 });
+                    let px = sc_.pixels();
+                    drop(sc_);
+                    surf.over_premultiplied(&px, cw, ch, x, y);
+                }
+            } else { surf.fill_round(cell, fill, sc(4)); }
         }
         let Some(name) = sh.items.get(k) else { continue };
         let path = item_path(sh, name);
@@ -211,13 +226,22 @@ pub(crate) unsafe fn paint(h: HWND, i: usize) {
     if let Some(m) = marquee {
         let r = RECT { left: m.start.x.min(m.current.x), top: m.start.y.min(m.current.y), right: m.start.x.max(m.current.x), bottom: m.start.y.max(m.current.y) };
         if r.right > r.left && r.bottom > r.top {
-            let edge = sc(1).max(1);
-            surf.fill_round(r, desk_icons::argb((body_a / 5).max(28), c.accent), 0);
-            let stroke = desk_icons::argb(255, c.accent);
-            surf.fill_round(RECT { right: r.right, bottom: r.top + edge, ..r }, stroke, 0);
-            surf.fill_round(RECT { top: r.bottom - edge, ..r }, stroke, 0);
-            surf.fill_round(RECT { right: r.left + edge, ..r }, stroke, 0);
-            surf.fill_round(RECT { left: r.right - edge, ..r }, stroke, 0);
+            let far = ui::glass::lasso_reach();
+            let (sw, sh) = (r.right - r.left + far * 2, r.bottom - r.top + far * 2);
+            if let Some(sc_) = Scratch::new(sw, sh).filter(|_| ui::glass::on()) {
+                ui::glass::lasso(sc_.dc, RECT { left: far, top: far, right: sw - far, bottom: sh - far });
+                let px = sc_.pixels();
+                drop(sc_);
+                surf.over_premultiplied(&px, sw, sh, r.left - far, r.top - far);
+            } else {
+                let edge = sc(1).max(1);
+                surf.fill_round(r, desk_icons::argb((body_a / 5).max(28), c.accent), 0);
+                let stroke = desk_icons::argb(255, c.accent);
+                surf.fill_round(RECT { right: r.right, bottom: r.top + edge, ..r }, stroke, 0);
+                surf.fill_round(RECT { top: r.bottom - edge, ..r }, stroke, 0);
+                surf.fill_round(RECT { right: r.left + edge, ..r }, stroke, 0);
+                surf.fill_round(RECT { left: r.right - edge, ..r }, stroke, 0);
+            }
         }
     }
     surf.premultiply();

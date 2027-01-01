@@ -90,6 +90,34 @@ fn releasing_thumbnails_detaches_only_the_owned_list() {
     }
 }
 
+#[test]
+fn list_recovers_if_the_small_images_were_missing_at_creation() {
+    unsafe {
+        InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
+        let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), LVS_LIST | LVS_OWNERDATA | LVS_SHAREIMAGELISTS, 0, 0, 800, 300, ptr::null_mut(), ptr::null_mut(), GetModuleHandleW(ptr::null()), ptr::null());
+        assert!(!list.is_null());
+        ST.with_borrow_mut(|st| st.main_list = list);
+        put(list, LVM_SETITEMCOUNT, 80, 0);
+        assert_eq!(put(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0), 0);
+        small_columns(list);
+        assert_ne!(put(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0), 0);
+        let mut r = RECT { left: LVIR_ICON as i32, ..std::mem::zeroed() };
+        assert_ne!(put(list, LVM_GETITEMRECT, 0, &mut r as *mut _ as isize), 0);
+        assert!(r.right > r.left);
+        // As wide as asked for in both views, and again after a new row count.
+        for view in [LV_VIEW_LIST, LV_VIEW_SMALLICON, LV_VIEW_LIST] {
+            put(list, LVM_SETVIEW, view as usize, 0);
+            for rows in [80, 60] {
+                put(list, LVM_SETITEMCOUNT, rows, 0);
+                small_columns(list);
+                assert_eq!(put(list, LVM_GETITEMSPACING, 1, 0) & 0xFFFF, ui::sc(232) as isize, "view {view}, {rows} rows");
+            }
+        }
+        ST.with_borrow_mut(|st| st.main_list = ptr::null_mut());
+        DestroyWindow(list);
+    }
+}
+
 /// "Small icons" and "List" stand in columns as wide as Explorer's. The list view goes back to its own guess, which cuts every name after a
 /// few letters, when it gets a new size or row count: `list_sub` calls this again before it paints.
 pub(crate) fn small_columns(list: HWND) {
@@ -99,10 +127,18 @@ pub(crate) fn small_columns(list: HWND) {
     impl Drop for Reset { fn drop(&mut self) { BUSY.set(false); } }
     let view = put(list, LVM_GETVIEW, 0, 0) as u32;
     let wide = ui::sc(232) as isize;
-    let before = put(list, LVM_GETITEMSPACING, 1, 0) & 0xFFFF;
-    if (view != LV_VIEW_SMALLICON && view != LV_VIEW_LIST) || !(1..=0xFFFF).contains(&wide) || before == wide || BUSY.replace(true) { return; }
+    if (view != LV_VIEW_SMALLICON && view != LV_VIEW_LIST) || !(1..=0xFFFF).contains(&wide) || BUSY.replace(true) { return; }
     let _reset = Reset;
-    put(list, LVM_SETCOLUMNWIDTH, usize::MAX, wide); // -1: the columns of this view
+    // The shell can return no image list during startup. Retry at layout, before measuring columns.
+    if put(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0) == 0 {
+        let images = ui::small_icons();
+        if images != 0 { put(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, images); }
+    }
+    let before = put(list, LVM_GETITEMSPACING, 1, 0) & 0xFFFF;
+    if before == wide { return; }
+    // "List" has one column, number 0, and takes no notice of -1, which is how "Small icons" calls its own. It then kept
+    // the width Windows had guessed from the longest name.
+    put(list, LVM_SETCOLUMNWIDTH, if view == LV_VIEW_LIST { 0 } else { usize::MAX }, wide);
     let flags = if view == LV_VIEW_LIST { LVSICF_NOSCROLL } else { 0 };
     if ST.with(|c| c.try_borrow().is_ok_and(|st| st.main_list == list)) {
         put(list, LVM_SETITEMCOUNT, put(list, LVM_GETITEMCOUNT, 0, 0) as usize, flags);

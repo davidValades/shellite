@@ -12,7 +12,9 @@ Hay tres comprobaciones distintas.
 2. **Qué puede volver a abrir Explorer.** Las aplicaciones pueden invocar directamente `explorer.exe /select`. El traspaso de una carpeta a Shellite puede suceder después de que ya haya arrancado otro proceso. Shellite aloja la vista nativa del Panel de control y de las carpetas virtuales. Si el proveedor no admite la navegación o la selección, se conserva la ventana externa. En una prueba de uso diario hay que registrar arranques transitorios además de procesos residentes.
 3. **Qué interfaces proporciona Windows.** La vista de iconos, las extensiones de menú, Ejecutar y los diálogos comunes de archivos pueden existir sin una barra de Explorer. Sustituirlos visualmente requiere trabajo independiente. Las aplicaciones también pueden dibujar sus propios selectores.
 
-**Memoria.** `ShellAppRuntime.exe` no se puede arrancar bajo demanda: otras aplicaciones abren Ajustes, enlaces `ms-*` o avisos sin pasar por Shellite, y sin él Windows los rechaza. Lo que sí se puede quitar es la búsqueda de Windows, que él carga en cada inicio con sus procesos de WebView2. La opción «Desactivar la búsqueda de Windows» usa la directiva documentada [`DisableSearch`](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-search#disablesearch). Está apagada por defecto, pide administrador, afecta a todos los usuarios, también dentro de Explorer, y se aplica en el siguiente inicio de sesión. La búsqueda de Shellite y el índice de Windows siguen funcionando. Falta medir el ahorro en una sesión real.
+**Búsqueda y widgets.** Shellite conserva `ShellAppRuntime.exe` para las aplicaciones de la Store, los enlaces y los avisos. En Ajustes → Windows → Aplicaciones, «Desactivar la búsqueda y los widgets de Windows» solicita permiso de administrador una vez para todas las cuentas. Aplica [DisableSearch](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-search#disablesearch) y [AllowNewsAndInterests](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-newsandinterests#allownewsandinterests) al próximo inicio de sesión. Cada una va por separado: si Windows rechaza la de widgets, o ya la administra otro, la búsqueda se desactiva igualmente y Ajustes dice cuál falta. Algunas versiones de Windows protegen `AllowNewsAndInterests` contra cualquier programa; Shellite no lo rodea. Si otra cosa ha escrito después en la misma clave, Shellite pregunta antes de restaurar. El índice y las funciones de Shellite se conservan. Falta medir el ahorro real.
+
+Al volver de forma permanente a Explorer o al desinstalar se ofrece deshacer los cambios propios. Un rescate por caída o con Mayús nunca pide elevación. Si otra herramienta escribe en la misma clave, incluso en otro valor, Shellite deja la directiva intacta por precaución. Las marcas antiguas de búsqueda carecen de fecha y no permiten detectar que alguien haya vuelto a escribir el mismo valor.
 
 Conviene mantener `explorer.exe` instalado para la recuperación. El objetivo de uso diario es poder iniciar sesión, trabajar y salir sin depender de un Explorer residente. Una sesión de prueba en un escritorio Win32 aparte no demuestra que funcionen el arranque en frío o la recuperación de una cuenta real.
 
@@ -22,7 +24,7 @@ Desde la versión 0.2.7, **Ajustes → General → Windows → Abrir y guardar c
 
 El selector comparte con Archivos los iconos de la barra lateral, la ruta, la búsqueda y la lista. Si activas los iconos en color en el menú **Ver** de Archivos, se aplican al siguiente diálogo. Tras actualizar, Shellite espera a tener la versión correspondiente de Archivos antes de activar el selector. Mientras tanto se puede seguir usando la ventana de Windows.
 
-[Captura en español, tema oscuro](images/guardar-como.png) · [Captura en alemán, tema claro](images/guardar-como-de.png)
+[Captura en español, tema oscuro](images/guardar-como.png) · [Captura en inglés, tema claro](images/save-as.png)
 
 El [selector](../files/plugins/rust-explorer/picker/README.md) reconoce diálogos estándar mediante eventos fuera del proceso. Windows puede mostrarlos brevemente antes de avisar. La selección de carpetas, los programas elevados y los casos que no se reconocen conservan su propia ventana. No se modifican archivos del sistema ni se carga código en el navegador.
 
@@ -67,7 +69,7 @@ La documentación describe el estado técnico y las pruebas; las sub-issues son 
 
 ## Iniciar sesión sin Explorer
 
-`shellite --desktop on` o el ajuste «Iniciar sesión sin Explorer» escriben el valor `Shell` del usuario. No hacen falta permisos de administrador y las demás cuentas no cambian. `crates/shell/src/entry.rs` reúne las vueltas a Explorer:
+`shellite --desktop on` o el ajuste «Iniciar sesión sin Explorer» escriben el valor `Shell` del usuario. Ese cambio no necesita permisos de administrador y no afecta a las demás cuentas. Después, Shellite pide permiso una vez para apagar la búsqueda y los widgets de Windows, que sí afecta a todas. Si se rechaza, no vuelve a pedirlo. `crates/shell/src/entry.rs` reúne las vueltas a Explorer:
 
 - Mayús pulsada al iniciar sesión: Explorer solo esa vez.
 - Dos inicios seguidos en los que el escritorio no llega a durar un minuto: el ajuste se apaga solo.

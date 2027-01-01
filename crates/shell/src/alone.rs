@@ -277,8 +277,16 @@ impl Start {
 
 /// Shell Launcher owns both the startup queue and the configured exit action.
 pub fn watch(mode: Start) -> i32 {
+    let mut screens = vec![];
+    let code = supervise(mode, &mut screens);
+    // Locked before they could be put back. Everything else goes on meanwhile.
+    screens.into_iter().for_each(displays::Pending::wait);
+    code
+}
+fn supervise(mode: Start, screens: &mut Vec<displays::Pending>) -> i32 {
     let sign_in = mode == Start::SignIn;
     let test = desktop::testing();
+    smooth_platform::arranging::recover("snapping-start");
     if sign_in && !desktop::taken() {
         if let Some(reason) = entry::fallback_reason() {
             smooth_platform::desktops::recover_for(reason);
@@ -313,9 +321,11 @@ pub fn watch(mode: Start) -> i32 {
     let mut fresh = false;
     let (reason, exit) = loop {
         let mut owner = None;
+        let mut arranging = None;
         let ended = std::env::current_exe().and_then(|exe| {
             let mut c = Command::new(exe);
             c.arg(SHELL);
+            arranging = smooth_platform::arranging::Undo::prepare(&mut c);
             if fresh {
                 crate::update::first_run(c, sign_in, &mut startup, &mut owner)
             } else {
@@ -330,10 +340,13 @@ pub fn watch(mode: Start) -> i32 {
         });
         // Also runs after process::exit, abort or a crash before App::leave.
         // Do this before either a retry or the handoff to Explorer. The screens come first: without them nobody sees the rest.
-        displays::recover(owner, "desktop-exit", ended.as_ref().ok().copied().flatten().map(|c| c as u32));
+        screens.extend(displays::recover(owner, "desktop-exit", ended.as_ref().ok().copied().flatten().map(|c| c as u32)));
+        drop(arranging);
+        smooth_platform::arranging::recover("snapping-supervisor");
         smooth_platform::taskbar::recover_work_areas();
         smooth_platform::desktops::recover_for("workspace-supervisor");
         smooth_platform::still::recover("effects-supervisor");
+        smooth_platform::frames::recover("frames-supervisor");
         let exit = ended.ok().flatten().map(|c| c as u32);
         let code = exit.unwrap_or(guard::PANIC);
         fresh = code == UPDATED as u32;

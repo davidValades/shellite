@@ -129,7 +129,8 @@ pub(crate) unsafe fn draw_group_heading(dc: HDC, area: RECT, title: &str, folded
 pub(crate) unsafe fn grouped_icons_draw(lp: LPARAM) -> LRESULT {
     let cd = &*(lp as *const NMLVCUSTOMDRAW);
     match cd.nmcd.dwDrawStage {
-        CDDS_PREPAINT => CDRF_NOTIFYPOSTPAINT as isize,
+        CDDS_PREPAINT => glass::begin_grid(cd),
+        CDDS_ITEMPREPAINT => glass::grid_item(cd).unwrap_or(CDRF_DODEFAULT as isize),
         CDDS_POSTPAINT => {
             let (list, dc) = (cd.nmcd.hdr.hwndFrom, cd.nmcd.hdc);
             let hot = HDRHOT.get();
@@ -142,6 +143,8 @@ pub(crate) unsafe fn grouped_icons_draw(lp: LPARAM) -> LRESULT {
             draw_link_arrows(list, dc, cr, false);
             if !desk() && type_badges::on() { type_badges::draw_all(list, dc, cr); }
             checks::draw_all(list, dc);
+            // This comes once for each group too: the box would lie over itself.
+            if cd.dwItemType != LVCDI_GROUP { if let Some(mr) = marquee_rect_for(list) { draw_marquee(dc, cr, mr); } }
             CDRF_DODEFAULT as isize
         }
         _ => CDRF_DODEFAULT as isize,

@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 pub const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar.
-pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
+pub const STRIP: f32 = bar::PILL_H + MARGIN;
 
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
@@ -146,6 +146,20 @@ mod tests {
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
     }
+    #[test]
+    fn reserved_strip_ends_at_the_tallest_island() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        for edge in [Edge::Top, Edge::Bottom] {
+            st.cfg.bar.edge = edge;
+            let row = islands(&st, &sh, &mut ctx, None);
+            let depth = row.iter().map(|(_, r)| if edge == Edge::Top { r.bottom() } else { ctx.h - r.y }).fold(0.0, f32::max);
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                assert_eq!((STRIP * scale).round(), (depth * scale).round());
+            }
+        }
+    }
+
     #[test]
     fn metric_drag_updates_the_bar_before_drop_and_cancel_restores_it() {
         use crate::state::{MetricDrag, MetricEdit};

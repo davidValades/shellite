@@ -3,6 +3,8 @@ use super::*;
 use smooth_core::i18n::tr;
 use smooth_core::icons::{By, Grid, Look, Size, Way};
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Accessibility::NotifyWinEvent;
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 
@@ -20,22 +22,49 @@ pub(super) fn dpi() -> i32 {
     util::monitors().iter().find(|m| m.primary).map_or(96, |m| (m.scale * 96.0).round() as i32)
 }
 
+/// Where everything stands while these are dragged, and the places of those that stay.
+pub(super) struct Standing {
+    now: Vec<(i32, i32)>,
+    moved: Vec<usize>,
+    others: Vec<bool>,
+}
+
+/// A file on its way here.
+pub(super) struct Coming {
+    place: (i32, i32),
+    /// When something was last heard of this drop. All of its files share it.
+    pub(super) heard: Rc<Cell<Instant>>,
+}
+/// A copy that Windows makes on its own does not say when it was stopped. Having brought nothing for so long, it brings nothing more.
+pub(super) const PATIENCE: Duration = Duration::from_secs(60);
+
+fn drop_name(path: &Path) -> Option<String> {
+    path.file_name().map(|f| f.to_string_lossy().to_lowercase())
+}
+
 impl List {
     pub(super) fn points(&self) -> Vec<(i32, i32)> {
         (0..self.entries.borrow().len()).map(|n| self.position(n as _).map(|p| (p.x, p.y)).unwrap_or_default()).collect()
     }
     /// The rows that stand somewhere else now.
-    fn put_all(&self, to: &[(i32, i32)]) -> Vec<usize> {
+    pub(super) fn put_all(&self, to: &[(i32, i32)]) -> Vec<usize> {
         let mut moved = vec![];
         for (n, (now, to)) in self.points().into_iter().zip(to).enumerate() {
             if now != *to {
-                let p = POINT { x: to.0, y: to.1 };
-                self.send(LVM_SETITEMPOSITION32, n as _, &raw const p as isize);
-                unsafe { NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, self.list, OBJID_CLIENT.0, n as i32 + 1) };
+                self.place_at(n, *to);
                 moved.push(n);
             }
         }
         moved
+    }
+    pub(super) fn place_at(&self, n: usize, to: (i32, i32)) {
+        if self.position(n as _).is_ok_and(|p| (p.x, p.y) == to) {
+            return;
+        }
+        self.standing.take();
+        let p = POINT { x: to.0, y: to.1 };
+        self.send(LVM_SETITEMPOSITION32, n as _, &raw const p as isize);
+        unsafe { NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, self.list, OBJID_CLIENT.0, n as i32 + 1) };
     }
 
     /// The size of the pictures and of the places for them has changed.
@@ -97,8 +126,12 @@ impl List {
         self.own.replace(Some(own));
     }
     pub(super) fn lay(&self) {
-        let (cell, px) = (self.cell.get(), self.icon.get().0);
-        self.grid.replace(Grid::new(&self.areas.borrow(), cell, ((cell.0 - px) / 2, (2 * self.dpi.get() + 48) / 96)));
+        self.standing.take();
+        self.grid.replace(Grid::new(&self.areas.borrow(), self.cell.get(), self.inset()));
+    }
+    /// From the corner of a place to that of the picture in it.
+    fn inset(&self) -> (i32, i32) {
+        ((self.cell.get().0 - self.icon.get().0) / 2, (2 * self.dpi.get() + 48) / 96)
     }
     fn lined(&self) -> bool {
         let l = self.look.get();
@@ -107,10 +140,13 @@ impl List {
 
     /// Rows from here on are new. Each goes where it was, where it was dropped, or to the first free place.
     pub(super) fn settle(&self, start: usize) {
-        if crate::desk_widgets::active() || start >= self.entries.borrow().len() {
+        self.forget_overdue();
+        let widgets = crate::desk_widgets::active();
+        if start >= self.entries.borrow().len() || widgets && self.expected.borrow().is_empty() {
             return;
         }
-        let saved = self.work.layouts.lock().unwrap().get(&*self.layout.borrow()).cloned();
+        // Widgets restore their own layout. Only place the files we were just asked to put here.
+        let saved = if widgets { None } else { self.work.layouts.lock().unwrap().get(&*self.layout.borrow()).cloned() };
         let names: Vec<_> = self.places_from(start).into_iter().map(|(n, _)| (n, (-1, -1))).collect();
         let mut known: BTreeMap<usize, (i32, i32)> = saved.iter().flat_map(|s| smooth_core::session::put_back(&names, s, self.size())).map(|(n, p)| (n, self.fit(p.0, p.1))).collect();
         let grid = self.grid.borrow();
@@ -119,11 +155,12 @@ impl List {
         let mut taken: HashSet<_> = to[..start].iter().chain(known.values()).map(|p| grid.nearest(*p)).collect();
         let mut fresh = vec![];
         for (n, (name, _)) in names.iter().enumerate() {
-            let file = Path::new(name).file_name().map(|f| f.to_string_lossy().to_lowercase());
-            if let Some(at) = expected.iter().position(|(e, _)| Some(e) == file.as_ref()) {
-                let p = expected.swap_remove(at).1;
-                known.insert(n, if self.lined() { grid.free(p, &taken) } else { self.fit(p.0, p.1) });
+            if let Some(c) = drop_name(Path::new(name)).and_then(|file| expected.remove(&file)) {
+                c.heard.set(Instant::now());
+                known.insert(n, self.place_new(&grid, c.place, &taken));
                 fresh.push(start + n);
+            } else if widgets {
+                continue;
             }
             let p = known.get(&n).copied().or_else(|| {
                 fresh.push(start + n);
@@ -137,15 +174,77 @@ impl List {
         drop((grid, expected));
         self.put_all(&to);
         // Without an arrangement to add to, it is not certain that there is none.
-        if !fresh.is_empty() && saved.is_some() {
+        if widgets && !fresh.is_empty() {
+            crate::desk_widgets::dropped(fresh.iter().map(|n| names[*n - start].0.clone()));
+        } else if !fresh.is_empty() && saved.is_some() {
             self.keep(&fresh);
         }
     }
-    /// These files are about to arrive here.
-    pub(crate) fn expect(&self, files: &[PathBuf], at: POINT) {
+    /// Where something goes that arrives here.
+    fn place_new(&self, grid: &Grid, p: (i32, i32), taken: &HashSet<(i32, i32)>) -> (i32, i32) {
+        if self.lined() || taken.contains(&grid.nearest(p)) {
+            grid.free(p, taken)
+        } else {
+            self.fit(p.0, p.1)
+        }
+    }
+    /// Nothing is dragged any more.
+    pub(crate) fn forget_standing(&self) {
+        self.standing.take();
+    }
+    fn dropped_at(&self, at: POINT) -> (i32, i32) {
         let half = self.icon.get().0 / 2;
-        let one = |p: &PathBuf| p.file_name().map(|n| (n.to_string_lossy().to_lowercase(), (at.x - half, at.y - half)));
-        self.expected.replace(files.iter().filter_map(one).collect());
+        (at.x - half, at.y - half)
+    }
+    /// So many that are not here yet are dropped here: where `settle` is going to put them.
+    pub(crate) fn arriving(&self, count: usize, at: POINT) -> Vec<(i32, i32)> {
+        let (grid, mut all) = (self.grid.borrow(), self.points());
+        let old = all.len();
+        let mut taken: HashSet<_> = all.iter().map(|p| grid.nearest(*p)).collect();
+        for _ in 0..count {
+            let p = self.place_new(&grid, self.dropped_at(at), &taken);
+            taken.insert(grid.nearest(p));
+            all.push(p);
+        }
+        if self.look.get().auto && !crate::desk_widgets::active() {
+            all = grid.close(&all);
+        }
+        all.split_off(old.min(all.len()))
+    }
+    /// These places, as they are shown while something is dragged.
+    pub(crate) fn shown(&self, places: Vec<(i32, i32)>, onto: bool) -> crate::desk_landing::Landing {
+        let inset = self.inset();
+        let mut origin = POINT::default();
+        unsafe {
+            let _ = ClientToScreen(self.list, &mut origin);
+            let desktop = util::id(GetAncestor(self.list, GA_ROOT));
+            let places = places.into_iter().map(|p| (p.0 - inset.0 + origin.x, p.1 - inset.1 + origin.y)).collect();
+            crate::desk_landing::Landing { places, size: self.cell.get(), onto, desktop }
+        }
+    }
+    /// An arrival and an unrelated deletion in one refresh are not a rename.
+    pub(super) fn expects(&self, key: &str) -> bool {
+        self.forget_overdue();
+        drop_name(Path::new(key)).is_some_and(|file| self.expected.borrow().contains_key(&file))
+    }
+    /// Several drops can precede one refresh. Only a second drop of the same name replaces its place.
+    pub(crate) fn expect(&self, files: &[PathBuf], at: POINT) {
+        self.forget_overdue();
+        let (place, heard) = (self.dropped_at(at), Rc::new(Cell::new(Instant::now())));
+        self.expected.borrow_mut().extend(files.iter().filter_map(|f| Some((drop_name(f)?, Coming { place, heard: heard.clone() }))));
+    }
+    /// This drop is over, done or not. What is not in the folder by now was stopped, skipped or went wrong.
+    pub(crate) fn expect_no_more(&self, files: &[PathBuf], dir: &Path) {
+        let mut expected = self.expected.borrow_mut();
+        for f in files {
+            let there = f.file_name().is_some_and(|n| dir.join(n).symlink_metadata().is_ok());
+            if let Some(name) = drop_name(f).filter(|_| !there) {
+                expected.remove(&name);
+            }
+        }
+    }
+    fn forget_overdue(&self) {
+        self.expected.borrow_mut().retain(|_, c| c.heard.get().elapsed() < PATIENCE);
     }
 
     pub(super) fn close_gaps(&self) {
@@ -166,27 +265,37 @@ impl List {
         self.put_all(&to);
         self.keep(&rows);
     }
-    /// `true` when the grid has decided where they go.
-    pub(super) fn drop_lined(&self, from: POINT, to: POINT) -> bool {
+    /// Where they stand once what is selected has been dragged from here to there: each row that may have another place then. This
+    /// is shown while it is dragged, and done when it is dropped.
+    pub(super) fn landing(&self, moved: &[usize], from: POINT, to: POINT) -> Vec<(usize, (i32, i32))> {
+        let by = (to.x - from.x, to.y - from.y);
         if !self.lined() {
-            return false;
+            let one = |n: usize| self.position(n as _).ok().map(|p| (n, self.fit(p.x + by.0, p.y + by.1)));
+            return moved.iter().copied().filter_map(one).collect();
         }
-        let (moved, now) = (self.selected().collect::<Vec<_>>(), self.points());
-        let half = self.icon.get().0 / 2;
-        if from != to {
-            let to = {
-                let grid = self.grid.borrow();
-                if self.look.get().auto {
-                    grid.inserted(&now, &moved, (to.x - half, to.y - half))
-                } else {
-                    grid.dropped(&now, &moved, (to.x - from.x, to.y - from.y))
-                }
-            };
-            if to.len() == now.len() {
-                self.put_all(&to);
+        let grid = self.grid.borrow();
+        let mut standing = self.standing.borrow_mut();
+        let s = match &mut *standing {
+            Some(s) if s.moved == moved => s,
+            old => {
+                let now = self.points();
+                old.insert(Standing { others: grid.others(&now, moved), now, moved: moved.to_vec() })
             }
-        }
-        true
+        };
+        let out = if from == to {
+            vec![]
+        } else if self.look.get().auto {
+            grid.inserted(&s.now, &s.moved, self.dropped_at(to))
+        } else {
+            grid.dropped_among(&s.now, &s.moved, by, s.others.clone())
+        };
+        (if out.len() == s.now.len() { out } else { s.now.clone() }).into_iter().enumerate().collect()
+    }
+    /// The same for those that are dragged.
+    pub(crate) fn landing_of_selected(&self, from: POINT, to: POINT) -> Vec<(i32, i32)> {
+        let moved: Vec<usize> = self.selected().collect();
+        // Both are in the order of the rows.
+        self.landing(&moved, from, to).into_iter().filter(|(n, _)| moved.binary_search(n).is_ok()).map(|(_, p)| p).collect()
     }
     pub(super) fn step(&self, way: Way) {
         let moved: Vec<_> = self.selected().collect();

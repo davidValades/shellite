@@ -1,7 +1,7 @@
 //! A small vocabulary for drawing interface: rounded boxes, text, icons, rings, charts.
 //! All coordinates are device-independent pixels.
 use crate::gfx::Gfx;
-use smooth_shapes::color::Color;
+use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -283,6 +283,9 @@ pub struct Painter<'a> {
     /// What can be seen of the area; anything outside is not worth drawing.
     seen: Rect,
     clips: Vec<Rect>,
+    /// With a contrast theme: what has the colour of the window gets an edge in that of the text, and what is only tinted
+    /// one in that of the selection.
+    pub edges: std::cell::Cell<Option<Palette>>,
 }
 
 fn c(v: Color) -> D2D1_COLOR_F {
@@ -301,7 +304,7 @@ impl<'a> Painter<'a> {
             dc.SetTransform(&base);
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         }
-        Self { dc, gfx, base, scale, size, seen: rect(0.0, 0.0, size.0, size.1), clips: vec![] }
+        Self { dc, gfx, base, scale, size, seen: rect(0.0, 0.0, size.0, size.1), clips: vec![], edges: Default::default() }
     }
     pub fn shared(&self) -> &'a Shared {
         &self.gfx.shared
@@ -330,6 +333,13 @@ impl<'a> Painter<'a> {
         let q = radius.min(a.w / 2.0).min(a.h / 2.0);
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b) }
+        }
+        let edge = self.edges.get().and_then(|p| {
+            let tinted = col.a < 1.0 && col.alpha(1.0) == p.accent;
+            (col == p.solid).then_some(p.text).or(tinted.then_some(p.accent))
+        });
+        if let Some(edge) = edge.filter(|_| a.w > 3.0 && a.h > 3.0) {
+            self.stroke(a, q, 1.0, edge);
         }
     }
     pub fn fill_gradient(&self, a: Rect, radius: f32, stops: &[(f32, Color)], horizontal: bool) {

@@ -79,6 +79,29 @@ pub(crate) unsafe fn grid_view(h: HWND) -> bool {
     ST.with(|c| c.try_borrow().ok().is_some_and(|s| !s.grouped_icons && s.thumbs && s.main_list == h))
 }
 
+/// True when the list is the icon view with date or type headings.
+pub(crate) unsafe fn grouped_view(h: HWND) -> bool {
+    ST.with(|c| c.try_borrow().ok().is_some_and(|s| s.grouped_icons && s.glist == h))
+}
+
+/// To the grouped list, from itself: it has let go of the mouse, and the box can be ours.
+pub(crate) const BOX_HERE: u32 = WM_APP + 0x542;
+thread_local!(pub(crate) static PRESSED: Cell<Option<POINT>> = const { Cell::new(None) });
+
+/// `LVN_MARQUEEBEGIN`: that list would draw a box of its own, in the blue of Windows. True: it must not.
+pub(crate) unsafe fn takes_box(list: HWND) -> bool {
+    // It is in the middle of handling the press, and would take the mouse back.
+    glass::on() && grouped_view(list) && PRESSED.get().is_some() && PostMessageW(list, BOX_HERE, 0, 0) != 0
+}
+pub(crate) unsafe fn box_here(list: HWND) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
+    let Some(from) = PRESSED.take() else { return };
+    if GetKeyState(VK_LBUTTON as i32) >= 0 { return; } // let go before this came
+    start_margin_drag(list, from);
+    let mut pt: POINT = std::mem::zeroed();
+    if GetCursorPos(&mut pt) != 0 { ScreenToClient(list, &mut pt); move_margin_drag(list, pt); }
+}
+
 /// The visible card of a detail row; the space around it is a margin.
 pub(crate) fn card_rect(item: RECT, right: i32) -> RECT {
     rc(sc(CARD_X), item.top + sc(compact::cur().card_top), right - sc(CARD_X), item.bottom - sc(compact::cur().card_bottom))
@@ -125,10 +148,16 @@ pub(crate) fn marquee_active(h: HWND) -> bool {
     MARQUEE.with_borrow(|m| m.as_ref().is_some_and(|m| m.hwnd == h))
 }
 
-pub(crate) unsafe fn invalidate_marquee(h: HWND, r: RECT) {
+/// `r`: everything the box covers or has covered. `still`: what it covers now as before.
+pub(crate) unsafe fn invalidate_marquee(h: HWND, r: RECT, still: RECT) {
     if (r.right > r.left || r.bottom > r.top) && r.right >= r.left && r.bottom >= r.top {
-        let d = RECT { left: r.left - 2, top: r.top - 2, right: r.right + 2, bottom: r.bottom + 2 };
-        InvalidateRect(h, &d, 0);
+        let pad = glass::lasso_reach();
+        let d = RECT { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
+        // The plain middle of the old and the new box is the same: only what is around it has changed.
+        let hole = rc(still.left + pad, still.top + pad, still.right - pad, still.bottom - pad);
+        if hole.right > hole.left && hole.bottom > hole.top {
+            for side in [rc(d.left, d.top, d.right, hole.top), rc(d.left, hole.bottom, d.right, d.bottom), rc(d.left, hole.top, hole.left, hole.bottom), rc(hole.right, hole.top, d.right, hole.bottom)] { InvalidateRect(h, &side, 0); }
+        } else { InvalidateRect(h, &d, 0); }
         // the strip left of the list belongs to the main window: repaint the part of the box that lies in it
         let parent = GetParent(h);
         if !parent.is_null() {
@@ -137,11 +166,8 @@ pub(crate) unsafe fn invalidate_marquee(h: HWND, r: RECT) {
             let mut m = r;
             MapWindowPoints(h, parent, &mut m as *mut RECT as *mut POINT, 2);
             let strip = rc(o.x - sc(LIST_MARGIN), m.top, o.x, m.bottom);
-            let inter = rc(m.left.max(strip.left), m.top.max(strip.top), m.right.min(strip.right), m.bottom.min(strip.bottom));
-            if inter.right > inter.left && inter.bottom > inter.top {
-                let ir = RECT { left: inter.left - 2, top: inter.top - 2, right: inter.right + 2, bottom: inter.bottom + 2 };
-                InvalidateRect(parent, &ir, 0);
-            }
+            let inter = rc((m.left - pad).max(strip.left), m.top - pad, (m.right + pad).min(strip.right), m.bottom + pad);
+            if inter.right > inter.left { InvalidateRect(parent, &inter, 0); }
         }
     }
 }
@@ -149,7 +175,7 @@ pub(crate) unsafe fn invalidate_marquee(h: HWND, r: RECT) {
 /// Starts a marquee drag from a margin of the details list. The press clears the old selection (Ctrl keeps and adds to
 /// it), takes the mouse so the drag stays on the list, and lets the moves select the rows the box crosses.
 pub unsafe fn start_margin_drag(list: HWND, pt: POINT) {
-    if !(custom_rows(list) || grid_view(list)) || marquee_active(list) { return; }
+    if !(custom_rows(list) || grid_view(list) || grouped_view(list)) || marquee_active(list) { return; }
     SetFocus(list);
     SetCapture(list);
     let ctrl = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL as i32) < 0;
@@ -177,7 +203,7 @@ pub unsafe fn start_margin_drag(list: HWND, pt: POINT) {
         if custom_rows(list) { for u in old { redraw_row(list, u as isize); } }
     }
     let hot = ROWHOT.replace(-1);
-    if hot >= 0 && custom_rows(list) { redraw_row(list, hot); }
+    glass::redraw_item(list, hot);
     MARQUEE.with_borrow_mut(|m| *m = Some(Marquee { hwnd: list, start: pt, cur: pt, base: selected, applied }));
 }
 
@@ -208,6 +234,15 @@ pub(crate) unsafe fn move_margin_drag(h: HWND, pt: POINT) {
                 let card = grid_card_rect(r);
                 wanted[i] = card.right > new_r.left && card.left < new_r.right && card.bottom > new_r.top && card.top < new_r.bottom;
             }
+        }
+    } else if n > 0 && grouped_view(h) {
+        // A group that is folded has no icons on the screen, whatever places the list remembers for them.
+        let folded: Vec<usize> = icon_heading_bands(h).into_iter().filter(|(_, _, folded)| *folded).map(|(b, ..)| b).collect();
+        let shown = ST.with_borrow(|s| s.rows.iter().map(|r| !folded.contains(&(r.grp as usize))).collect::<Vec<_>>());
+        for (i, want) in wanted.iter_mut().enumerate().filter(|(i, _)| shown.get(*i).is_some_and(|s| *s)) {
+            let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+            if SendMessageW(h, LVM_GETITEMRECT, i, &mut r as *mut _ as isize) == 0 { continue; }
+            *want = r.right > new_r.left && r.left < new_r.right && r.bottom > new_r.top && r.top + sc(GROUP_HEAD_PAD) < new_r.bottom;
         }
     } else if n > 0 {
         let (left, right) = (sc(CARD_X), fitted::rows_right(h, cr.right) - sc(CARD_X));
@@ -254,7 +289,8 @@ pub(crate) unsafe fn move_margin_drag(h: HWND, pt: POINT) {
             dirty = rc(dirty.left.min(new_r.left), dirty.top.min(new_r.top), dirty.right.max(new_r.right), dirty.bottom.max(new_r.bottom));
         }
     }
-    invalidate_marquee(h, dirty);
+    let still = rc(old_r.left.max(new_r.left), old_r.top.max(new_r.top), old_r.right.min(new_r.right), old_r.bottom.min(new_r.bottom));
+    invalidate_marquee(h, dirty, still);
 }
 
 /// Ends the margin drag: applies the last point, removes the box and releases the mouse capture.
@@ -262,18 +298,20 @@ pub(crate) unsafe fn finish_margin_drag(h: HWND, release: bool, pt: Option<POINT
     if !marquee_active(h) { return; }
     if let Some(p) = pt { move_margin_drag(h, p); }
     if let Some(m) = MARQUEE.with_borrow_mut(|m| m.take()) {
-        if m.hwnd == h { invalidate_marquee(h, norm_rect(m.start, m.cur)); }
+        if m.hwnd == h { invalidate_marquee(h, norm_rect(m.start, m.cur), RECT::default()); }
     }
     if release && GetCapture() == h { ReleaseCapture(); }
 }
 
-/// Paints the drag box above the list: a translucent accent fill (the rows stay visible) and a crisp 1 px border,
-/// clipped to `clip`.
+/// Paints the drag box above the list, clipped to `clip`: the glass of the desktop's. Without glass a translucent accent fill
+/// (the rows stay visible) and a crisp 1 px border.
 pub(crate) unsafe fn draw_marquee(dc: HDC, clip: RECT, mut mr: RECT) {
     if mr.right == mr.left && mr.bottom > mr.top { mr.right += 1; } else if mr.bottom == mr.top && mr.right > mr.left { mr.bottom += 1; }
-    if mr.right <= mr.left || mr.bottom <= mr.top || mr.right <= clip.left || mr.left >= clip.right || mr.bottom <= clip.top || mr.top >= clip.bottom { return; }
+    let far = if glass::on() { glass::lasso_reach() } else { 0 }; // its shadow
+    if mr.right <= mr.left || mr.bottom <= mr.top || mr.right + far <= clip.left || mr.left - far >= clip.right || mr.bottom + far <= clip.top || mr.top - far >= clip.bottom { return; }
     let saved = SaveDC(dc);
     IntersectClipRect(dc, clip.left, clip.top, clip.right, clip.bottom);
+    if far > 0 { glass::lasso(dc, mr); RestoreDC(dc, saved); return; }
     let (w, h) = (mr.right - mr.left, mr.bottom - mr.top);
     struct PixelDc(Cell<(isize, isize, u32)>);
     impl Drop for PixelDc { fn drop(&mut self) { let (d, b, _) = self.0.get(); unsafe {

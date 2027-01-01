@@ -158,7 +158,7 @@ impl Grid {
     /// Close the gaps without changing the order.
     pub fn close(&self, now: &[Point]) -> Vec<Point> {
         let mut order: Vec<usize> = (0..now.len()).collect();
-        order.sort_by_key(|i| self.index(now[*i]));
+        order.sort_by_cached_key(|i| self.index(now[*i]));
         self.seat(&order)
     }
     /// One after the other, in this order.
@@ -171,19 +171,37 @@ impl Grid {
     }
     /// These are dropped so much further. Nobody is pushed away for it.
     pub fn dropped(&self, now: &[Point], moved: &[usize], by: Point) -> Vec<Point> {
+        self.dropped_among(now, moved, by, self.others(now, moved))
+    }
+    /// For each place, whether one of those that stay has it. It is the same wherever the others are dropped.
+    pub fn others(&self, now: &[Point], moved: &[usize]) -> Vec<bool> {
+        let mut taken = vec![false; self.cells.len()];
+        let moved: HashSet<usize> = moved.iter().copied().collect();
+        for i in (0..now.len()).filter(|i| !moved.contains(i)).filter_map(|i| self.index(now[i])) {
+            taken[i] = true;
+        }
+        taken
+    }
+    /// `dropped`, when `others` is known. It is asked for at every movement of the pointer.
+    pub fn dropped_among(&self, now: &[Point], moved: &[usize], by: Point, mut taken: Vec<bool>) -> Vec<Point> {
         let mut out = now.to_vec();
-        let mut taken: HashSet<Point> = (0..now.len()).filter(|i| !moved.contains(i)).map(|i| self.nearest(now[i])).collect();
         for i in moved {
-            let Some(p) = now.get(*i) else { continue };
-            out[*i] = self.free((p.0 + by.0, p.1 + by.1), &taken);
-            taken.insert(out[*i]);
+            let Some(p) = now.get(*i).map(|p| (p.0 + by.0, p.1 + by.1)) else { continue };
+            let free = (0..self.cells.len()).filter(|c| !taken[*c]).min_by_key(|c| far(self.cells[*c], p));
+            out[*i] = match free.or_else(|| self.index(p)) {
+                Some(c) => {
+                    taken[c] = true;
+                    self.cells[c]
+                }
+                None => p,
+            };
         }
         out
     }
     /// The same without gaps: they go in between where they are dropped.
     pub fn inserted(&self, now: &[Point], moved: &[usize], at: Point) -> Vec<Point> {
         let mut order: Vec<usize> = (0..now.len()).collect();
-        order.sort_by_key(|i| self.index(now[*i]));
+        order.sort_by_cached_key(|i| self.index(now[*i]));
         let (mine, mut others): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|i| moved.contains(i));
         let to = self.index(at).unwrap_or(0).min(others.len());
         others.splice(to..to, mine);
@@ -262,6 +280,24 @@ mod tests {
         assert_eq!(g.dropped(&full, &[3], (0, 0)), full);
         assert_eq!(g.inserted(&g.row(4), &[0], (10, 202)), [(10, 202), (10, 2), (10, 102), (10, 302)]);
         assert_eq!(g.inserted(&g.row(3), &[1], (460, 302)), [(10, 2), (10, 202), (10, 102)], "far away: at the end");
+    }
+    #[test]
+    fn what_is_dropped_takes_the_nearest_free_places_in_turn() {
+        let g = grid();
+        for count in [3, 9, 16, 18] {
+            let now = g.row(count);
+            for by in (-4..8).flat_map(|x| (-4..8).map(move |y| (x * 47, y * 39))) {
+                let moved: &[usize] = if count == 3 { &[1, 2] } else { &[1, 2, count - 1] };
+                let (mut out, mut taken) = (now.clone(), HashSet::new());
+                taken.extend((0..count).filter(|i| !moved.contains(i)).map(|i| now[i]));
+                for &i in moved {
+                    out[i] = g.free((now[i].0 + by.0, now[i].1 + by.1), &taken);
+                    taken.insert(out[i]);
+                }
+                assert_eq!(g.dropped(&now, moved, by), out, "{count} by {by:?}");
+            }
+        }
+        assert_eq!(Grid::default().dropped(&[(1, 2)], &[0], (3, 4)), [(4, 6)], "no screen");
     }
     #[test]
     fn a_step_changes_places_and_ends_at_the_edge() {

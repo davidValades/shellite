@@ -1,4 +1,4 @@
-use super::*; use super::label::{ensure_label, mark_surface_dirty, request_render}; use super::render::{render_core};
+use super::*; use super::label::{ensure_label, mark_surface_dirty, request_render}; use super::render::{marquee_reach, render_core};
 use std::mem::size_of;
 use crate::{desk, put, ui};
 use crate::wm::WM_DESK_RENDER;
@@ -247,7 +247,7 @@ pub(super) unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, 
         WM_MOUSEMOVE => {
             let step = STATE.with_borrow_mut(|s| s.marquee.as_mut().map(|(st, cur)| { let old = norm_rect(*st, *cur); *cur = pt; (old, norm_rect(*st, pt), s.marquee_base.clone()) }));
             if let Some((old_r, new_r, base)) = step {
-                let d = rect_union(rect_union(rect_inflate(old_r, 3), rect_inflate(new_r, 3)), apply_item_sel(h, |it| rects_intersect(new_r, it.tile) || base.contains(&it.idx), true));
+                let d = rect_union(rect_union(rect_inflate(old_r, marquee_reach()), rect_inflate(new_r, marquee_reach())), apply_item_sel(h, |it| rects_intersect(new_r, it.tile) || base.contains(&it.idx), true));
                 render_core(h, Some(d), None);
                 return 0;
             }
@@ -276,7 +276,7 @@ pub(super) unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, 
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
             if let Some((a, b)) = STATE.with_borrow_mut(|s| { s.marquee_base.clear(); s.marquee.take() }) {
                 if m == WM_LBUTTONUP && GetCapture() == h { ReleaseCapture(); }
-                render_core(h, Some(rect_inflate(norm_rect(a, b), 4)), None);
+                render_core(h, Some(rect_inflate(norm_rect(a, b), marquee_reach())), None);
                 return 0;
             }
             let r = DefSubclassProc(h, m, wp, lp); request_render(h); return r;
@@ -284,7 +284,7 @@ pub(super) unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, 
         WM_KEYDOWN if wp == VK_ESCAPE as usize => {
             if let Some((a, b)) = STATE.with_borrow_mut(|s| { s.marquee_base.clear(); s.marquee.take() }) {
                 if GetCapture() == h { ReleaseCapture(); }
-                render_core(h, Some(rect_inflate(norm_rect(a, b), 4)), None);
+                render_core(h, Some(rect_inflate(norm_rect(a, b), marquee_reach())), None);
                 return 0;
             }
         }

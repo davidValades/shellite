@@ -88,6 +88,17 @@ unsafe fn edges(h: HWND, size: SIZE) -> Option<(i32, i32)> {
     }
 }
 
+/// How opaque a program made its whole window, 0 to 1. The picture of it is opaque all the same.
+pub fn solid(h: isize) -> f32 {
+    let (mut alpha, mut how) = (255u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+    let asked = unsafe { GetLayeredWindowAttributes(HWND(h as _), None, Some(&mut alpha), Some(&mut how)) };
+    if asked.is_ok() && how.contains(LWA_ALPHA) {
+        alpha as f32 / 255.0
+    } else {
+        1.0
+    }
+}
+
 pub struct Thumbs {
     win: HWND,
     tree: Option<Tree>,
@@ -132,6 +143,12 @@ fn settled(tree_valid: bool, wanted: &[(isize, Rect)], list: &[(isize, Rect)]) -
 }
 
 impl Thumbs {
+    /// Creating the first DirectComposition device can outlast an entire opening.
+    pub fn prepare(&mut self) {
+        if self.tree.is_none() {
+            let _ = self.tree();
+        }
+    }
     pub fn new(win: isize) -> Thumbs {
         Thumbs { win: HWND(win as _), tree: None, shown: vec![], wanted: vec![] }
     }
@@ -224,9 +241,13 @@ impl Thumbs {
         }
     }
     /// Let the picture of a window move across ours, in `rows` strips that may go their own ways. `pose` says where a
-    /// strip is after so many seconds, for a picture of this size. Outside `clip` nothing of it is seen. It stays where
-    /// it ends until `land`. `None` if the window has no picture, or Windows no longer has what this is made of.
-    pub fn fly(&mut self, source: isize, radius: f32, clip: Rect, rows: usize, secs: f32, pose: impl Fn((f32, f32), usize, f32) -> Pose) -> Option<Flying> {
+    /// strip is after so many seconds, for a picture of this size, and `opacity` how much of the picture is seen then. Outside
+    /// `clip` nothing of it is. It stays where it ends until `land`. `None` if the window has no picture, or Windows no
+    /// longer has what this is made of. Every strip is a picture of its own for the window manager, which makes all of them
+    /// again when the window is minimised or comes back: with 48 of them that took a tenth of a second. Only a whole picture
+    /// stays as it is then, see `FREEZE`, and not if it is to be `live`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fly(&mut self, source: isize, radius: f32, clip: Rect, rows: usize, live: bool, secs: f32, opacity: impl Fn(f32) -> f32, pose: impl Fn((f32, f32), usize, f32) -> Pose) -> Option<Flying> {
         let make = shared()?;
         let win = self.win;
         let t = self.tree()?;
@@ -246,8 +267,13 @@ impl Thumbs {
                 all.SetClip2(&D2D_RECT_F { left: clip.x, top: clip.y, right: clip.right(), bottom: clip.bottom() })?;
                 let whole = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
                 const ENABLE_3D: u32 = 0x400_0000;
+                // Not in the documentation either. When a window comes back, the window manager throws its picture away, and
+                // there is none until the program has painted. One that is frozen stays. But everything on the screen waits for
+                // a frame for each of them, so strips go without.
+                const FREEZE: u32 = 0x10_0000;
+                let freeze = if rows == 1 && !live { FREEZE } else { 0 };
                 let p = DWM_THUMBNAIL_PROPERTIES {
-                    dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,
+                    dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D | freeze,
                     rcDestination: whole,
                     rcSource: part(src, size),
                     opacity: 255,
@@ -262,7 +288,7 @@ impl Thumbs {
                         return Err(E_FAIL.into());
                     }
                     let v: IDCompositionVisual2 = IUnknown::from_raw(v).cast()?;
-                    let page = t.dev.CreateVisual()?;
+                    let mut page = t.dev.CreateVisual()?;
                     page.AddVisual(&v, false, None)?;
                     if rows == 1 {
                         page.SetClip(&rounded(&t.dev, (w, h), radius)?)?;
@@ -271,23 +297,40 @@ impl Thumbs {
                         let (top, bottom) = (h * i as f32 / rows as f32, h * (i + 1) as f32 / rows as f32 + 1.0);
                         page.SetClip2(&D2D_RECT_F { left: 0.0, top, right: w, bottom: bottom.min(h) })?;
                     }
-                    let m = t.dev.CreateMatrixTransform()?;
+                    let (top, bottom) = (h * i as f32 / rows as f32, h * (i + 1) as f32 / rows as f32);
                     let at = |t: f32| pose((w, h), i, t);
-                    let element = |row: i32, column: i32, f: &dyn Fn(f32) -> f32| match along(&t.dev, f, secs)? {
-                        Along::Still(x) => m.SetMatrixElement2(row, column, x),
-                        Along::Moves(a) => m.SetMatrixElement(row, column, &a),
-                    };
-                    element(0, 0, &|t| at(t).scale.0)?;
-                    element(1, 1, &|t| at(t).scale.1)?;
-                    element(2, 0, &|t| at(t).x)?;
-                    element(2, 1, &|t| at(t).y)?;
-                    page.SetTransform(&m)?;
-                    if let Along::Moves(a) = along(&t.dev, &|t| at(t).opacity, secs)? {
-                        let g = t.dev.CreateEffectGroup()?;
-                        g.SetOpacity(&a)?;
-                        page.SetEffect(&g)?;
+                    if rows == 1 {
+                        let m = t.dev.CreateMatrixTransform()?;
+                        let element = |row: i32, column: i32, f: &dyn Fn(f32) -> f32| match along(&t.dev, f, secs)? {
+                            Along::Still(x) => m.SetMatrixElement2(row, column, x),
+                            Along::Moves(a) => m.SetMatrixElement(row, column, &a),
+                        };
+                        element(0, 0, &|t| at(t).top.width() / w)?;
+                        element(1, 1, &|t| (at(t).bottom.y - at(t).top.y) / h)?;
+                        element(2, 0, &|t| at(t).top.left)?;
+                        element(2, 1, &|t| at(t).top.y)?;
+                        page.SetTransform(&m)?;
+                    } else {
+                        let m = t.dev.CreateMatrixTransform3D()?;
+                        for (n, (row, column)) in TAPER.into_iter().enumerate() {
+                            match along(&t.dev, &|t| at(t).taper(w, top, bottom)[n], secs)? {
+                                Along::Still(x) => m.SetMatrixElement2(row, column, x)?,
+                                Along::Moves(a) => m.SetMatrixElement(row, column, &a)?,
+                            }
+                        }
+                        // The clip of a visual counts after such an effect, so the two are on different ones.
+                        let outer = t.dev.CreateVisual()?;
+                        outer.AddVisual(&page, false, None)?;
+                        outer.SetEffect(&m)?;
+                        page = outer;
                     }
                     all.AddVisual(&page, false, None)?;
+                }
+                // All of it at once. Where strips overlap it would be seen twice otherwise.
+                if let Along::Moves(a) = along(&t.dev, &opacity, secs)? {
+                    let g = t.dev.CreateEffectGroup()?;
+                    g.SetOpacity(&a)?;
+                    all.SetEffect(&g)?;
                 }
                 t.host.AddVisual(&all, false, None)?;
                 t.dev.Commit()?;
@@ -387,13 +430,37 @@ impl Pic {
     }
 }
 
-/// Where a moving picture is, as a whole or one strip of it.
+/// The upper or lower edge of a picture that moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Edge {
+    pub y: f32,
+    pub left: f32,
+    pub right: f32,
+}
+impl Edge {
+    fn width(&self) -> f32 {
+        (self.right - self.left).max(0.5)
+    }
+}
+/// Where a moving picture is, as a whole or one strip of it. A strip may be narrower at one end.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
-    pub x: f32,
-    pub y: f32,
-    pub scale: (f32, f32),
-    pub opacity: f32,
+    pub top: Edge,
+    pub bottom: Edge,
+}
+/// The elements of a matrix in space that `Pose::taper` gives. All others stay as they are.
+const TAPER: [(i32, i32); 6] = [(1, 0), (1, 1), (1, 3), (3, 0), (3, 1), (3, 3)];
+impl Pose {
+    /// What takes the rows from `a` to `b` of a picture this wide to this place. Everything is as far away as it is narrow, so the
+    /// sides are straight, and strips next to each other meet all along their edge.
+    fn taper(&self, w: f32, a: f32, b: f32) -> [f32; 6] {
+        let (p, q) = (self.top, self.bottom);
+        let (far, near) = (w / p.width(), w / q.width());
+        // A line through the values at both ends: how steep it is, and where it begins.
+        let line = |x: f32, y: f32| ((y - x) / (b - a), x - a * (y - x) / (b - a));
+        let ((xs, x0), (ys, y0), (ws, w0)) = (line(p.left * far, q.left * near), line(p.y * far, q.y * near), line(far, near));
+        [xs, ys, ws, x0, y0, w0]
+    }
 }
 
 /// The picture of a window on its way. `Thumbs::land` takes it off the screen.
@@ -465,6 +532,17 @@ impl Drop for Thumbs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_strip_reaches_its_corners() {
+        let p = Pose { top: Edge { y: 300.0, left: 120.0, right: 920.0 }, bottom: Edge { y: 380.0, left: 400.0, right: 700.0 } };
+        let (w, a, b) = (1000.0, 200.0, 300.0);
+        let [xs, ys, ws, x0, y0, w0] = p.taper(w, a, b);
+        let to = |x: f32, y: f32| ((x + y * xs + x0) / (y * ws + w0), (y * ys + y0) / (y * ws + w0));
+        for ((x, y), (u, v)) in [((0.0, a), (120.0, 300.0)), ((w, a), (920.0, 300.0)), ((0.0, b), (400.0, 380.0)), ((w, b), (700.0, 380.0)), ((w / 2.0, a), (520.0, 300.0))] {
+            let (p, q) = to(x, y);
+            assert!((p - u).abs() < 0.01 && (q - v).abs() < 0.01, "{p} {q}");
+        }
+    }
 
     #[test]
     fn commit_failure_rebuilds_once_then_falls_back_to_plain() {

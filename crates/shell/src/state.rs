@@ -424,6 +424,7 @@ pub enum What {
     Windows(String),
     /// One of them, taken from there by the pointer.
     Carried(isize),
+    Arrange(crate::arrange::Pick),
     Menu(Menu),
     Tip(String),
     Settings(Page),
@@ -485,13 +486,23 @@ pub enum Page {
     Power,
     Startup,
     Apps,
+    /// The picture and the colours of Windows, and the lock screen.
     Wallpaper,
     Time,
+    /// The mouse, the touchpad and the keyboard.
+    Input,
+    /// Windows at the edges of a screen.
+    Snap,
+    Access,
+    /// What this computer is.
+    System,
 }
 impl Page {
     pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
-    /// The pages that stand in for those of Windows.
-    pub const WINDOWS: [Page; 9] = [Page::Display, Page::Sound, Page::Network, Page::Bluetooth, Page::Power, Page::Startup, Page::Apps, Page::Wallpaper, Page::Time];
+    /// The pages that stand in for those of Windows, in the order they are listed: what is used most at the top of each
+    /// group, and what the computer is at the end.
+    pub const WINDOWS: [Page; 13] =
+        [Page::Display, Page::Sound, Page::Network, Page::Bluetooth, Page::Input, Page::Wallpaper, Page::Snap, Page::Access, Page::Apps, Page::Startup, Page::Power, Page::Time, Page::System];
     /// The page of Windows this one stands in for.
     pub fn url(self) -> Option<&'static str> {
         Some(match self {
@@ -504,15 +515,12 @@ impl Page {
             Page::Apps => "ms-settings:appsfeatures",
             Page::Wallpaper => "ms-settings:personalization-background",
             Page::Time => "ms-settings:dateandtime",
+            Page::Input => "ms-settings:mousetouchpad",
+            Page::Snap => "ms-settings:multitasking",
+            Page::Access => "ms-settings:easeofaccess",
+            Page::System => "ms-settings:about",
             _ => return None,
         })
-    }
-    /// Our own page for a link to Windows settings.
-    pub fn of(url: &str) -> Option<Page> {
-        match url {
-            "ms-settings:network-wifi" => Some(Page::Network),
-            _ => Page::WINDOWS.into_iter().find(|p| p.url() == Some(url)),
-        }
     }
 }
 
@@ -531,6 +539,10 @@ pub enum Field {
     Agenda,
     Timer,
     WifiPassword,
+    /// Where a screen lies: its monitor.
+    Place(isize),
+    /// The hours of the night light.
+    Night,
     /// The number a Bluetooth device wants.
     Pin,
     Town,
@@ -538,6 +550,8 @@ pub enum Field {
     Calendar,
     /// A file or address with limits.
     Limits,
+    /// The search in the settings.
+    Pages,
     Name,
     Font,
     Filter,
@@ -588,6 +602,7 @@ pub enum Claude {
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
+    PlaceWindow(crate::arrange::Choice),
     None,
     Open(What),
     Toggle(What),
@@ -669,6 +684,8 @@ pub enum Act {
     Connect(String, bool),
     Disconnect,
     Output(String),
+    /// Listen with this one.
+    Microphone(String),
     Mixer,
     Mute,
     MuteInput,
@@ -687,6 +704,8 @@ pub enum Act {
     Url(String),
     /// A panel of the classic Control Panel, which does not wake the Settings app.
     Classic(&'static str),
+    /// A program that comes with Windows.
+    Tool(&'static str),
     /// Change something in Windows.
     Control(Ask),
     Reveal(String),
@@ -707,7 +726,7 @@ pub enum Act {
     PawnIO,
     TemperatureService(bool),
     /// Turn the search of Windows itself off for the whole computer, or on again.
-    WindowsSearch(bool),
+    WindowsFeatures(bool),
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -881,6 +900,8 @@ pub struct DesktopDrag {
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
+    /// The colours of a contrast theme, while one is on.
+    pub contrast: Option<[u32; 4]>,
     pub pal: Palette,
     /// Taken from the wallpaper.
     pub accent: Color,
@@ -891,6 +912,7 @@ pub struct State {
     pub apps: Vec<os::apps::App>,
     pub known_games: HashSet<String>,
     pub wins: Vec<os::wins::Win>,
+    pub task_manager: Option<isize>,
     /// Window → app id.
     pub owner: HashMap<isize, String>,
     pub names: HashMap<String, String>,
@@ -932,8 +954,8 @@ pub struct State {
     pub graphics: VecDeque<f32>,
     pub gpu_temperatures: VecDeque<f32>,
     pub service_installed: bool,
-    /// `None`: the policy is set by somebody else.
-    pub search_off: Option<bool>,
+    pub features: os::search_policy::Choice,
+    pub features_busy: bool,
     pub pawn_installed: bool,
     pub pawn_busy: bool,
     pub pawn: Option<std::sync::mpsc::SyncSender<()>>,
@@ -968,6 +990,8 @@ pub struct State {
     pub update: Update,
     /// What the pages that stand in for Windows settings have read.
     pub control: Control,
+    /// The list of pages in the settings.
+    pub side: crate::ui::SideAt,
     /// Another size or place for a screen, until somebody confirms it. It outlives the page: changing a screen can
     /// close every panel.
     pub trial: Option<Trial>,
@@ -1013,6 +1037,18 @@ pub struct State {
 }
 
 impl State {
+    /// Whether anything has to be drawn anew for how Windows looks now.
+    pub fn windows_looks(&mut self, look: os::util::SystemLook, contrast: Option<[u32; 4]>) -> bool {
+        let before = (std::mem::replace(&mut self.look, look), std::mem::replace(&mut self.contrast, contrast));
+        before != (look, contrast)
+    }
+    /// A contrast theme goes before every colour chosen here.
+    pub fn dress(&mut self, dark: bool, accent: Color) {
+        self.pal = match self.contrast {
+            Some(c) => Palette::contrast(c.map(smooth_core::color::rgb)),
+            None => Palette::new(dark, accent, self.cfg.look.tint),
+        };
+    }
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
@@ -1020,12 +1056,14 @@ impl State {
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
             look,
+            contrast: None,
             accent,
             now,
             user: String::new(),
             apps: vec![],
             known_games: HashSet::new(),
             wins: vec![],
+            task_manager: None,
             owner: Default::default(),
             names: Default::default(),
             active: 0,
@@ -1062,7 +1100,8 @@ impl State {
             graphics: Default::default(),
             gpu_temperatures: Default::default(),
             service_installed: os::thermal_service::installed(),
-            search_off: os::search_policy::off(),
+            features: Default::default(),
+            features_busy: false,
             pawn_installed: os::pawnio::installed(),
             pawn_busy: false,
             pawn: None,
@@ -1092,6 +1131,7 @@ impl State {
             github: vec![],
             update: Update::default(),
             control: Control::default(),
+            side: Default::default(),
             trial: None,
             wallpaper: None,
             wallpapers: vec![],
@@ -1184,6 +1224,14 @@ impl State {
         let kept = |id: &u64| self.stash.get(*id).is_some_and(|i| i.pinned);
         self.clips.iter().position(|id| !kept(id)).filter(|_| self.draft(Field::Clips).trim().is_empty()).unwrap_or(0)
     }
+    pub fn window_icon(&self, hwnd: isize, app: String) -> String {
+        if self.task_manager == Some(hwnd) {
+            crate::icons::TASKS.to_string()
+        } else {
+            app
+        }
+    }
+
     /// The picture for an app or file, or nothing yet; a missing one is asked for.
     pub fn icon(&self, key: &str) -> Option<Rc<Bitmap>> {
         let icons = self.icons.borrow();
@@ -1380,6 +1428,25 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_contrast_theme_is_followed_as_it_comes_changes_and_goes() {
+        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Config::default(), look);
+        let accent = smooth_core::color::rgb(0xff0000);
+        st.dress(true, accent);
+        let usual = st.pal;
+        assert!(!st.windows_looks(look, None), "nothing changed, nothing to draw");
+        // Two contrast themes can have everything else in common.
+        for c in [[0x202020, 0xffffff, 0x8ee3f0, 0x263b50], [0x000000, 0xffff00, 0x00ff00, 0x000000]] {
+            assert!(st.windows_looks(look, Some(c)) && !st.windows_looks(look, Some(c)));
+            st.dress(true, accent);
+            assert!(st.pal.edges);
+            assert_eq!([st.pal.solid, st.pal.text, st.pal.accent], [c[0], c[1], c[2]].map(smooth_core::color::rgb));
+        }
+        assert!(st.windows_looks(look, None));
+        st.dress(true, accent);
+        assert!(st.pal == usual);
+    }
     #[test]
     fn a_late_sample_cannot_change_a_new_list_or_a_result() {
         use smooth_core::basics::{Program, Targets};

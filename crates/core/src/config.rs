@@ -17,6 +17,10 @@ macro_rules! choice {
 
 choice!(Edge { Bottom, Top });
 choice!(
+    /// Who puts windows to the edges of a screen.
+    Snapping { Shellite, Windows, Off }
+);
+choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
     /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
     AppsOn { Everywhere, MainAndOwn, Own }
@@ -187,6 +191,8 @@ pub struct General {
     pub statistics: bool,
     pub performance_reports: bool,
     pub error_reports: bool,
+    /// Who puts windows to the edges where Shellite is the desktop. Nothing: nobody has chosen yet.
+    pub snapping: Option<Snapping>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -207,6 +213,9 @@ pub struct Look {
     pub window_effect: WindowEffect,
     /// Also when Shellite minimises a window or brings it back.
     pub effect_minimise: bool,
+    /// Our line and colours around the windows of other programs, except around those of these apps.
+    pub window_frames: bool,
+    pub frames_except: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -477,6 +486,7 @@ impl Default for General {
             statistics: false,
             performance_reports: false,
             error_reports: false,
+            snapping: None,
         }
     }
 }
@@ -495,6 +505,8 @@ impl Default for Look {
             album_colour: true,
             window_effect: WindowEffect::None,
             effect_minimise: true,
+            window_frames: false,
+            frames_except: vec![],
         }
     }
 }
@@ -684,6 +696,14 @@ mod tests {
         assert!(!old.look.marquee && old.look.animated_icons);
         assert!(Config::default().look.animated_icons);
         assert!(!Config::parse("[look]\nanimated_icons = false").look.animated_icons);
+    }
+
+    #[test]
+    fn windows_keep_their_frames_until_someone_chooses() {
+        assert!(!Config::parse("[look]\nmarquee = false").look.window_frames);
+        let mut c = Config::default();
+        (c.look.window_frames, c.look.frames_except) = (true, vec!["Some.App".into()]);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).look, c.look);
     }
 
     #[test]

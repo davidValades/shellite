@@ -143,9 +143,39 @@ pub struct Palette {
     pub good: Color,
     pub warn: Color,
     pub bad: Color,
+    /// With a contrast theme every surface has an edge, since all of them have the colour of the window.
+    pub edges: bool,
 }
 
 impl Palette {
+    /// The colours of a contrast theme: those of a window and its text, and of what is selected and its text. They are
+    /// chosen by whoever needs them, so nothing is mixed or faded, and a colour alone never says anything.
+    pub fn contrast([window, text, chosen, on_chosen]: [Color; 4]) -> Self {
+        // Themes of one's own can have a selection that hardly differs from the window.
+        let (accent, on_accent) = if chosen.contrast(window) >= 3.0 { (chosen, on_chosen) } else { (text, window) };
+        Self {
+            dark: window.luminance() < 0.5,
+            text,
+            dim: text,
+            faint: text,
+            card: window,
+            track: window,
+            well: window,
+            raised: window,
+            // It lies above the text.
+            glow: accent.alpha(0.22),
+            line: text,
+            accent,
+            on_accent,
+            tint: (window, window),
+            solid: window,
+            rim: text,
+            good: text,
+            warn: text,
+            bad: text,
+            edges: true,
+        }
+    }
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.3, 0.95);
@@ -172,6 +202,7 @@ impl Palette {
                 good: rgb(0x4ade80),
                 warn: rgb(0xfbbf24),
                 bad: rgb(0xf87171),
+                edges: false,
             }
         } else {
             // White glass needs more body than black, or a dark wallpaper makes it look dirty.
@@ -200,15 +231,27 @@ impl Palette {
                 good: rgb(0x16a34a),
                 warn: rgb(0xb45309),
                 bad: rgb(0xdc2626),
+                edges: false,
             }
         }
+    }
+    /// Around the windows of other programs: the line of the one in front, that of the others, the title bar and its text.
+    pub fn frames(&self) -> [Color; 4] {
+        let title = self.solid.mix(self.accent, 0.10);
+        let mut text = self.text;
+        let end = if self.dark { Color::WHITE } else { Color::BLACK };
+        while text.contrast(title) < 4.5 && text != end {
+            text = if text.contrast(end) < 1.05 { end } else { text.mix(end, 0.2) };
+        }
+        [self.accent, self.solid.mix(self.text, 0.22), title, text]
     }
     /// These colours for the folder windows, which paint everything opaque: what is glass here lies on the plain
     /// background there. `tint` is that of the settings, none without transparency; see `folder_opacity`.
     pub fn folders(&self, tint: Option<f32>) -> String {
         let on = |c: Color| self.solid.mix(c.alpha(1.0), c.a);
+        let active = if self.edges { self.accent.alpha(0.35) } else { self.track };
         let mut out = format!("light={}\nopacity={}\n", u8::from(!self.dark), tint.map_or(100, folder_opacity));
-        for (name, c) in [("bg", self.solid), ("line", on(self.line)), ("hover", on(self.glow)), ("active", on(self.track)), ("accent", self.accent), ("text", self.text), ("dim", on(self.dim))] {
+        for (name, c) in [("bg", self.solid), ("line", on(self.line)), ("hover", on(self.glow)), ("active", on(active)), ("accent", self.accent), ("text", self.text), ("dim", on(self.dim))] {
             out += &format!("{name}={}\n", c.hex().trim_start_matches('#'));
         }
         out
@@ -223,6 +266,18 @@ fn folder_opacity(tint: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn titles_of_other_windows_can_be_read_with_any_accent() {
+        for hue in 0..36 {
+            for (s, l) in [(0., 0.), (0., 1.), (1., 0.2), (1., 0.5), (0.8, 0.9)] {
+                for dark in [true, false] {
+                    let [active, other, title, text] = Palette::new(dark, Color::from_hsl(hue as f32 / 36., s, l), 0.62).frames();
+                    assert!(text.contrast(title) >= 4.5, "{hue} {s} {l} {dark}");
+                    assert!([active, other, title, text].iter().all(|c| c.a == 1.0));
+                }
+            }
+        }
+    }
     #[test]
     fn folder_windows_get_readable_colours_in_both_themes() {
         for (dark, accent) in [(true, 0xd76689), (true, 0x7aa2f7), (false, 0xfbbf24), (false, 0x10ff80)] {
@@ -276,5 +331,30 @@ mod tests {
                 assert!(p.on_accent.contrast(p.accent) > 3.0, "hue {h} dark {dark}: {}", p.on_accent.contrast(p.accent));
             }
         }
+    }
+
+    #[test]
+    fn a_contrast_theme_keeps_its_own_colours() {
+        // Aquatic, Desert, Dusk, Night sky, and one whose selection looks like its window.
+        let themes = [
+            [0x202020, 0xffffff, 0x8ee3f0, 0x263b50],
+            [0xfffaef, 0x3d3d3d, 0x903909, 0xfff5e3],
+            [0x2d3236, 0xffffff, 0xa1bfde, 0x212d3b],
+            [0x000000, 0xffffff, 0xd6b4fd, 0x2b2b2b],
+            [0x000000, 0xffff00, 0x101010, 0xffffff],
+        ];
+        for t in themes {
+            let p = Palette::contrast(t.map(rgb));
+            let plain = [p.text, p.dim, p.faint, p.line, p.rim, p.good, p.warn, p.bad];
+            assert!(plain.iter().all(|c| *c == rgb(t[1])) && p.edges, "{t:x?}");
+            for ground in [p.solid, p.card, p.track, p.well, p.raised, p.tint.0, p.tint.1] {
+                assert!(ground == rgb(t[0]) && p.text.contrast(ground) >= 7.0 && p.accent.contrast(ground) >= 3.0, "{t:x?}");
+            }
+            assert!(p.on_accent.contrast(p.accent) >= 4.5, "{t:x?}");
+            // Under the pointer the text can still be read.
+            assert!(p.text.mix(p.accent, p.glow.a).contrast(p.solid.mix(p.accent, p.glow.a)) >= 4.5, "{t:x?}");
+            assert!(p.dark == (t[0] != 0xfffaef) && !p.folders(None).is_empty());
+        }
+        assert!(!Palette::new(true, rgb(0x7aa2f7), 0.5).edges);
     }
 }

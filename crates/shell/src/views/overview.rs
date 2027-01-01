@@ -75,7 +75,7 @@ pub fn draw(ui: &mut Ui, view: &Overview) {
         spot.alt = Act::Open(What::Menu(Menu::MoveWindow(hwnd, 0)));
         let mut shot = r;
         let mut header = shot.cut_top(32.0);
-        let icon = IconRef::App(app);
+        let icon = IconRef::App(st.window_icon(hwnd, app));
         ui.picture(&icon, header.cut_left(26.0).center(18.0, 18.0));
         if on {
             controls = Some((hwnd, header.cut_right(56.0)));

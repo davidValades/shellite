@@ -1,9 +1,9 @@
 //! How the window looks: the colours and shapes of the folders, drawn with the brushes of `shellite_look`.
 use super::*;
 use winrust_common::file_icons as art;
-use shellite_look::{Look, paint as brush};
+use shellite_look::{Look, glass::{self, Joined, Light, Sheet}, paint as brush};
 use windows::Win32::{Foundation::RECT as Rect, Graphics::Gdi as gdi};
-use winrust_common::{files::{date_text, size_text}, style::{card, mix}};
+use winrust_common::{files::{date_text, size_text}, style::{card, followed, high_contrast, mix}};
 
 pub(crate) const HEAD: i32 = 30;
 pub(crate) const ROW: i32 = 34;
@@ -83,6 +83,29 @@ pub(crate) unsafe fn draw(v: &View, item: &DRAWITEMSTRUCT) {
     whole(item.hDC, &item.rcItem, |dc, r| if id == LIST { row(v, item, dc, r) } else { button(v, item, dc, r) });
 }
 
+/// Whether line `i` of the list is chosen, and where it is.
+unsafe fn beside(list: HWND, i: i32) -> Option<RECT> {
+    let mut r = RECT::default();
+    (i >= 0 && SendMessageW(list, LB_GETSEL, i as usize, 0) > 0 && SendMessageW(list, LB_GETITEMRECT, i as usize, (&raw mut r) as isize) != LB_ERR as isize).then_some(r)
+}
+
+/// What is chosen and pointed at, as in the folders: lines that touch are one piece of glass.
+unsafe fn plate(v: &View, item: &DRAWITEMSTRUCT, dc: HDC, r: &RECT, chosen: bool, over: bool) {
+    let (above, below) = (beside(item.hwndItem, item.itemID as i32 - 1), beside(item.hwndItem, item.itemID as i32 + 1));
+    if item.itemAction & ODA_SELECT != 0 {
+        // They have lost or got a neighbour, and with it the edge between them.
+        for near in [&above, &below].into_iter().flatten() { InvalidateRect(item.hwndItem, near, 0); }
+    }
+    if !chosen && !over { return; }
+    let joined = Joined { top: chosen && above.is_some(), bottom: chosen && below.is_some(), ..Default::default() };
+    let inner = RECT { left: v.px(4), top: if joined.top { r.top } else { v.px(1) }, right: r.right - v.px(4), bottom: if joined.bottom { r.bottom } else { r.bottom - v.px(1) } };
+    // The list keeps its colour while a name is typed: it is what will be opened. Without the window it does not.
+    let sheet = match chosen { true if GetActiveWindow().is_null() => Sheet::quiet(light()), true => Sheet::chosen(light()), false => Sheet::pointed(light()) };
+    piece(v, dc, &inner, if chosen && over { sheet.lit() } else { sheet }, joined);
+}
+fn light() -> Light { Light { light: style().light(), accent: pal().accent, text: pal().text, strength: glass::strength_of(followed()) } }
+unsafe fn piece(v: &View, dc: HDC, r: &RECT, sheet: Sheet, joined: Joined) { glass::draw(gdi::HDC(dc), sheet, rect(r), joined, v.dpi as f32 / 96.0, 1.0) }
+
 unsafe fn row(v: &View, item: &DRAWITEMSTRUCT, dc: HDC, r: RECT) {
     let p = pal();
     fill(dc, &r, list());
@@ -90,10 +113,16 @@ unsafe fn row(v: &View, item: &DRAWITEMSTRUCT, dc: HDC, r: RECT) {
     let rows = v.rows.borrow();
     let one = &rows[i];
     let (chosen, over) = (item.itemState & ODS_SELECTED != 0, v.over.get() == (LIST, item.itemID as i32));
-    if chosen || over {
+    let plain = high_contrast();
+    if !plain && (chosen || over || item.itemAction & ODA_SELECT != 0) {
+        plate(v, item, dc, &r, chosen, over);
+    } else if chosen || over {
         let inner = RECT { left: v.px(4), top: v.px(1), right: r.right - v.px(4), bottom: r.bottom - v.px(1) };
         round(v, dc, &inner, 6.0, if chosen { mix(list(), p.accent, 0.2) } else { mix(list(), p.text, 0.05) }, list(), None);
         if chosen { round(v, dc, &RECT { left: v.px(4), top: v.px(9), right: v.px(7), bottom: r.bottom - v.px(9) }, 1.5, p.accent, list(), None); }
+    }
+    if !plain && item.itemState & ODS_FOCUS != 0 && item.itemState & ODS_NOFOCUSRECT == 0 {
+        piece(v, dc, &RECT { left: v.px(4), top: v.px(1), right: r.right - v.px(4), bottom: r.bottom - v.px(1) }, Sheet::ring(light()), Joined::default());
     }
     let slot = RECT { left: v.px(12), right: v.px(36), ..r };
     if !picture(dc, v.icons.row(&v.current.borrow(), one), &slot) {
@@ -104,8 +133,9 @@ unsafe fn row(v: &View, item: &DRAWITEMSTRUCT, dc: HDC, r: RECT) {
     GetWindowRect(item.hwndItem, &mut whole);
     let [name, date, size] = columns(v, whole.right - whole.left - v.px(16));
     text(dc, &one.name, &RECT { left: v.px(44), right: name.1 - v.px(8), ..r }, v.font, p.text, DT_LEFT);
-    text(dc, &date_text(one.time), &RECT { left: date.0, right: date.1, ..r }, v.font, p.dim, DT_LEFT);
-    if !one.dir { text(dc, &size_text(one.size), &RECT { left: size.0, right: size.1 - v.px(14), ..r }, v.font, p.dim, DT_RIGHT); }
+    let note = if chosen { p.text } else if over { mix(p.dim, p.text, 0.45) } else { p.dim };
+    text(dc, &date_text(one.time), &RECT { left: date.0, right: date.1, ..r }, v.font, note, DT_LEFT);
+    if !one.dir { text(dc, &size_text(one.size), &RECT { left: size.0, right: size.1 - v.px(14), ..r }, v.font, note, DT_RIGHT); }
 }
 
 unsafe fn button(v: &View, item: &DRAWITEMSTRUCT, dc: HDC, r: RECT) {
@@ -130,8 +160,10 @@ unsafe fn button(v: &View, item: &DRAWITEMSTRUCT, dc: HDC, r: RECT) {
             let index = (id - PLACE) as usize;
             let Some(place) = v.places.get(index) else { return };
             let here = v.active_place.get() == Some(index);
-            if here || over || ring(0).is_some() { round(v, dc, &r, 8.0, if here { p.active } else if over { p.hover } else { p.bg }, p.bg, ring(p.accent)); }
-            if here { round(v, dc, &RECT { left: 0, top: v.px(8), right: v.px(3), bottom: r.bottom - v.px(8) }, 1.5, p.accent, p.active, None); }
+            let plain = high_contrast();
+            if (here || over) && !plain { piece(v, dc, &r, if here { Sheet::quiet(light()) } else { Sheet::pointed(light()) }, Joined::default()); }
+            if plain && (here || over) || ring(0).is_some() { round(v, dc, &r, 8.0, if here { p.active } else if over { p.hover } else { p.bg }, p.bg, ring(p.accent)); }
+            if here && plain { round(v, dc, &RECT { left: 0, top: v.px(8), right: v.px(3), bottom: r.bottom - v.px(8) }, 1.5, p.accent, p.active, None); }
             let slot = RECT { left: v.px(10), right: v.px(40), ..r };
             if !picture(dc, v.icons.place(index, &place.0), &slot) {
                 text(dc, place.2, &slot, v.glyphs, if here { p.accent } else { p.dim }, DT_CENTER);

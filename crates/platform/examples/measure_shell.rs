@@ -1,6 +1,6 @@
 //! What the bar costs while nobody touches it, for two builds of it or two settings, on a desktop nobody sees.
 //!
-//!     cargo run --locked -p smooth-platform --example measure_shell -- <rounds> <name>=<shellite.exe>[,effect] …
+//!     cargo run --locked -p smooth-platform --example measure_shell -- <rounds> <name>=<shellite.exe>[,effect|,frames] …
 //!
 //! Every run has an empty folder for its settings, with nothing in it that reads the clipboard or goes to the network.
 //! With an effect, windows open and close as well before the quiet part, to see whether anything of it stays behind.
@@ -157,7 +157,8 @@ fn run(desk: &str, exe: &str, effect: Option<&str>) -> Cost {
     let home = std::env::temp_dir().join(format!("shellite-measure-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
-    let effect_line = effect.map_or(String::new(), |e| format!("[look]\nwindow_effect = \"{e}\"\n"));
+    let effect_line =
+        effect.filter(|e| *e != "frames").map_or(if effect.is_some() { "[look]\nwindow_frames = true\n".into() } else { String::new() }, |e| format!("[look]\nwindow_effect = \"{e}\"\n"));
     std::fs::write(home.join("config.toml"), format!("[general]\nwelcomed = true\nupdates = false\n[feeds]\nclipboard = false\n[home]\nnotifications = false\n{effect_line}")).unwrap();
     std::env::set_var("SMOOTH_HOME", &home);
     std::env::set_var("SMOOTH_TEST", "1");
@@ -170,7 +171,16 @@ fn run(desk: &str, exe: &str, effect: Option<&str>) -> Cost {
         pump(SETTLE);
         for _ in 0..5 {
             let h = CreateWindowExW(Default::default(), w!("STATIC"), w!("Sample"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 100, 700, 420, None, None, None, None).unwrap();
+            if effect == Some("frames") {
+                // Without a shell window, this desktop does not report a new window. That one is minimised, it does.
+                let _ = ShowWindow(h, SW_SHOWMINNOACTIVE);
+                pump(Duration::from_millis(200));
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            }
             pump(Duration::from_millis(900));
+            if effect == Some("frames") {
+                println!("  line around the window: {}", !GetPropW(h, w!("Shellite.Frames.Line.1")).is_invalid());
+            }
             DestroyWindow(h).unwrap();
             pump(Duration::from_millis(300));
         }

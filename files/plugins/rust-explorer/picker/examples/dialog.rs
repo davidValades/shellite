@@ -1,6 +1,6 @@
 //! The dialog of Windows as other programs open it, to try the picker with.
 //!
-//!     dialog <kind> <folder> [--dump] [--name x] [--busy] [--times n] [--answer text] [--with shellite-files.exe [--say what] [--wait ms] [--into folder] [--expect path]]
+//!     dialog <kind> <folder> [--dump] [--name x] [--title x] [--busy] [--times n] [--answer text] [--with shellite-files.exe [--say what] [--wait ms] [--into folder] [--expect path]]
 //!
 //! `kind`: watch (none; answers those of other programs for `--times` seconds), open, many, save, download, folder, link (a filter whose name has no mask) or old (`GetOpenFileNameW`). `folder` may be `shell:Downloads`.
 //! `--with` starts the picker for as long as this runs, answers in its window and tells how long everything took. What to
@@ -252,7 +252,7 @@ fn main() -> Result<()> {
         if kind == "watch" { std::thread::sleep(Duration::from_secs(times)); }
         for _ in 0..if kind == "watch" { 0 } else { times } {
             let begun = Instant::now();
-            let out = if kind == "old" { old(&folder) } else { new(&kind, &folder, after("--name")) };
+            let out = if kind == "old" { old(&folder) } else { new(&kind, &folder, after("--name"), after("--title")) };
             if let Some(expected) = after("--expect") {
                 assert_eq!(out.as_deref().ok(), Some(expected.as_str()), "the host must receive the selected path");
             }
@@ -271,7 +271,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-unsafe fn new(kind: &str, folder: &str, name: Option<String>) -> Result<String> {
+unsafe fn new(kind: &str, folder: &str, name: Option<String>, title: Option<String>) -> Result<String> {
     unsafe {
         let d: IFileDialog = if matches!(kind, "save" | "download") { CoCreateInstance::<_, IFileSaveDialog>(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?.cast()? }
             else { CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?.cast()? };
@@ -293,6 +293,7 @@ unsafe fn new(kind: &str, folder: &str, name: Option<String>) -> Result<String> 
             "link" => d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Archivos personalizados"), pszSpec: w!("*.png;*.txt") }, COMDLG_FILTERSPEC { pszName: w!("Todos los archivos"), pszSpec: w!("*.*") }])?,
             _ => d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Todos los archivos (*.*)"), pszSpec: w!("*.*") }])?,
         }
+        if let Some(t) = title { d.SetTitle(&HSTRING::from(t))?; }
         if let Some(n) = name { d.SetFileName(&HSTRING::from(n))?; }
         let start: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(folder), None)?;
         d.SetFolder(&start)?;

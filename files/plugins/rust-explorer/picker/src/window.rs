@@ -31,6 +31,7 @@ pub(crate) unsafe extern "system" fn wnd(h: HWND, msg: u32, wp: usize, lp: isize
         WM_NCDESTROY => { SetWindowLongPtrW(h, GWLP_USERDATA, 0); }
         SEVERAL if !v.saving && !v.many.get() => { several(h, v); return 0; }
         WM_ACTIVATE => {
+            if !winrust_common::style::high_contrast() { InvalidateRect(GetDlgItem(h, LIST), null(), 0); } // what is chosen is paler without the window
             if wp & 0xffff == WA_INACTIVE as usize {
                 let f = GetFocus();
                 if IsChild(h, f) != 0 { v.focus.set(f); }

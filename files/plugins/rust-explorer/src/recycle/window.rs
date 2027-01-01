@@ -109,7 +109,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                     if let Some(first) = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) { paths.retain(|p| p.parent() == Some(first.as_path())); }
                     if !paths.is_empty() { let _ = crate::sh::drag(h as _, list as _, &paths); reload(h); }
                 }
-                LVN_ITEMCHANGED => { InvalidateRect(h, ptr::null(), 0); } // the buttons follow the selection
+                LVN_ITEMCHANGED | LVN_ODSTATECHANGED => { crate::ui::glass::notified(lp); InvalidateRect(h, ptr::null(), 0); } // the buttons follow the selection
                 LVN_COLUMNCLICK => {
                     let c = (*(lp as *const NMLISTVIEW)).iSubItem as usize;
                     let asc = if SORT_COL.load(Relaxed) == c { !SORT_ASC.load(Relaxed) } else { c != 2 && c != 3 }; // dates and sizes start big

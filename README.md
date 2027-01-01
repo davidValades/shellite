@@ -5,114 +5,70 @@
 <p align="center">Windows 11 without Explorer. A desktop, a bar, Start and folders, written in Rust.<br>And Explorer is always one step away.</p>
 <p align="center"><a href="README.es.md">Español</a> · <a href="#install">Install</a> · <a href="#measured">Measured</a> · <a href="#explorer-always-comes-back">Going back</a> · <a href="#thanks">Thanks</a></p>
 
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/dark.jpg">
-  <img src="docs/images/shellite-demo.gif" width="100%" alt="Shellite opens a repository, compares commits side by side, drafts a commit, displays the README and opens Task Manager from Start.">
-</picture>
+<img src="docs/images/panels.jpg" width="100%" alt="Start, the home panel, quick settings and the Shellite bar">
 
-<p align="center">Development preview · 25 seconds · <a href="docs/images/dark.jpg">Still image</a> · <a href="docs/demo/README.md">How it was made</a></p>
-
-> **State: 0.3.9, an experiment.** It is one person's daily computer so far. Expect rough edges.
+> **This page describes 0.3.12, an experiment.** What you can download is under [Releases](https://github.com/davidValades/shellite/releases).
+> It is one person's daily computer so far. Expect rough edges.
 > It starts next to Explorer. Doing without Explorer is a switch, and it is off.
 > The programs are not signed yet ([code signing policy](docs/CODE-SIGNING.md)). Windows Defender has stopped one while it took the place of Explorer.
 
 ## What it is
 
-- **The desktop.** Wallpaper, icons, trash, `Win` shortcuts, notifications, startup programs and virtual desktops (`Win`+`Ctrl`+`D`, `←`, `→`, `F4`), without `explorer.exe`.
-- **The bar.** Floating islands instead of the taskbar: apps with live previews, music, timers, clipboard, quick settings, search, memory cleanup (*Clean…*) and a *Show desktop* button that peeks on hover without hiding the bar.
-- **Desktop widgets.** Optional icon-sized widgets on the desktop for Mail, GitHub and Calendar, working both alongside Explorer and in shell mode.
-- **Task Manager.** Its own window for open applications, live process search and 60-second CPU, memory, disk and network graphs, while `Ctrl`+`Shift`+`Esc` keeps opening Windows Task Manager.
-- **Folders.** A small file manager of its own, with tabs, search, ZIP files that open like folders, and menus styled like the rest of Shellite. [Open and Save As](files/plugins/rust-explorer/picker/README.md) use the same icons, including for supported browser downloads.
-- **Repositories.** All your Git projects in one place: README reader, branch graph, Fetch/Pull/Push, reference filter, local staging and commits, side-by-side diffs and commit comparison.
+- **The desktop.** Wallpaper, icons, trash, notifications you can answer, startup programs and virtual desktops, without `explorer.exe`. While you drag icons, glass shows where each of them will land or which folder takes them.
+- **Snap windows with Drop.** Under *Snap windows*, choose Shellite, Windows or turn snapping off. With Shellite, drag a window to the top edge and release it over a zone. Choose halves, a 60/40 split, thirds, a wide centre or quarters.
+- **The bar.** Floating islands instead of the taskbar: apps with live previews and their recent documents, music, timers, clipboard, quick settings, search, USB drives to remove safely and memory cleanup.
+- **Settings of its own.** Screens, sound, network, Bluetooth, mouse, keyboard, touchpad, power, accessibility, the lock screen and more, without opening the settings of Windows. A screen change that could leave you without a picture goes back after 15 seconds unless you keep it. Settings also works when it lies across two screens of different scales. [What stays in Windows](#what-stays-in-windows).
+- **Folders.** A small file manager with tabs, search and ZIP files that open like folders. Files you select next to each other become one piece of glass in your accent colour. [Open and Save As](files/plugins/rust-explorer/picker/README.md) use the same look.
+- **Window effects.** Choose Halo, Mist, Drop, Blind, Flight or Funnel when opening, minimising and restoring windows. If a window is already visible, the effect runs behind it or fades when the window is maximised. The file manager opens from its icon. Effects are off by default and pause during games, in battery saver mode or when Windows animations are off.
+- **Repositories.** All your Git projects in one place: README reader, branch graph, Fetch, Pull and Push, commits and side-by-side diffs.
+- **Task Manager.** See open apps, search processes and track the last minute of CPU, memory, disk and network activity. It has its own icon. As you drag an edge, the list adapts and the four graphs move into two rows if space is tight.
+- **Desktop widgets.** Optional icons for Mail, GitHub and Calendar that only read.
 
-Settings, the Microsoft Store and its apps keep working. Icons animate subtly on hover and close buttons turn red with a rotating cross; *Settings → Appearance → Animate icons* turns the motion off. In *Settings → Bar → Islands*, drag performance islands together to group them. Shellite reads the busiest GPU engine and highest available GPU temperature directly from Windows. Shellite uses a CPU thermal zone if identified by firmware. On supported CPUs, *Settings → Bar → Islands → CPU temperature* offers an optional machine-wide service. Setup requires an administrator and runs the official PawnIO installer if the driver is missing. Standard users can then read temperatures without elevation. Removing the reader affects all accounts and leaves PawnIO installed. [Modules and licenses](crates/platform/pawnio/README.md). Game mode can prioritize performance while playing.
+The [guide](docs/GUIDE.md) explains repositories, Task Manager, widgets and the bar in detail.
+
+Without Explorer, these keys belong to Shellite:
+
+| Keys | |
+| --- | --- |
+| `Win`+`I` | Settings of Shellite |
+| `Win`+`Tab` | Your desktops with their windows |
+| `Win`+`Ctrl`+`D`, `←`, `→`, `F4` | Add, change and close desktops |
+| `Win`+`Z` | Open Drop when Shellite handles snapping. Use the arrow keys to choose a zone and `Enter` to place the window |
+| `Win`+arrows | Halves and quarters of the screen, like dragging to an edge or a corner |
+| `Win`+`.` | Emojis, faces and signs |
+| `Win`+`Space` | Keyboard layout |
+| `Win`+`D`, `Win`+`M` | The desktop |
 
 ## A closer look
 
-![Start, the home panel and the quick settings over a picture of hills](docs/images/panels.jpg)
+![Selected files as one piece of glass in Shellite's own file manager](docs/images/folders.png)
 
-![A folder in Shellite's own file manager](docs/images/folders.png)
-
-## Desktop widgets
-
-![Optional Mail widget opened beside desktop icons in dark theme](docs/images/desktop-mail.png)
-
-![Optional GitHub widget showing recent repositories in light theme](docs/images/desktop-github.png)
-
-Turn on *Settings → General → Windows → Desktop widgets* to place read-only account icons directly on the desktop (off by default):
-
-- **Mail** (Gmail and Outlook): your last 4 messages in plain text, with an inline reader.
-- **GitHub**: recent repositories and requested reviews, with a button to open the repository or pull request on GitHub.
-- **Calendar** (Google Calendar and Microsoft Graph): your next 4 upcoming events and their details.
-
-Widgets sit on an invisible grid without permanent cards, swap cells when dragged (`Esc` cancels) and double-clicking empty space hides or restores the icons. Clicking *Show desktop* (or `Win`+`D`) and hovering *Show desktop* to peek at the desktop both keep the bar and desktop widgets visible. Alongside Explorer, widgets run in a bottom-pinned companion layer clipped to their icons so Explorer's desktop and clicks stay untouched, with no injection or hooks.
-
-Accounts connect through the provider's official read-only OAuth flow in the browser. Shellite never sees a password, stores tokens locally with Windows DPAPI encryption, loads data only when you open a widget and cancels work as soon as it closes (no background polling). *Remove from desktop* hides the icon while keeping the linked account; *Unlink account* asks before deleting the local credentials. Try them offline with sample data via `shellite --desktop-demo`, or read [docs/ESCRITORIO.md](docs/ESCRITORIO.md) (Spanish) for OAuth setup and details.
-
-## Task Manager
-
-![Shellite Task Manager overview in dark theme](docs/images/tasks.png)
-
-![Shellite Task Manager performance graphs in light theme](docs/images/tasks-performance.png)
-
-Open it from the bar's context menu, Start search, the CPU or memory panels, Shellite's `Win`+`X` menu, or `shellite --tasks`. `Ctrl`+`Shift`+`Esc` still opens Windows Task Manager even if Shellite is not running.
-
-- **Overview** groups running apps on the current desktop and asks them to close normally so they can prompt to save your work.
-- **Processes** filters by name or PID (`Ctrl`+`F`), sorts by CPU, private memory or I/O and inspects a process before force-quitting it (with confirmation; elevated, critical and protected processes are left alone).
-- **Performance** shows the last minute of system CPU, physical memory, busiest disk and network traffic. Press `F5` to pause or resume. Sampling stops while the window is minimised or hidden.
-
-## Your repositories
+![The page for the screens in the settings of Shellite](docs/images/settings-display.png)
 
 ![The list of projects, with the branches of the selected one beside it](docs/images/repositories.png)
 
-*Repositories* lists the projects under `C:\repos`. Projects with local changes or commits to push or pull come first.
-Click a project to see its README or its branches. Double-click to enter the folder, or open it in your editor or a terminal.
+[How the pictures were made](docs/images/README.md). Names, files and accounts in them are made up.
 
-![A README with local images, code and links in the side pane](docs/images/repository-readme.png)
+## What stays in Windows
 
-The same pane appears inside a project folder. Shellite remembers your choice and shows branches if there is no README. Drag its left edge to resize it, or double-click the edge to restore automatic sizing.
-You can follow links to other Markdown files and go back. Images load from the project, never from the web.
+Shellite does not replace everything. These still open the settings or a program of Windows:
 
-![The history of a project, with the lines of its branches](docs/images/history.png)
+- **Windows Update, Windows Security**, your Microsoft account, PIN and fingerprint.
+- **Permissions and default apps.** Windows wants you to decide these on its own pages.
+- **Languages and region, printers, disk cleanup** and the notification settings of Windows.
+- **Parts of a page:** fixed IP, proxy and VPN; the accent colour; text size and colour filters; touchpad gestures with three or four fingers; the clock itself; startup apps of all users or from the Store.
+- **Casting to another screen**, and the window for choosing a folder in other programs.
 
-Under *Branches*, select *Changes* to see pending edits or a commit to see what it changed.
-The cross hides the pane. *… → Git pane* brings it back.
-Git itself does the reading, in the background. Looking changes nothing, and it runs no hooks or filters that came with a repository.
+Most of our pages have a button that opens the one of Windows. The Microsoft Store and its apps keep working.
+[The full list with the reasons](docs/AJUSTES-WINDOWS.md) (Spanish).
 
-![What changed in a file, line by line](docs/images/changes.png)
-
-In the *Branches* graph or *History*, **Fetch** updates remote references, **Pull** fast-forwards the branch and **Push** publishes it without forcing.
-Use **Ctrl+Shift+F**, **Ctrl+Shift+L** or **Ctrl+Shift+P**, respectively. Pull and Push require an upstream branch.
-Check the destination before confirming. These operations use the project's Git configuration and hooks.
-For static icons, turn off *Settings → Appearance → Animate icons*.
-
-Open **Branches, tags and stashes** to browse history by reference. A check mark identifies the current branch.
-In a narrow window, click *All branches* or the active filter to open the panel.
-Press **Ctrl+B** to search by name, then use the arrow keys and **Enter** to choose. **Esc** clears the search and then returns focus to the graph.
-Selecting a reference only filters the view. It never switches branches, applies a stash or redirects Pull or Push.
-**F5** rereads the local references. Use **Fetch** to update remote branches.
-
-In *Changes*, click **+** to stage a file or **−** to unstage it while keeping your edits.
-You can also select a row and press **Space**. **Tab** moves between the list and the message.
-**Commit** (**Ctrl+Enter**) records only staged changes. If you edit a staged file again, the two versions appear in separate rows.
-**Commit & Push** (**Ctrl+Shift+Enter**) creates the local commit and asks you to confirm the destination before publishing.
-If you cancel the push or it fails, the commit stays on your branch.
-
-### Review and compare
-
-Open a file in *Changes* or a commit in *History*. Press **D** to switch between unified and side-by-side views.
-**W** ignores whitespace. **F3** and **Shift+F3** jump to the next or previous hunk. Use **←** and **→** to read long lines.
-In a commit, **Tab** focuses the file list. Choose a file with the arrow keys and **Enter**, or return to *All files*.
-In *Changes*, **Space** stages or unstages the whole file, including any hidden whitespace changes.
-
-Right-click a commit in the graph and choose *Select for comparison*. On another commit, choose *Diff* with both IDs.
-The first commit is the base and the second is the target. In *History*, **M** marks or unmarks the base and **C** compares.
-**Shift+F10** opens the selected commit’s menu. You can copy the SHA, create a local branch (**B**) or add a lightweight tag (**T**).
-Type a name, press **Enter** and confirm, or cancel with **Esc**. The current branch and working files stay unchanged.
-
-> Projects somewhere else? Set the environment variable `SHELLITE_REPOS` to their folder.
+When you choose to sign in without Explorer, Shellite also turns off Windows Search and Widgets. Windows asks for administrator approval once. The change applies to all accounts and can be undone in *Settings → Windows → Apps*. If you refuse, it does not ask again. Settings tells you if Windows allows only one of the two changes. Microsoft does not document support for this option on Windows Home.
 
 ## Measured
+
+Lower is better. All of it was measured on a single computer, David's: an indication, not a promise. Figures of different days are never in one table.
+
+**0.3.12: Pending.** It will be measured together with Windows, in the same session.
 
 ### 0.3.8 in place of Explorer, at rest
 
@@ -129,7 +85,10 @@ The whole session on 31 December 2026, first with Shellite 0.3.8 as the shell an
 The CPU figures vary more between series than they differ from each other. Other programs kept the computer at about 11% in both halves, so it was not fully idle. It is one computer, David's.
 The Windows parts for Start, Search and Widgets stay in memory without Explorer, too. That is why the whole saves about 59 MB and not more.
 
-### 0.3.7 “Optimium” vs Explorer
+### Earlier measurements
+
+<details>
+<summary><b>0.3.7 “Optimium” vs Explorer</b></summary>
 
 | Case | Shellite | Explorer |
 | --- | ---: | ---: |
@@ -140,7 +99,10 @@ The Windows parts for Start, Search and Widgets stay in memory without Explorer,
 
 Shellite had no preload and Explorer was already running. These figures come from a single machine, so treat them as an indication, not a general benchmark.
 
-### 29–30 December 2026 (David's PC)
+</details>
+
+<details>
+<summary><b>29–30 December 2026 (David's PC)</b></summary>
 
 Figures measured on 29 and 30 December 2026 on a single PC, David's: they are a reference for that machine, not a promise for every computer. Lower is better. The bars are to scale within each row.
 
@@ -152,7 +114,10 @@ Figures measured on 29 and 30 December 2026 on a single PC, David's: they are a 
 
 The bar executable is **4.98 MB** in **0.3.2**.
 
-### Previous full measurement (28 December 2026)
+</details>
+
+<details>
+<summary><b>Previous full measurement (28 December 2026)</b></summary>
 
 On 28 December 2026 we tested Windows Explorer and a 0.2.0 build, then Shellite 0.1.1 on the same PC.
 The table shows medians. Lower is better. **The 0.2.0 build predates the README reader and the final folder icon.**
@@ -189,6 +154,8 @@ The [benchmark script](bench/bench.ps1) describes the tests. The repository timi
 | Find 34 projects | 33 ms |
 | The state of all 34 | 1.6 s, in the background |
 | The history of a project with its branches | 88 ms, the slowest 332 ms |
+
+</details>
 
 ## Install
 
@@ -246,10 +213,10 @@ Nothing is installed by itself. *Settings → General → Look for new versions*
 
 ## Known limits
 
-- Virtual desktops: there is no overview yet. `Win`+`Tab` only shows the windows of the desktop you are on.
-- The Control Panel and other places that are not on a disk still open in Explorer.
-- Bars of other programs that reserve space on the screen.
-- Not tried yet: games with anti-cheat, days of use without a restart, ARM64.
+- Changing the resolution, and going back on its own after 15 seconds, have been tried on a real computer. Turning, moving and combining screens, and HDR, passed the check of Windows but have not been tried on real screens yet.
+- The Control Panel and other places that are not on a disk open in a window of Shellite with the view of Windows inside.
+- Apps from the Store that start by themselves do not start without Explorer.
+- Not tried yet: games with anti-cheat, days of use without a restart, ARM64, and bars of other programs on several real screens.
 
 ## Build it
 

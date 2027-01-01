@@ -3,6 +3,81 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.12
+
+Everything that was made for 0.3.11 is in here. 0.3.11 itself was never published.
+
+- Task Manager has its own icon. As you drag an edge, the graphs and the list fit the new window straight away. In a narrow window the graphs sit in two rows and the read and write speeds appear below each name.
+
+- When you choose Shellite as your desktop, while installing or in Settings, it also turns off Windows Search and Widgets, which it replaces. If Shellite is your desktop already, this update does it. Windows asks for an administrator once, and the change is for all users of the computer. Say no and it does not ask again. You can change it in Settings, under Windows and Apps. When you switch back to Explorer or uninstall Shellite, you can undo those changes. If Windows refuses one of the two, or somebody else manages it, the other one still goes off, and Settings says which is left.
+
+### What is selected
+
+- What is selected looks like a piece of glass in your accent colour: in the folders, the trash, the window for opening and saving files, the groups on the desktop and the icons there. Files next to each other are one piece. Take one out of the middle and there are two.
+- The rectangle that selects is the same glass everywhere, and in the light look its edge has more of your colour.
+- After the arrow keys, a ring shows which file they are on.
+- With a contrast theme of Windows nothing changes.
+- In the grid, the glass fits a short name. Files selected together share the height of the tallest name in their row.
+- Desktop names fade into the glass below the icon. Dates, types and sizes stay legible through the selection rectangle.
+- List view keeps its columns at their usual width. One long name could make them twice as wide, and now and then the icons were missing.
+
+### Windows settings
+
+- Another resolution or refresh rate works. In 0.3.10 Windows refused every one of them.
+- A screen that stands upright is drawn that way, and its resolution and refresh rate can be changed.
+- The screens are set up completely in Shellite, without the settings of Windows. Turn a screen, choose how large things are on it, and drag it on the map to where it stands on your desk, or type its exact place. Moving a screen to the other side keeps its height.
+- Show something different on every screen, the same on all of them, or use only one. Big numbers tell you which screen is which.
+- HDR, colour profiles and the night light with its hours are on the same page. So is what happens to your windows and your pointer when there are several screens.
+- Turning, moving and switching off screens and HDR go back by themselves after 15 seconds unless you keep them, like the other changes of a screen.
+- If the computer is locked when that time is up, the screen goes back as soon as you unlock it. Before, it did not go back at all.
+- A monitor that is unplugged while it tries out HDR goes back to what it had when you plug it in again.
+- The settings stay open when you change how large things are on a screen.
+- Drag Settings by the title and leave it across two screens. Both sides work, even at different scales. If a screen goes away or changes resolution, Settings comes back in full.
+- New pages for the mouse, the touchpad and the keyboard, for snapping windows, for accessibility and about this computer.
+- The page with the wallpaper also has dark mode and transparency of Windows, and the picture of the lock screen.
+- Choose the microphone on the page with the sound.
+- Search the settings at the top of the list of pages. That search and the one of Start lead to our own pages.
+- With a contrast theme of Windows, the bar, the panels and Settings take its colours, lose their glass and get clear edges. They follow as soon as the theme changes. The task manager follows when you open it again.
+- On a low screen the list of pages in Settings scrolls, so every page can be reached.
+- Two changes made quickly one after the other on a page of Windows no longer get in each other's way.
+- If the lock screen shows a slideshow or the pictures of the day, Settings asks before one picture takes their place. It also checks that Windows really shows the new one.
+- Sticky keys, a contrast theme and other aids only change after a question, so nobody loses one by accident. For filter keys it says how long you will have to hold each key.
+
+### Windows side by side
+
+- Without Explorer, drag a window towards the top of the screen and a drop opens with halves, 60/40, thirds, a wide middle and quarters. Let go on one and the window takes that place. Windows next to each other touch, without a gap. Win+Z opens the same with the keyboard.
+- After that, choose from a list which windows fill the empty places.
+- Win+Shift and an arrow move a placed window to the same place on the other screen. On an upright screen the places lie on top of each other.
+- Under “Snap windows” in the settings you choose who does this while Shellite is the desktop: Shellite, Windows or nobody. There are never two at once. When Shellite ends, even after a crash, Windows does it the way you had set it.
+
+### Windows of other programs
+
+- Settings → Appearance can give them the look of Shellite: a line in your accent colour around the window you are in and a quiet one around the others, round corners, and your colour in the title bar if Windows draws it. It is off until you turn it on.
+- Programs that draw their own title bar only get the line and the corners. Those that run as administrator, games and full-screen windows stay as they are, and you can leave out any app.
+- When you turn it off or Shellite ends, the windows look like those of Windows again, even after a crash.
+
+### Window effects
+
+- A window no longer disappears for a moment when it comes back with Drop, Blind, Flight or Funnel. Our own file manager did.
+- Mist fades from the last picture of the window as it comes back. You can use the window right away.
+- Translucent windows no longer change their brightness at the beginning and end of an effect.
+- Every window that opens has its effect, also one that is faster than the effect. Such a window is never covered: the effect comes out of the bar and goes in behind it. Over a maximised window it is faint.
+- Our own file manager comes out of its icon just as it does when you bring it back. You can type and click in it right away.
+- Funnel has an effect when a window opens, too.
+- Windows of apps from the Store open with an effect even if they were not started from Shellite, and a battery that runs low no longer turns off the effect of opening.
+- Funnel is made of 9 pictures of the window instead of 48, which is less work while it plays.
+- A maximised window stays maximised when it is brought back while a game takes no input from other programs.
+
+### The desktop
+
+- Maximised windows reach the islands at the top or bottom of each screen. The old Windows taskbar could leave an extra gap.
+- Undo and redo are more careful with copies that were stopped, are still going on or have lost their source.
+- The icons no longer wait for a network drive that is gone.
+- With widgets on the desktop, only the icons that are selected have a frame around them, and no longer all of them.
+- While you drag icons, glass shows where each of them will go, or which folder takes them. Files dragged in from another folder also show their places with widgets on.
+- A small label follows the pointer when you copy, move or create shortcuts, including when you drag from the desktop to a folder window.
+- What you drag is the icon itself with its name, held where you took it. More than twelve are a pile with their number. The icons stay faint in their old place until you let go.
+
 ## 0.3.10
 
 ### Windows settings

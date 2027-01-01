@@ -151,7 +151,10 @@ pub fn install(then: Then) -> Done {
     let mut stays = false;
     if then == Then::Desktop {
         match crate::alone::take_over(&to) {
-            Ok(crate::alone::Place::Now) => return Ok(()),
+            Ok(crate::alone::Place::Now) => {
+                crate::entry::turn_off_replaced_and_print();
+                return Ok(());
+            }
             Ok(crate::alone::Place::Later) => {}
             // The bar works without it, so the installation is still good.
             Err(e) => {
@@ -166,6 +169,10 @@ pub fn install(then: Then) -> Done {
     }
     if stays {
         std::process::exit(EXPLORER_STAYS);
+    }
+    // The bar first: Windows may wait long for its answer.
+    if then == Then::Desktop {
+        crate::entry::turn_off_replaced_and_print();
     }
     Ok(())
 }
@@ -182,6 +189,10 @@ pub fn refresh() {
 }
 
 /// Undo all of it. Settings and lists are deleted only when the user says so.
+/// What went wrong. Somebody who does not give the permission after all has decided so, and needs no message about it.
+fn trouble(r: std::io::Result<()>) -> Option<std::io::Error> {
+    r.err().filter(|e| !smooth_platform::search_policy::cancelled(e))
+}
 pub fn uninstall() -> Done {
     folders::dress_as_before();
     if !sure(tr("Remove Shellite from this computer?"), "", tr("Uninstall"), ask::Kind::Main) {
@@ -193,15 +204,15 @@ pub fn uninstall() -> Done {
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
+    smooth_platform::arranging::recover("snapping-uninstall");
+    smooth_platform::frames::recover("frames-uninstall");
     if smooth_platform::thermal_service::installed() && sure(tr("Remove the temperature reader for all users?"), tr("Shared reader · Keeps PawnIO when removed"), tr("Uninstall"), ask::Kind::Main) {
-        if let Err(e) = smooth_platform::thermal_setup::request(true) {
+        if let Some(e) = trouble(smooth_platform::thermal_setup::request(true)) {
             tell(&format!("{} · {e}", tr("That did not work")), true);
         }
     }
-    if smooth_platform::search_policy::off() == Some(true) && sure(tr("Turn Windows search on again for all users?"), "", tr("Turn on"), ask::Kind::Main) {
-        if let Err(e) = smooth_platform::search_policy::request(false) {
-            tell(&format!("{} · {e}", tr("That did not work")), true);
-        }
+    if let Some(e) = trouble(crate::entry::offer_restore()) {
+        tell(&format!("{} · {e}", tr("That did not work")), true);
     }
     if claude_undo().is_ok() {
         // Both were only there to give the status line back.
@@ -399,9 +410,16 @@ pub fn claude_line() {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy, farewell};
+    use super::{copy, farewell, trouble};
     use smooth_core::i18n::known;
     use std::path::Path;
+
+    #[test]
+    fn a_permission_that_is_not_given_is_no_failure() {
+        let error = |code: u32| Err(std::io::Error::from_raw_os_error(code as i32));
+        assert!(trouble(Ok(())).is_none() && trouble(error(1223)).is_none() && trouble(error(0x800704C7)).is_none());
+        assert!(trouble(error(5)).is_some() && trouble(Err(std::io::ErrorKind::PermissionDenied.into())).is_some());
+    }
 
     #[test]
     fn says_so_when_startup_apps_stay_switched_off() {

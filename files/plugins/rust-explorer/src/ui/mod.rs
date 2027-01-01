@@ -6,9 +6,11 @@ use super::*;
 use std::{cell::{Cell, RefCell}, collections::HashMap, path::Path};
 use windows_sys::Win32::{Graphics::Gdi::*, System::SystemInformation::GetTickCount64};
 
+mod arrive;
 mod frame;
 mod thumb_rename;
 mod list_draw;
+pub(crate) mod glass;
 mod overlays;
 pub(crate) mod zebra;
 pub(crate) mod smooth_scroll;

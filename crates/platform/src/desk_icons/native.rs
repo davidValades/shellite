@@ -1,6 +1,7 @@
 //! Shellite owns the list and its lifetime. Only namespace items and operations come from the shell.
 mod arrange;
 mod art;
+mod pieces;
 mod thumbs;
 mod tip;
 mod watch;
@@ -412,9 +413,11 @@ pub(crate) struct List {
     /// Of one place in the grid.
     cell: Cell<(i32, i32)>,
     grid: RefCell<Grid>,
+    /// Where everything stands, while something is dragged. Asking for it again at every movement would take a millisecond.
+    standing: RefCell<Option<arrange::Standing>>,
     sorted: Cell<Option<(By, bool)>>,
     /// Files on their way here, by name, and where they were dropped.
-    expected: RefCell<Vec<(String, (i32, i32))>>,
+    expected: RefCell<BTreeMap<String, arrange::Coming>>,
     /// What was called so until a moment ago.
     renaming: RefCell<Option<PathBuf>>,
     /// Something new was asked for, and its name comes next.
@@ -488,6 +491,7 @@ pub(super) fn create(parent: HWND, path: Option<&Path>) -> Result<Icons> {
                 cell: Cell::default(),
                 grid: RefCell::default(),
                 sorted: Cell::new(None),
+                standing: RefCell::default(),
                 expected: RefCell::default(),
                 renaming: RefCell::default(),
                 fresh: Cell::new(None),
@@ -580,7 +584,7 @@ impl List {
         let new: Vec<&String> = next.keys().filter(|k| rows.iter().all(|(old, _)| old != *k)).take(2).collect();
         let mut renamed = None;
         if let (&[n], &[key], None) = (&gone[..], &new[..], &created) {
-            if Path::new(&rows[n].0).parent() == Path::new(key).parent() {
+            if Path::new(&rows[n].0).parent() == Path::new(key).parent() && !self.expects(key) {
                 // Whoever deletes something must not find the next one selected.
                 if self.renaming.borrow().as_deref() != Some(Path::new(&rows[n].0)) {
                     let state = LVITEMW { stateMask: LVIS_SELECTED, ..Default::default() };
@@ -627,6 +631,7 @@ impl List {
             }
         }
         self.entries.replace(rows);
+        self.standing.take();
         self.faint();
         self.dress();
         self.settle(first_new);
@@ -715,7 +720,7 @@ impl List {
         (r.right, r.bottom)
     }
 
-    fn position(&self, n: isize) -> Result<POINT> {
+    pub(crate) fn position(&self, n: isize) -> Result<POINT> {
         let mut p = POINT::default();
         if n < 0 || self.send(LVM_GETITEMPOSITION, n, &raw mut p as isize) == 0 {
             return Err(E_INVALIDARG.into());
@@ -743,6 +748,7 @@ impl List {
     fn put(&self, n: usize, x: i32, y: i32) {
         let (x, y) = self.fit(x, y);
         let p = POINT { x, y };
+        self.standing.take();
         self.send(LVM_SETITEMPOSITION32, n as _, &raw const p as isize);
     }
     pub(crate) fn restore(&self, saved: &Places, size: (i32, i32), start: usize) {
@@ -787,13 +793,12 @@ impl List {
     }
 
     pub(crate) fn move_selected(&self, from: POINT, to: POINT) -> Result<()> {
-        if !self.drop_lined(from, to) {
-            for n in self.selected() {
-                let p = self.position(n as _)?;
-                self.put(n, p.x + to.x - from.x, p.y + to.y - from.y);
-            }
+        self.standing.take();
+        let moved: Vec<usize> = self.selected().collect();
+        for (n, p) in self.landing(&moved, from, to) {
+            self.place_at(n, p);
         }
-        self.keep(&self.selected().collect::<Vec<_>>());
+        self.keep(&moved);
         Ok(())
     }
     /// Write down where they are now. `moved`: the rows that somebody has given another place.
@@ -839,6 +844,9 @@ impl List {
     pub(crate) fn item(&self, i: &Icons, n: i32) -> Result<IShellItem> {
         let id = self.id(n as _)?;
         unsafe { SHCreateItemWithParent(None, &i.folder()?, id.as_ptr().cast()) }
+    }
+    pub(crate) fn folder(&self, n: i32) -> bool {
+        self.entries.borrow().get(n as usize).is_some_and(|(_, e)| e.folder)
     }
     pub(crate) fn target(&self, i: &Icons, n: i32) -> Result<IDropTarget> {
         let id = self.id(n as _)?;
@@ -1034,6 +1042,7 @@ impl List {
 mod tests {
     mod arranging;
     mod contents;
+    mod dragging;
     mod transfers;
 
     use super::*;
@@ -1253,7 +1262,7 @@ mod tests {
                 let mut effect = DROPEFFECT_COPY;
                 door.DragEnter(&data, MK_LBUTTON | MK_CONTROL, at, &mut effect).unwrap();
                 assert_eq!(effect, DROPEFFECT_COPY);
-                assert_ne!(list.send(LVM_GETITEMSTATE, 1, LVIS_DROPHILITED.0 as _), 0);
+                assert_eq!(crate::desk_glass::target_now(), 1);
             };
             enter();
             let pending = folder.with_file_name("incoming.txt");
@@ -1262,7 +1271,7 @@ mod tests {
             list.update();
             assert_eq!(icons.places().len(), 2);
             door.DragLeave().unwrap();
-            assert_eq!(list.send(LVM_GETITEMSTATE, 1, LVIS_DROPHILITED.0 as _), 0);
+            assert_eq!(crate::desk_glass::target_now(), -1);
             until(|| icons.places().len() == 3);
             enter();
             fs::remove_file(pending).unwrap();

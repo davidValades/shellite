@@ -5,114 +5,70 @@
 <p align="center">Windows 11 sin Explorer. Escritorio, barra, Inicio y carpetas, en Rust.<br>Y Explorer siempre está a un paso.</p>
 <p align="center"><a href="README.md">English</a> · <a href="#instalar">Instalar</a> · <a href="#medido">Medido</a> · <a href="#explorer-siempre-vuelve">Volver</a> · <a href="#gracias">Gracias</a></p>
 
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/dark.jpg">
-  <img src="docs/images/shellite-demo.gif" width="100%" alt="Shellite abre un repositorio, compara commits en dos columnas, prepara un mensaje, muestra el README y abre el Administrador de tareas desde Inicio.">
-</picture>
+<img src="docs/images/panels-es.jpg" width="100%" alt="Inicio, el panel principal, los ajustes rápidos y la barra de Shellite">
 
-<p align="center">Versión en desarrollo · 25 segundos · <a href="docs/images/dark.jpg">Imagen fija</a> · <a href="docs/demo/README.md">Cómo se hizo</a></p>
-
-> **Estado: 0.3.9, un experimento.** De momento lo usa una sola persona a diario.
+> **Esta página describe la 0.3.12, un experimento.** Lo que puedes descargar está en [Releases](https://github.com/davidValades/shellite/releases).
+> De momento lo usa una sola persona a diario. Cuenta con algún fallo.
 > Arranca junto a Explorer. Prescindir de Explorer es un ajuste, y viene apagado.
 > Los programas aún no están firmados ([política de firma](docs/CODE-SIGNING.md), en inglés). Windows Defender ha parado uno mientras ocupaba el sitio de Explorer.
 
 ## Qué es
 
-- **El escritorio.** Fondo, iconos, papelera, atajos con `Win`, notificaciones, programas de inicio y escritorios virtuales (`Win`+`Ctrl`+`D`, `←`, `→`, `F4`), sin `explorer.exe`.
-- **La barra.** Islas flotantes en lugar de la barra de tareas: aplicaciones con vistas en vivo, música, temporizadores, portapapeles, ajustes rápidos, búsqueda, limpieza de memoria (*Clean…*) y un botón *Mostrar escritorio* con vista previa al pasar el puntero sin ocultar la barra.
-- **Widgets en el escritorio.** Iconos opcionales de solo lectura sobre el escritorio para Correo, GitHub y Calendario, disponibles tanto junto a Explorer como en modo sin Explorer.
-- **Administrador de tareas.** Ventana propia con resumen de aplicaciones, buscador de procesos y gráficas de 60 segundos de CPU, memoria, disco y red, manteniendo `Ctrl`+`Mayús`+`Esc` para el Administrador de Windows.
-- **Carpetas.** Un gestor de archivos propio con pestañas, búsqueda, archivos ZIP que se abren como carpetas y menús integrados. Los [diálogos de Abrir y Guardar como](docs/MODO-SHELL.md#abrir-y-guardar-archivos) usan los mismos iconos, también en las descargas compatibles del navegador.
-- **Repositorios.** Todos tus proyectos Git en un sitio: lector de README, grafo de ramas, Fetch/Pull/Push, filtro de referencias, staging y commits locales, visor de diferencias en dos columnas y comparación entre commits.
+- **El escritorio.** Fondo, iconos, papelera, notificaciones que puedes contestar, programas de inicio y escritorios virtuales, sin `explorer.exe`. Mientras arrastras iconos, un cristal enseña dónde quedará cada uno o qué carpeta los recibe.
+- **Colocar ventanas con la Gota.** En *Acoplar ventanas*, elige Shellite, Windows o desactiva el acoplamiento. Con Shellite, arrastra una ventana al borde superior y suéltala en una zona. Puedes elegir mitades, una división 60/40, tercios, una zona central ancha o cuartos.
+- **La barra.** Islas flotantes en lugar de la barra de tareas: aplicaciones con vistas en vivo y sus documentos recientes, música, temporizadores, portapapeles, ajustes rápidos, búsqueda, unidades USB que se quitan con seguridad y limpieza de memoria.
+- **Ajustes propios.** Pantallas, sonido, red, Bluetooth, ratón, teclado, panel táctil, energía, accesibilidad, pantalla de bloqueo y más, sin abrir la Configuración de Windows. Un cambio de pantalla que podría dejarte sin imagen vuelve atrás a los 15 segundos si no lo confirmas. Los ajustes funcionan también a caballo entre dos pantallas con escalas distintas. [Lo que sigue en Windows](#lo-que-sigue-en-windows).
+- **Carpetas.** Un gestor de archivos pequeño, con pestañas, búsqueda y archivos ZIP que se abren como carpetas. Los archivos seleccionados que se tocan forman una sola pieza de cristal con tu color de énfasis. [Abrir y Guardar como](docs/MODO-SHELL.md#abrir-y-guardar-archivos) tienen el mismo aspecto.
+- **Efectos de ventana.** Elige Halo, Bruma, Gota, Persiana, Vuelo o Embudo al abrir, minimizar y restaurar ventanas. Si la ventana ya está visible, el efecto pasa por detrás o se atenúa si está maximizada. El gestor de archivos se abre desde su icono. Los efectos están desactivados de forma predeterminada y se pausan en los juegos, con el ahorro de batería o si desactivas las animaciones de Windows.
+- **Repositorios.** Todos tus proyectos Git en un sitio: lector de README, grafo de ramas, Fetch, Pull y Push, commits y diferencias en dos columnas.
+- **Administrador de tareas.** Consulta las aplicaciones abiertas, busca procesos y sigue el último minuto de CPU, memoria, disco y red. Tiene su propio icono. Al arrastrar un borde, la lista se ajusta al momento y las cuatro gráficas pasan a dos filas si falta espacio.
+- **Widgets en el escritorio.** Iconos opcionales de Correo, GitHub y Calendario que solo leen.
 
-La Configuración de Windows, la Microsoft Store y sus aplicaciones siguen funcionando. Los iconos se animan suavemente al pasar el puntero y los botones de cierre se iluminan en rojo con una cruz giratoria; *Configuración → Apariencia → Animar los iconos* desactiva el movimiento. En *Configuración → Barra → Islas* puedes unir las métricas de rendimiento arrastrando una sobre otra. Shellite consulta directamente a Windows el uso del motor gráfico más ocupado y la temperatura de GPU más alta disponible. Shellite usa la zona térmica de CPU si el firmware la identifica. En procesadores compatibles, *Configuración → Barra → Islas → Temperatura CPU* permite instalar un servicio opcional para todo el equipo. La instalación requiere permisos de administrador e incluye el instalador oficial de PawnIO si falta el controlador. Después, las cuentas normales pueden leer la temperatura sin avisos de administrador. Quitar el lector afecta a todas las cuentas y conserva PawnIO. [Módulos y licencias](crates/platform/pawnio/README.md). El modo juego puede priorizar el rendimiento mientras juegas.
+La [guía](docs/GUIA.md) explica con detalle los repositorios, el Administrador de tareas, los widgets y la barra.
+
+Sin Explorer, estas teclas son de Shellite:
+
+| Teclas | |
+| --- | --- |
+| `Win`+`I` | Ajustes de Shellite |
+| `Win`+`Tab` | Tus escritorios con sus ventanas |
+| `Win`+`Ctrl`+`D`, `←`, `→`, `F4` | Añadir, cambiar y cerrar escritorios |
+| `Win`+`Z` | Abrir la Gota si Shellite se encarga del acoplamiento. Usa las flechas para elegir y `Intro` para colocar la ventana |
+| `Win`+flechas | Mitades y cuartos de la pantalla, como al arrastrar a un borde o una esquina |
+| `Win`+`.` | Emojis, caras y signos |
+| `Win`+`Espacio` | Distribución del teclado |
+| `Win`+`D`, `Win`+`M` | El escritorio |
 
 ## De cerca
 
-![Inicio, el panel y los ajustes rápidos sobre una imagen de colinas](docs/images/panels.jpg)
+![Archivos seleccionados como una sola pieza de cristal en el gestor de Shellite](docs/images/folders-es.png)
 
-![Una carpeta en el gestor de Shellite](docs/images/folders.png)
+![La página de pantallas en los ajustes de Shellite](docs/images/settings-display-es.png)
 
-## Widgets en el escritorio
+![La lista de proyectos, con las ramas del elegido al lado](docs/images/repositories-es.png)
 
-![Widget opcional de Correo abierto junto a los iconos del escritorio en tema oscuro](docs/images/desktop-mail.png)
+[Cómo se hicieron las imágenes](docs/images/README.md) (en inglés). Los nombres, archivos y cuentas que aparecen son inventados.
 
-![Widget opcional de GitHub mostrando repositorios recientes en tema claro](docs/images/desktop-github.png)
+## Lo que sigue en Windows
 
-Activa *Configuración → General → Windows → Widgets en el escritorio* para colocar iconos de cuenta en modo lectura sobre el escritorio (desactivado por defecto):
+Shellite no lo sustituye todo. Esto todavía abre la Configuración o un programa de Windows:
 
-- **Correo** (Gmail y Outlook): los últimos 4 mensajes en texto plano y vista de lectura integrada.
-- **GitHub**: repositorios recientes y revisiones solicitadas, con enlace para abrir el repositorio o la PR en GitHub.
-- **Calendario** (Google Calendar y Microsoft Graph): las próximas 4 citas y su detalle.
+- **Windows Update, Seguridad de Windows**, tu cuenta de Microsoft, el PIN y la huella.
+- **Permisos y aplicaciones predeterminadas.** Windows quiere que lo decidas en sus propias páginas.
+- **Idiomas y región, impresoras, limpieza del disco** y los ajustes de notificaciones de Windows.
+- **Partes de una página:** IP fija, proxy y VPN; el color de énfasis; tamaño del texto y filtros de color; gestos del panel táctil con tres o cuatro dedos; poner el reloj en hora; programas de inicio de todos los usuarios o de la Store.
+- **Enviar la imagen a otra pantalla**, y la ventana para elegir una carpeta en otros programas.
 
-Cada widget ocupa una celda de una cuadrícula invisible sin tarjetas fijas, intercambia su posición al arrastrarlo (`Esc` cancela) y un doble clic en el fondo oculta o recupera los iconos. Tanto *Mostrar escritorio* (`Win`+`D`) como pasar el puntero por encima para previsualizar el escritorio mantienen visibles la barra y los widgets. Junto a Explorer se muestran en una capa anclada al fondo y recortada exactamente a sus iconos para no interferir con los clics ni los archivos de Explorer, sin inyección ni hooks.
+La mayoría de nuestras páginas tienen un botón que abre la de Windows. La Microsoft Store y sus aplicaciones siguen funcionando.
+[La lista completa, con los motivos](docs/AJUSTES-WINDOWS.md).
 
-Las cuentas se vinculan mediante el flujo OAuth oficial en el navegador con permisos estrictamente de solo lectura. Shellite no recoge contraseñas, cifra los tokens en local con DPAPI de Windows, solo carga datos al abrir el panel y cancela el trabajo al cerrarlo (sin sondeo en segundo plano). *Quitar del escritorio* oculta el icono conservando la cuenta vinculada; *Desvincular cuenta* pide confirmación y borra las credenciales locales. Puedes probarlos sin conexión con `shellite --desktop-demo` o consultar la configuración OAuth y el diseño en [docs/ESCRITORIO.md](docs/ESCRITORIO.md).
-
-## Administrador de tareas
-
-![Resumen del Administrador de tareas de Shellite en tema oscuro](docs/images/tasks.png)
-
-![Gráficas de rendimiento del Administrador de tareas en tema claro](docs/images/tasks-performance.png)
-
-Se abre desde el menú contextual de la barra, la búsqueda de Inicio, los paneles de CPU o memoria, el menú `Win`+`X` de Shellite o con `shellite --tasks`. `Ctrl`+`Mayús`+`Esc` sigue abriendo el Administrador de tareas de Windows aunque Shellite no esté abierto.
-
-- **Resumen** agrupa las aplicaciones del escritorio actual y solicita un cierre normal para que puedan pedir guardar los cambios.
-- **Procesos** permite filtrar por nombre o PID (`Ctrl`+`F`), ordenar por consumo de CPU, memoria privada o E/S e inspeccionar un proceso antes de forzar su cierre (con confirmación previa; los procesos elevados, críticos o protegidos no se fuerzan).
-- **Rendimiento** muestra el último minuto de CPU, memoria física, disco más activo y tráfico de red. `F5` pausa o reanuda el muestreo, y la recogida de datos se detiene automáticamente al minimizar u ocultar la ventana.
-
-## Tus repositorios
-
-![La lista de proyectos, con las ramas del elegido al lado](docs/images/repositories.png)
-
-*Repositorios* muestra los proyectos de `C:\repos`. Los que tienen cambios o commits por subir o bajar aparecen primero.
-Con un clic ves el README o las ramas del proyecto. Con dos entras en la carpeta. También puedes abrirlo en tu editor o en un terminal.
-
-![Un README con imágenes locales, código y enlaces en el panel lateral](docs/images/repository-readme.png)
-
-El mismo panel aparece dentro de la carpeta del proyecto. Shellite recuerda tu elección y muestra las ramas si no hay README. Puedes arrastrar su borde izquierdo para cambiar el ancho y hacer doble clic para volver al tamaño automático.
-Puedes seguir enlaces a otros archivos Markdown y volver. Las imágenes se leen del proyecto y nunca se descargan de Internet.
-
-![El historial de un proyecto, con las líneas de sus ramas](docs/images/history.png)
-
-En *Ramas*, elige *Cambios* para ver lo que tienes pendiente o un commit para ver qué cambió.
-La cruz oculta el panel y *… → Panel de Git* lo recupera. Git lee los datos en segundo plano.
-Mirar no cambia nada, y no ejecuta ningún hook ni filtro que venga con un repositorio.
-
-![Lo que ha cambiado en un archivo, línea a línea](docs/images/changes.png)
-
-En el grafo de *Ramas* o en *Historial*, **Fetch** actualiza las referencias, **Pull** avanza la rama sin crear una fusión y **Push** publica la rama sin forzar.
-Usa **Ctrl+Mayús+F**, **Ctrl+Mayús+L** o **Ctrl+Mayús+P**, respectivamente. Pull y Push requieren una rama con seguimiento remoto.
-Comprueba el destino antes de confirmar. Estas operaciones usan la configuración y los hooks de Git del proyecto.
-Para dejar los iconos estáticos, desactiva *Configuración → Apariencia → Animar los iconos*.
-
-Abre **Ramas, etiquetas y stashes** para explorar el historial por referencia. La marca ✓ identifica la rama activa.
-En una ventana estrecha, pulsa *Todas las ramas* o el nombre del filtro para desplegar el panel.
-Con **Ctrl+B** puedes buscar por nombre, moverte con las flechas y elegir con **Intro**. **Esc** limpia la búsqueda y después devuelve el foco al grafo.
-Elegir una referencia solo filtra la vista. No cambia la rama activa, no aplica stashes y no cambia el destino de Pull o Push.
-**F5** vuelve a leer las referencias locales. Para actualizar las ramas remotas usa **Fetch**.
-
-En *Cambios*, pulsa **+** para preparar un archivo o **−** para sacarlo del índice conservando tus ediciones.
-También puedes seleccionar una fila y pulsar **Espacio**. Con **Tab** alternas entre la lista y el mensaje.
-**Commit** (**Ctrl+Intro**) guarda solo lo preparado. Si sigues editando un archivo preparado, verás las dos versiones en filas distintas.
-**Commit & Push** (**Ctrl+Mayús+Intro**) crea el commit local y te pide confirmar el destino antes de publicar.
-Si cancelas el envío o falla, el commit queda en tu rama.
-
-### Revisar y comparar
-
-Abre un archivo en *Cambios* o un commit en *Historial*. Pulsa **D** para alternar entre la vista unificada y dos columnas.
-**W** ignora los espacios al comparar. **F3** y **Mayús+F3** saltan al bloque siguiente o anterior. Usa **←** y **→** para leer líneas largas.
-En un commit, **Tab** activa la lista de archivos. Elige uno con las flechas e **Intro** o vuelve a *Todos los archivos*.
-En *Cambios*, **Espacio** prepara o retira el archivo completo, incluso si has ocultado diferencias de espacios.
-
-Haz clic derecho en un commit del grafo y elige *Marcar para comparar*. En otro commit, abre el menú y elige *Diff* con los dos identificadores.
-El primero es la base y el segundo, el destino. En *Historial* también puedes usar **M** para marcar o desmarcar y **C** para comparar.
-**Mayús+F10** abre el menú del commit seleccionado. Desde ahí puedes copiar el SHA, crear una rama local (**B**) o una etiqueta ligera (**T**).
-Escribe el nombre, pulsa **Intro** y confirma, o cancela con **Esc**. La rama activa y tus archivos se mantienen como estaban.
-
-> ¿Tienes los proyectos en otro sitio? Pon su carpeta en la variable de entorno `SHELLITE_REPOS`.
+Al elegir el inicio sin Explorer, Shellite también desactiva la búsqueda y los widgets de Windows. Windows pide permiso de administrador una vez. El cambio se aplica a todas las cuentas y se puede deshacer en *Ajustes → Windows → Aplicaciones*. Si lo rechazas, no vuelve a pedirlo. Ajustes indica si Windows solo permite desactivar una de las dos funciones. Microsoft no documenta esta opción para Windows Home.
 
 ## Medido
+
+Menos es mejor. Todo se midió en un solo ordenador, el de David: es una indicación, no una promesa. Las cifras de días distintos nunca comparten tabla.
+
+**0.3.12: Pendiente.** Se medirá junto con Windows, en la misma sesión.
 
 ### 0.3.8 en lugar de Explorer, en reposo
 
@@ -129,7 +85,10 @@ La sesión entera el 31 de diciembre de 2026, primero con Shellite 0.3.8 como sh
 La CPU varía más entre series que entre Shellite y Explorer. Otros programas mantuvieron el equipo en torno al 11 % en las dos mitades, así que no era un reposo completo. Es un solo ordenador, el de David.
 Las piezas de Windows para Inicio, Búsqueda y Widgets siguen en memoria también sin Explorer. Por eso el conjunto ahorra unos 59 MB y no más.
 
-### 0.3.7 «Optimium» frente a Explorer
+### Mediciones anteriores
+
+<details>
+<summary><b>0.3.7 «Optimium» frente a Explorer</b></summary>
 
 | Caso | Shellite | Explorer |
 | --- | ---: | ---: |
@@ -140,7 +99,10 @@ Las piezas de Windows para Inicio, Búsqueda y Widgets siguen en memoria tambié
 
 Shellite no tenía precarga y Explorer ya estaba en ejecución. Las cifras proceden de una sola máquina, así que deben tomarse como una indicación, no como una comparativa general.
 
-### 29–30 de diciembre de 2026 (PC de David)
+</details>
+
+<details>
+<summary><b>29–30 de diciembre de 2026 (PC de David)</b></summary>
 
 Cifras medidas el 29 y el 30 de diciembre de 2026 en un solo PC, el de David: son una referencia de esa máquina, no una promesa para cualquier equipo. Menos es mejor. Las barras están a escala dentro de cada fila.
 
@@ -152,7 +114,10 @@ Cifras medidas el 29 y el 30 de diciembre de 2026 en un solo PC, el de David: so
 
 El ejecutable de la barra ocupa **4,98 MB** en la **0.3.2**.
 
-### Medición anterior completa (28 de diciembre de 2026)
+</details>
+
+<details>
+<summary><b>Medición anterior completa (28 de diciembre de 2026)</b></summary>
 
 El 28 de diciembre de 2026 probamos el Explorador de Windows y una compilación de la 0.2.0. Después probamos la 0.1.1
 en el mismo ordenador. La tabla muestra medianas. Menos es mejor. **La 0.2.0 medida es anterior al lector de README
@@ -192,6 +157,8 @@ El [guion de pruebas](bench/bench.ps1) describe las mediciones. Los tiempos de r
 | El estado de los 34 | 1,6 s, en segundo plano |
 | El historial de un proyecto con sus ramas | 88 ms, el más lento 332 ms |
 
+</details>
+
 ## Instalar
 
 En PowerShell, sin permisos de administrador:
@@ -199,6 +166,8 @@ En PowerShell, sin permisos de administrador:
 ```powershell
 irm https://raw.githubusercontent.com/davidValades/shellite/main/install.ps1 | iex
 ```
+
+No pregunta nada. Si usas Smooth, tus ajustes se conservan y Smooth vuelve a arrancar si quitas Shellite.
 
 **Qué hace esa línea.** Ejecuta [`install.ps1`](install.ps1), que está en este repositorio y puedes leer antes:
 
@@ -225,9 +194,11 @@ gh attestation verify shellite.exe --repo davidValades/shellite
 
 Si el aviso no te convence, espera a una versión firmada. No apagues el antivirus por esto.
 
-No pregunta nada. Unas veces al día mira en GitHub si hay una versión nueva y te avisa; llega con un clic. Se apaga en *Configuración → General*.
+Para iniciar sesión sin Explorer: *Configuración → General → Iniciar sesión sin Explorer*, o `shellite --desktop on`.
 
 ## Explorer siempre vuelve
+
+Nadie debería quedarse sin escritorio, así que hay más de un camino:
 
 - Mantén <kbd>Mayús</kbd> al iniciar sesión: Explorer, solo esa vez.
 - Dos arranques fallidos seguidos: el ajuste se apaga solo.
@@ -235,13 +206,55 @@ No pregunta nada. Unas veces al día mira en GitHub si hay una versión nueva y 
 - Al salir de Shellite, o si falla tres veces en un minuto, Explorer arranca al momento.
 - El modo seguro y las demás cuentas no cambian. No se toca ningún archivo del sistema.
 
+Para quitarlo: *Configuración de Windows → Aplicaciones → Shellite*.
+
+## Actualizaciones
+
+Shellite avisa cuando hay una versión nueva, y llega con un clic. Si la nueva no arranca, vuelve la anterior.
+Nada se instala solo. *Configuración → General → Buscar nuevas versiones* apaga incluso la búsqueda.
+
+## Límites conocidos
+
+- Cambiar la resolución, y que vuelva sola a los 15 segundos, ya se ha probado en un ordenador real. Girar, mover y combinar pantallas, y el HDR, han pasado la comprobación de Windows, pero aún no se han probado en pantallas reales.
+- El Panel de control y otros lugares que no están en un disco se abren en una ventana de Shellite con la vista de Windows dentro.
+- Las aplicaciones de la Store que arrancan solas no lo hacen sin Explorer.
+- Sin probar: juegos con antitrampas, días de uso sin reiniciar, ARM64 y las barras de otros programas en varias pantallas reales.
+
+## Compilarlo
+
+[Rust](https://rustup.rs) y las herramientas de compilación de C++ de Visual Studio.
+
+```
+cargo build --release -p smooth-shell          target\release\shellite.exe
+target\release\shellite.exe --try              junto a la barra de Windows, sin ocupar teclas
+```
+
+El gestor de archivos es un espacio de trabajo aparte, explicado en [files/ORIGIN.md](files/ORIGIN.md) (en inglés). `shellite.exe` lo busca a su lado:
+
+```
+cargo build --release --manifest-path files/Cargo.toml -p rust-explorer
+copy files\target\release\rust-explorer.exe target\release\shellite-files.exe
+```
+
+[docs/DESIGN.md](docs/DESIGN.md) (en inglés) cuenta cómo funcionan la barra y el Administrador de tareas, [docs/MODO-SHELL.md](docs/MODO-SHELL.md) el escritorio, y [docs/ESCRITORIO.md](docs/ESCRITORIO.md) los widgets opcionales y su configuración OAuth.
+
 ## Privacidad
 
 Sin cuenta. Las [estadísticas opcionales](tools/telemetry/README.md) están desactivadas por defecto. En las versiones compatibles puedes compartir desde Privacidad un identificador aleatorio, versión y funciones activadas una vez al día. El uso de CPU y memoria y los indicadores de fallo se autorizan por separado. Unas veces al día Shellite comprueba en GitHub si hay una nueva versión (se puede desactivar). Todo lo demás que usa la red solo se activa cuando lo enciendes: el tiempo, los calendarios, la actividad de GitHub, los límites de planes de IA y los widgets opcionales de escritorio para Correo, GitHub y Calendario (con tokens OAuth de solo lectura cifrados en local con DPAPI de Windows y consultados solo al abrir cada panel).
 
 ## Gracias
 
-Shellite es una versión modificada de **[Smooth](https://github.com/fursonek/smooth)** (GPL-3.0), de fursonek. Las carpetas son de
-**[WinRust](https://github.com/HuhDept/WinRust)** (MIT o Apache-2.0). El resto está en el [README en inglés](README.md).
+Shellite se apoya en el trabajo de otros:
 
-[GNU GPL, versión 3](LICENSE). Sin relación con Microsoft, la Rust Foundation ni los proyectos citados.
+- **[Smooth](https://github.com/fursonek/smooth)**, de fursonek y colaboradores, GPL-3.0. La barra, Inicio, los paneles y todo su
+  aspecto. Shellite es una versión modificada de Smooth 0.6.0. Si quieres la barra y nada más, usa Smooth.
+- **[WinRust](https://github.com/HuhDept/WinRust)**, de HuhDept y colaboradores, MIT o Apache-2.0. El gestor de archivos, y cómo vivir
+  sin Explorer.
+
+## Licencia
+
+[GNU GPL, versión 3](LICENSE). `motion`, `shapes` y `compose` también se pueden usar con MIT o Apache 2.0, como en Smooth.
+Datos del tiempo de [Open-Meteo](https://open-meteo.com), CC BY 4.0.
+
+Sin relación con Microsoft, la Rust Foundation ni los proyectos citados. Windows es una marca de Microsoft.
+<p align="center">Sigue el desarrollo: <a href="https://x.com/ShelliteWin">@ShelliteWin</a> en X</p>

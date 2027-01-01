@@ -14,7 +14,7 @@ use crate::win::{self, Ev};
 use smooth_core::config::Island;
 use smooth_core::Rect;
 use smooth_platform::util::{hwnd, id as handle};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use windows::core::*;
@@ -51,7 +51,7 @@ struct Node {
 
 #[derive(Default)]
 struct Snap {
-    origin: (i32, i32),
+    origin: Cell<(i32, i32)>,
     nodes: Vec<Node>,
     focus: usize,
 }
@@ -103,14 +103,19 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
     Some((slot, if id >> 19 & 1 == 1 { Place::Body(n) } else { Place::Chrome(n) }))
 }
 
-/// Copy what is shown now.
-fn snapshot(s: &crate::overlay::Overlay, st: &crate::state::State, focus: Option<(isize, Slot, Place)>) -> Rc<Snap> {
-    let mut out = Snap { origin: (s.m.x, s.m.y), ..Default::default() };
+/// Copy what is shown now. `host`: the screen with the settings. What of them reaches over to this one is found here, where
+/// it is seen, and only here.
+fn snapshot(s: &crate::overlay::Overlay, host: Option<&crate::overlay::Overlay>, st: &crate::state::State, focus: Option<(isize, Slot, Place)>) -> Rc<Snap> {
+    let mut out = Snap { origin: Cell::new((s.m.x, s.m.y)), ..Default::default() };
     let slots = [Slot::Menu, Slot::Toast, Slot::Sheet, Slot::Pop].into_iter().chain(s.bar.iter().map(|b| Slot::Bar(b.0)));
     for slot in slots {
-        let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.side.shows(i))) else { continue };
+        let from = host.filter(|_| slot == Slot::Sheet && s.guest().is_some()).unwrap_or(s);
+        let guest = !std::ptr::eq(from, s);
+        let Some(f) = from.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.side.shows(i))) else { continue };
         let group = surface_no(slot) << 20 | GROUP;
-        let px = |r: Rect| crate::surface::px(r, s.scale);
+        let (dx, dy) = ((from.m.x - s.m.x) as f32, (from.m.y - s.m.y) as f32);
+        let px = |r: Rect| crate::surface::px(r, from.scale).offset(dx, dy);
+        let here = |r: Rect| slot != Slot::Sheet || (0.0..s.m.w as f32).contains(&r.cx()) && (0.0..s.m.h as f32).contains(&r.cy());
         let node = Node { id: group, parent: 0, name: crate::views::title(st, &f.what), role: None, r: px(f.rect), value: 0.0, text: None, secret: false, hidden: false };
         out.nodes.push(node.clone());
         for p in f.page.order() {
@@ -119,18 +124,26 @@ fn snapshot(s: &crate::overlay::Overlay, st: &crate::state::State, focus: Option
                 Act::Field(x) => Some(x),
                 _ => None,
             };
+            let at = px(r.offset(f.rect.x, f.rect.y));
+            if (guest || matches!(f.what, What::Settings(_))) && !here(at) {
+                continue;
+            }
             let id = encode(slot, p);
             let selected = st.overview.is_some() && matches!(f.what, What::Switcher) && matches!(spot.act, Act::Window(h) if st.switch.get(st.selected) == Some(&h)) && s.surface(Slot::Menu).is_none();
-            if selected || field.is_some() && field == st.field {
+            if selected || field.is_some() && field == st.field || focus == Some((from.input, slot, p)) {
                 out.focus = id;
             }
-            let hidden = matches!(p, Place::Body(_)) && !f.page.in_view(r);
+            let seen = match p {
+                Place::Body(_) => f.page.in_view(r),
+                Place::Chrome(i) => f.page.shown(i),
+            };
+            let hidden = !seen || !here(at);
             out.nodes.push(Node {
                 id,
                 parent: group,
                 name: if spot.detail.is_empty() { spot.label.clone() } else { format!("{}, {}", spot.label, spot.detail) },
                 role: Some(spot.role),
-                r: px(r.offset(f.rect.x, f.rect.y)),
+                r: at,
                 value: spot.value,
                 text: field.map(|x| if x == Field::WifiPassword { String::new() } else { st.draft(x).to_string() }),
                 secret: field == Some(Field::WifiPassword),
@@ -138,14 +151,12 @@ fn snapshot(s: &crate::overlay::Overlay, st: &crate::state::State, focus: Option
             });
         }
     }
-    if let Some((_, slot, p)) = focus.filter(|f| f.0 == s.input) {
-        out.focus = encode(slot, p);
-    }
     Rc::new(out)
 }
 
 pub fn publish(a: &App) {
-    let all = a.screens.iter().map(|s| (s.input, snapshot(s, &a.st, a.focus)));
+    let host = a.host().map(|n| &a.screens[n]);
+    let all = a.screens.iter().map(|s| (s.input, snapshot(s, host, &a.st, a.focus)));
     let all: HashMap<_, _> = all.collect();
     SNAPS.set(all);
     // The keyboard stays in the field while the arrows move through a list: say what is chosen.
@@ -191,15 +202,25 @@ pub fn focused(a: &App) {
     let Some((win, slot, p)) = a.focus else { return };
     if listening() {
         publish(a);
-        let it: IRawElementProviderSimple = Item { win, id: encode(slot, p) }.into();
+        let id = encode(slot, p);
+        let win = a.screens.iter().find(|s| snap(s.input).focus == id && (s.input == win || slot == Slot::Sheet && s.guest().is_some())).map_or(win, |s| s.input);
+        let it: IRawElementProviderSimple = Item { win, id }.into();
         unsafe {
             let _ = UiaRaiseAutomationEvent(&it, UIA_AutomationFocusChangedEventId);
         }
     }
 }
-/// The window is about to go.
+/// A move changes only the screen coordinates, not the controls in the snapshot.
+pub fn move_task_window(win: isize, origin: (i32, i32)) {
+    SNAPS.with_borrow(|snaps| {
+        if let Some(s) = snaps.get(&win) {
+            s.origin.set(origin);
+        }
+    });
+}
+
 pub fn task_window(win: isize, origin: (i32, i32), items: impl Iterator<Item = (usize, Rect, String, Option<String>, bool)>) {
-    let mut out = Snap { origin, ..Snap::default() };
+    let mut out = Snap { origin: Cell::new(origin), ..Snap::default() };
     for (id, r, name, text, focus) in items {
         if focus {
             out.focus = id;
@@ -235,7 +256,7 @@ fn nothing<T>() -> Result<T> {
     Err(Error::empty())
 }
 fn on_screen(win: isize, r: Rect) -> UiaRect {
-    let (ox, oy) = snap(win).origin;
+    let (ox, oy) = snap(win).origin.get();
     UiaRect { left: (ox as f32 + r.x) as f64, top: (oy as f32 + r.y) as f64, width: r.w as f64, height: r.h as f64 }
 }
 fn ask(win: isize, id: usize, a: Ask) {
@@ -483,8 +504,24 @@ impl IValueProvider_Impl for Item_Impl {
 }
 
 #[cfg(test)]
+pub fn check_field(a: &mut App, win: isize, place: Place, x: i32, y: i32) {
+    publish(a);
+    let id = encode(Slot::Sheet, place);
+    assert_eq!(snap(win).focus, id);
+    let root: IRawElementProviderFragmentRoot = Root { win }.into();
+    unsafe {
+        let hit = root.ElementProviderFromPoint(x as f64, y as f64).unwrap().BoundingRectangle().unwrap();
+        let focused = root.GetFocus().unwrap().BoundingRectangle().unwrap();
+        assert_eq!((hit.left, hit.top, hit.width, hit.height), (focused.left, focused.top, focused.width, focused.height));
+        assert!((hit.left..hit.left + hit.width).contains(&(x as f64)));
+    }
+    a.asked(win, id, Ask::Text("Sample".into()));
+    assert_eq!(a.st.draft(Field::Name), "Sample");
+}
+
+#[cfg(test)]
 pub fn check_overview(s: &crate::overlay::Overlay, st: &crate::state::State, expected: &str) {
-    let tree = snapshot(s, st, None);
+    let tree = snapshot(s, None, st, None);
     let node = tree.node(tree.focus).expect("selected Win+Tab tile has no UIA focus");
     assert_eq!(node.name, expected);
     assert!(!node.hidden);

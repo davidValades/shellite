@@ -48,7 +48,7 @@ pub struct Lister {
     owners: RefCell<HashMap<isize, Owner>>,
 }
 
-fn class(h: HWND) -> String {
+pub fn class(h: HWND) -> String {
     let mut b = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
@@ -75,6 +75,11 @@ fn overlay_style(ex: WINDOW_EX_STYLE) -> bool {
     click_through(ex) || ex.contains(WS_EX_NOACTIVATE)
 }
 
+/// A window of its own that can be seen and has a title bar, as dialogs do.
+pub fn has_title(h: isize) -> bool {
+    let w = hwnd(h);
+    unsafe { IsWindowVisible(w).as_bool() && GetAncestor(w, GA_ROOT) == w && GetWindowLongW(w, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0 }
+}
 /// Would the taskbar show it?
 fn on_taskbar(h: HWND) -> bool {
     unsafe {
@@ -95,6 +100,25 @@ fn on_taskbar(h: HWND) -> bool {
         }
         !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
     }
+}
+
+/// Windows that are there but on another desktop.
+pub fn cloaked_ones() -> std::collections::HashSet<isize> {
+    unsafe extern "system" fn each(h: HWND, all: LPARAM) -> BOOL {
+        unsafe {
+            if IsWindowVisible(h).as_bool() && cloaked(h) {
+                (*(all.0 as *mut std::collections::HashSet<isize>)).insert(id(h));
+            }
+        }
+        true.into()
+    }
+    let mut all = std::collections::HashSet::new();
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut all as isize)) };
+    all
+}
+/// The frame Windows puts around an app from the Store.
+pub fn from_store(h: isize) -> bool {
+    class(hwnd(h)) == "ApplicationFrameWindow"
 }
 
 fn window_aumid(h: HWND) -> Option<String> {
@@ -205,6 +229,10 @@ pub fn exists(h: isize) -> bool {
 pub fn activate(h: isize) {
     unsafe {
         let w = hwnd(h);
+        // The other way to the front brings it back as well. Asked for both, a maximised one would lose its size.
+        if IsIconic(w).as_bool() && !crate::util::heard() {
+            return SwitchToThisWindow(w, true);
+        }
         // Windows refuses this for programs that run as administrator, but lets us switch to them,
         // which brings them back as well.
         if IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_RESTORE).as_bool() {
@@ -365,6 +393,9 @@ pub fn throw(h: isize, right: bool) {
     let on = unsafe { MonitorFromWindow(hwnd(h), MONITOR_DEFAULTTONEAREST).0 as isize };
     let places: Vec<_> = all.iter().map(|m| rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32)).collect();
     let Some(to) = all.iter().position(|m| m.id == on).and_then(|i| smooth_core::session::beside(&places, i, right)) else { return };
+    if crate::tiles::over(h, HMONITOR(on as _), all[to].id) {
+        return;
+    }
     if let Some(l) = landing(h, all[to].x + all[to].w / 2, all[to].y + all[to].h / 2) {
         move_to(h, &l);
     }
@@ -650,6 +681,8 @@ pub enum Change {
     Taskbar,
     /// A window is being dragged to an edge: the screen, and the part of the desktop it would get there. `None`: no longer.
     Edge(Option<(isize, Rect)>),
+    Layout(Option<(isize, smooth_core::zones::Drop)>),
+    Placed(isize, isize, smooth_core::zones::Zone),
     /// A window like the one Windows shows the volume in; which one.
     Bubble(isize),
     /// A window of a program was shown, or (`true`) uncovered, as Windows does with apps from the Store; only with `OPENED`.
@@ -924,6 +957,54 @@ mod tests {
             assert!(listed_game(&p.to_lowercase()), "{p}");
         }
     }
+    /// On such a desktop Windows takes no input from programs, as while some games run.
+    #[test]
+    fn a_maximised_window_comes_back_maximised() {
+        use windows::Win32::System::StationsAndDesktops::*;
+        std::thread::spawn(|| unsafe {
+            let desk = CreateDesktopW(&HSTRING::from(format!("ShelliteMaximised-{}", std::process::id())), None, None, Default::default(), GENERIC_ALL.0, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            let (say, hear) = std::sync::mpsc::channel();
+            let to = desk.0 as usize;
+            // Of a thread that needs a moment to answer, or nothing is ever asked for twice.
+            let program = std::thread::spawn(move || {
+                SetThreadDesktop(HDESK(to as _)).unwrap();
+                let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Maximised"), WS_OVERLAPPEDWINDOW, 50, 50, 400, 300, None, None, None, None).unwrap();
+                let _ = ShowWindow(h, SW_MAXIMIZE);
+                say.send(id(h)).unwrap();
+                let mut m = MSG::default();
+                while GetMessageW(&mut m, None, 0, 0).as_bool() && m.message != WM_APP {
+                    std::thread::sleep(Duration::from_millis(20));
+                    DispatchMessageW(&m);
+                }
+            });
+            let h = hear.recv().unwrap();
+            let wait = |ok: &dyn Fn() -> bool| {
+                let t = Instant::now();
+                while !ok() {
+                    assert!(t.elapsed() < Duration::from_secs(20));
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            for behind in [false, false, true] {
+                minimize(h);
+                wait(&|| minimized(h));
+                if behind {
+                    restore_behind(h, 0);
+                } else {
+                    activate(h);
+                }
+                wait(&|| !minimized(h));
+                std::thread::sleep(Duration::from_millis(150));
+                assert!(IsZoomed(hwnd(h)).as_bool(), "it was asked for twice, and the second time took its size");
+            }
+            PostMessageW(Some(hwnd(h)), WM_APP, Default::default(), Default::default()).unwrap();
+            program.join().unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+
     #[test]
     fn borderless_maximised_windows_are_not_full_screen() {
         let screen = RECT { left: 0, top: 0, right: 2560, bottom: 1600 };

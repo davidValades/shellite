@@ -14,6 +14,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const ICONS: PCWSTR = w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp");
 pub const PICTURES: PCWSTR = w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.jxl");
+/// What the lock screen takes.
+pub const PHOTOS: PCWSTR = w!("*.jpg;*.jpeg;*.png;*.bmp");
+/// The panel may have closed while the user was choosing a file.
+pub fn confirm_lock(question: &str) -> bool {
+    unsafe { MessageBoxW(None, &HSTRING::from(question), w!("Shellite"), MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES }
+}
 /// Blocks, so call it on its own thread.
 pub fn file(kinds: PCWSTR) -> Option<String> {
     unsafe {

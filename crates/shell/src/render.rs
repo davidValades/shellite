@@ -33,7 +33,7 @@ thread_local! {
     static SCROLL: Cell<f32> = const { Cell::new(0.0) };
 }
 
-/// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb] [scroll=300] [effect=drop]`
+/// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb] [contrast=dark|light] [scroll=300] [effect=drop]`
 /// With an accent the picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -46,13 +46,22 @@ pub fn run(args: &[String]) -> Result<()> {
         gfx.shared.set_locale(smooth_core::i18n::tag());
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        let contrast = match val("contrast") {
+            Some("light") => Some([0xfffaef, 0x3d3d3d, 0x903909, 0xfff5e3]),
+            Some(_) => Some([0x202020, 0xffffff, 0x8ee3f0, 0x263b50]),
+            None => None,
+        };
+        if let Some(c) = contrast {
+            st.pal = Palette::contrast(c.map(rgb));
+        }
         SCROLL.set(val("scroll").and_then(|s| s.parse().ok()).unwrap_or(0.0));
         if let Some(e) = val("effect") {
             st.cfg.look.window_effect = Config::parse(&format!("[look]\nwindow_effect = \"{e}\"")).look.window_effect;
         }
+        st.cfg.look.window_frames = has("frames");
         let name = args.first().map_or("bar", |s| s.as_str());
         if matches!(name, "tasks" | "tasks-processes" | "tasks-performance" | "tasks-detail") {
-            return crate::monitor::render(&gfx, name, args.get(1).map_or("tasks.png", String::as_str), scale, st.pal);
+            return crate::monitor::render(&gfx, name, args.get(1).map_or("tasks.png", String::as_str), scale, st.pal, has("compact"));
         }
         if name == "icon-motion" {
             return icon_motion(&gfx, args.get(1).map_or(".", String::as_str), scale, has("calm"));
@@ -680,9 +689,24 @@ fn pick(st: &mut State, fonts: &smooth_compose::painter::Shared, name: &str) -> 
         }
         "tip" => What::Tip("Visual Studio Code".into()),
         "menu-confirm" => What::Menu(Menu::Confirm(crate::control::Ask::Forget("Attic 5G".into()))),
+        "menu-filter" => What::Menu(Menu::Confirm(crate::control::Ask::Access(smooth_platform::access::Change::Aid(smooth_platform::access::Aid::Filter, true)))),
+        "menu-lock" => What::Menu(Menu::Confirm(crate::control::Ask::Lock { path: None, confirmed: false })),
         "menu-pick" => What::Menu(Menu::Pick([("1920 × 1200", true), ("1280 × 720", false)].map(|(name, on)| (name.into(), on, crate::control::Ask::Search)).into())),
+        "settings-features" => {
+            use os::search_policy::{Choice, Value};
+            (st.desktop, st.features) = (true, Choice { search: Value::Absent, widgets: Value::Absent });
+            What::Settings(Page::Apps)
+        }
         "settings-trial" => {
             st.trial = Some(crate::control::Trial::demo());
+            What::Settings(Page::Display)
+        }
+        "settings-display-drag" => {
+            let all = st.control.screens.as_ref().map_or(vec![], |s| s.all.clone());
+            st.control.moving = crate::control::Moving::new(&all, "2", 72.0, (0.0, 0.0)).map(|mut m| {
+                m.to(&all, -170.0, 5.0);
+                m
+            });
             What::Settings(Page::Display)
         }
         "settings-ai-drag" => {

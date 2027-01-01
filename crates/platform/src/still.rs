@@ -13,7 +13,7 @@ const STILL: PCWSTR = w!("Shellite.Effects.Still.1");
 const COMING: PCWSTR = w!("Shellite.Effects.Coming.1");
 
 /// Our own mark: the number of this process, and when it began, which tells it apart from a later one with the same number.
-fn me() -> Option<usize> {
+pub(crate) fn me() -> Option<usize> {
     let began = unsafe { crate::wins::started(GetCurrentProcess()) }?;
     Some(value(began, std::process::id()))
 }
@@ -21,7 +21,7 @@ fn value(began: u64, pid: u32) -> usize {
     (began as u32 as usize) << 32 | pid as usize
 }
 /// Whether the process that left this mark has ended.
-fn gone(by: usize) -> bool {
+pub(crate) fn gone(by: usize) -> bool {
     unsafe {
         let p = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, by as u32) {
             Ok(p) => windows::core::Owned::new(p),
@@ -32,14 +32,14 @@ fn gone(by: usize) -> bool {
         WaitForSingleObject(*p, 0) == WAIT_OBJECT_0 || crate::wins::started(*p).is_some_and(|began| value(began, by as u32) != by)
     }
 }
-fn mark(h: isize, what: PCWSTR) -> bool {
+pub(crate) fn mark(h: isize, what: PCWSTR) -> bool {
     me().is_some_and(|me| unsafe { SetPropW(hwnd(h), what, Some(HANDLE(me as _))) }.is_ok())
 }
-fn unmark(h: isize, what: PCWSTR) {
+pub(crate) fn unmark(h: isize, what: PCWSTR) {
     let _ = unsafe { RemovePropW(hwnd(h), what) };
 }
 /// Whoever left this mark is gone.
-fn orphan(h: isize, what: PCWSTR) -> bool {
+pub(crate) fn orphan(h: isize, what: PCWSTR) -> bool {
     let by = unsafe { GetPropW(hwnd(h), what) }.0 as usize;
     by != 0 && gone(by)
 }

@@ -3,6 +3,7 @@
 pub mod ask;
 pub mod bin;
 pub mod clash;
+pub mod glass;
 pub mod menu;
 pub mod paint;
 

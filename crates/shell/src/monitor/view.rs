@@ -4,7 +4,7 @@ use smooth_compose::{Align, Painter, TextStyle};
 use smooth_core::i18n::decimal_comma;
 use smooth_core::rect;
 
-const LINE: f32 = 45.;
+use smooth_core::monitor::Layout;
 const LABELS: [&str; 4] = ["CPU", "Memory", "Disk", "Network"];
 const COLUMNS: [&str; 5] = ["Name", "CPU", "Memory", "I/O read", "I/O write"];
 
@@ -38,29 +38,19 @@ struct View<'a, 'b> {
 
 impl Manager {
     pub(super) fn draw(&mut self, p: &Painter, animations: Option<&crate::ui::glyph::Animations>) {
-        let mut a = p.area().inset(20., 0.);
-        let title = a.cut_top(58.);
-        let footer = a.cut_bottom(52.);
-        let tabs = a.cut_top(42.);
-        let cards = if self.tab != Tab::Processes {
-            a.cut_top(15.);
-            Some(a.cut_top(if a.h < 410. { 94. } else { 125. }))
-        } else {
-            None
-        };
-        let heading = a.cut_top(59.);
-        let labels = a.cut_top(28.);
-        self.page = ((a.h / LINE).floor() as usize).max(1);
-        self.offset = self.offset.min(self.rows.len().saturating_sub(self.page));
+        let layout = Layout::new(p.area(), self.tab != Tab::Processes);
+        let Layout { title, footer, tabs, heading, labels, body: a, cards, .. } = layout;
+        self.fit_page((a.h / layout.row).floor() as usize);
+        p.edges.set(self.palette.edges.then_some(self.palette));
         let mut v = View { p, m: self, c: self.palette, animations, spots: Vec::new(), glyphs: Vec::new() };
         v.header(title, tabs);
         if let Some(cards) = cards {
-            v.cards(cards)
+            v.cards(cards, layout.stacked)
         }
         if self.tab == Tab::Performance {
             v.performance(heading, rect(a.x, labels.y, a.w, a.h + labels.h));
         } else {
-            v.list(heading, labels, a);
+            v.list(heading, labels, a, &layout);
         }
         v.footer(footer);
         if let Some(selection) = &self.selection {
@@ -79,6 +69,7 @@ impl Manager {
                 id
             });
         }
+        self.focus = self.focus.filter(|a| spots.iter().any(|s| s.action == *a));
         self.spots = spots;
     }
 }
@@ -116,8 +107,11 @@ impl View<'_, '_> {
     fn header(&mut self, mut a: Rect, tabs: Rect) {
         let c = self.c;
         let logo = a.cut_left(26.).center(25., 25.);
-        self.p.fill(logo, 7., c.accent);
-        self.p.chart(logo.inset(3., 4.), &[0.45, 0.45, 0.48, 0.95, 0.05, 0.52, 0.52], 1.9, c.on_accent, false);
+        if let Some(icon) = &self.m.logo {
+            self.p.image_fit(icon, logo, 1.);
+        } else {
+            self.p.icon(g::SPEED, logo, 20., c.accent);
+        }
         a.cut_left(11.);
         let zoom = self.m.maximised;
         for (glyph, name, action) in [
@@ -126,12 +120,15 @@ impl View<'_, '_> {
             ('\u{e921}', "Minimise", Action::Minimise),
             (if c.dark { g::SUN } else { g::NIGHT }, if c.dark { "Light" } else { "Dark" }, Action::Theme),
         ] {
+            if action == Action::Theme && c.edges {
+                continue;
+            }
             self.icon(a.cut_right(36.).center(31., 31.), glyph, tr(name), action);
-            if action == Action::Minimise {
+            if action == Action::Minimise && !c.edges {
                 self.p.fill(a.cut_right(13.).center(1., 17.), 0., c.line);
             }
         }
-        self.label(tr("Task Manager"), a, 17., 600, c.text);
+        self.label(tr("Task Manager"), a, if a.w < 250. { 14. } else { 17. }, 600, c.text);
         self.p.fill(tabs, 12., c.card);
         let w = (tabs.w - 8.) / 3.;
         for (i, (tab, s, ch)) in [(Tab::Overview, "Overview", g::APPS), (Tab::Processes, "Processes", g::TODO), (Tab::Performance, "Performance", g::SPEED)].into_iter().enumerate() {
@@ -142,10 +139,12 @@ impl View<'_, '_> {
                 self.p.fill(r, 9., if c.dark { c.text.alpha(0.16) } else { Color::WHITE.alpha(0.86) })
             }
             self.spot(r, Action::Tab(tab), name);
-            let width = (self.p.measure(name, 13.5, 600) + 26.).min(r.w);
-            let mut item = r.center(width, r.h);
-            self.p.icon(ch, item.cut_left(23.), 16., if active { c.accent } else { c.dim });
-            self.text(name, item, 13.5, if active { 600 } else { 400 }, if active { c.text } else { c.dim }, Align::Center);
+            let width = self.p.measure(name, 13.5, 600) + 26.;
+            let mut item = r.center(width.min(r.w), r.h);
+            if width <= r.w {
+                self.p.icon(ch, item.cut_left(23.), 16., if active { c.accent } else { c.dim });
+            }
+            self.text(name, item, if width - 23. > r.w { 11.5 } else { 13.5 }, if active { 600 } else { 400 }, if active { c.text } else { c.dim }, Align::Center);
         }
     }
     fn tone(&self, i: usize) -> Color {
@@ -185,11 +184,9 @@ impl View<'_, '_> {
         self.p.chart(r, &values, 1.9, self.tone(i), true);
         self.p.circle(area.right(), area.bottom() - values.last().unwrap().clamp(0., 1.) * area.h, 2., self.tone(i));
     }
-    fn cards(&mut self, area: Rect) {
-        let gap = 11.;
-        let width = (area.w - 3. * gap) / 4.;
+    fn cards(&mut self, cards: [Rect; 4], stacked: bool) {
         for (i, ch) in [g::CPU, g::MEMORY, g::DISK, g::NETWORK].into_iter().enumerate() {
-            let r = rect(area.x + (width + gap) * i as f32, area.y, width, area.h);
+            let r = cards[i];
             self.p.fill(r, 16., self.c.card);
             if self.m.tab == Tab::Performance && self.m.metric == i {
                 self.p.stroke(r.inset(0.75, 0.75), 16., 1.5, self.tone(i));
@@ -197,22 +194,46 @@ impl View<'_, '_> {
             let name = tr(LABELS[i]);
             let (value, unit) = self.value(i);
             self.spot(r, Action::Metric(i), &format!("{name}, {value} {unit}"));
-            let mut a = r.inset(13., 8.);
-            let mut top = a.cut_top(25.);
+            let mut a = r.inset(if r.w < 150. { 9. } else { 13. }, if stacked { 5. } else { 8. });
+            let mut top = a.cut_top(if stacked { 19. } else { 25. });
             self.p.icon(ch, top.cut_left(18.), 17., self.tone(i));
             top.cut_left(6.);
             self.label(name, top, 13., 500, self.c.dim);
-            let mut line = a.cut_top(35.);
-            let size = if width < 170. { 22. } else { 28. };
-            let w = (self.p.measure(&value, size, 600) + 6.).min(line.w - self.p.measure(unit, 12., 500) - 2.);
-            self.label(&value, line.cut_left(w.max(10.)), size, 600, self.c.text);
-            self.label(unit, line.offset(0., 3.), 12., 500, self.c.dim);
-            self.plot(rect(r.x + 5., a.y + 2., r.w - 10., a.h), i);
+            let mut size = if stacked {
+                20.
+            } else if r.w < 170. || r.h < 94. {
+                22.
+            } else {
+                28.
+            };
+            let unit_w = self.p.measure(unit, 12., 500) + 3.;
+            let limit = a.w - unit_w - if stacked { 46. } else { 6. };
+            while size > 13. && self.p.measure(&value, size, 600) > limit {
+                size -= 1.;
+            }
+            let w = self.p.measure(&value, size, 600) + 5.;
+            let mut line = if stacked { a.cut_left(w + unit_w) } else { a.cut_top(size + 7.) };
+            self.label(&value, line.cut_left(w), size, 600, self.c.text);
+            self.label(unit, line.offset(0., 2.), 12., 500, self.c.dim);
+            if stacked {
+                a.cut_left(8.);
+                self.plot(a.inset(0., 3.), i);
+            } else {
+                self.plot(rect(r.x + 5., a.y + 2., r.w - 10., a.h), i);
+            }
         }
     }
-    fn columns(&self, mut area: Rect) -> [Rect; 5] {
+    fn columns(&self, mut area: Rect, inline_io: bool) -> [Rect; 5] {
         let w = (area.w * 0.146).clamp(88., 145.);
         area.cut_right(34.);
+        if inline_io {
+            let memory = area.cut_right(w);
+            let cpu = area.cut_right(w * 0.76);
+            // Keep both I/O sort buttons above the second line of each row.
+            let write = area.cut_right(27.);
+            let read = area.cut_right(27.);
+            return [area, cpu, memory, read, write];
+        }
         let write = area.cut_right(w);
         let read = area.cut_right(w);
         let memory = area.cut_right(w);
@@ -248,20 +269,28 @@ impl View<'_, '_> {
         }
         self.label(visible, r, 13., 400, c.text);
     }
-    fn list(&mut self, mut head: Rect, labels: Rect, area: Rect) {
+    fn list(&mut self, mut head: Rect, labels: Rect, area: Rect, layout: &Layout) {
         let c = self.c;
         let processes = self.m.tab == Tab::Processes;
-        self.search(head.cut_right((head.w * 0.34).max(200.)).inset(0., 12.));
+        let width = (head.w * 0.34).max(172.);
+        self.search(head.cut_right(width).center(width, (head.h - 6.).min(35.)));
         let title = tr(if processes { "Processes" } else { "Apps" });
         let name_w = self.p.measure(title, 17., 600) + 12.;
         self.label(title, head.cut_left(name_w), 17., 600, c.text);
         let count = head.cut_left(42.).center(40., 22.);
         self.p.fill(count, 11., c.card);
         self.text(&self.m.rows.len().to_string(), count, 12., 600, c.dim, Align::Center);
-        for (i, mut r) in self.columns(labels).into_iter().enumerate() {
+        for (i, mut r) in self.columns(labels, layout.inline_io).into_iter().enumerate() {
             let active = self.m.order.column == i;
             let name = tr(COLUMNS[i]);
             self.spot(r, Action::Sort(i), name);
+            if layout.inline_io && i >= 3 {
+                self.p.icon(if i == 3 { g::DOWN } else { g::UP }, r, 13., if active { c.accent } else { c.dim });
+                if active {
+                    self.p.fill(rect(r.cx() - 6., r.bottom() - 3., 12., 2.), 1., c.accent);
+                }
+                continue;
+            }
             if active {
                 let arrow = if i == 0 { r.offset(self.p.measure(name, 12.5, 600) + 12., 0.).cut_left(17.) } else { r.cut_right(17.) };
                 self.p.icon(if self.m.order.reverse { g::DOWN } else { g::UP }, arrow, 11., c.accent);
@@ -284,16 +313,26 @@ impl View<'_, '_> {
             self.text(text, area, 14., 400, c.dim, Align::Center);
         }
         for (i, row) in m.rows.iter().skip(m.offset).take(m.page).enumerate() {
-            let r = rect(area.x, area.y + LINE * i as f32 + 1., area.w, LINE - 1.);
-            let mut cols = self.columns(r);
+            let r = rect(area.x, area.y + layout.row * i as f32 + 1., area.w, layout.row - 1.);
+            let mut cols = self.columns(r, layout.inline_io);
             let values: Vec<_> = row.values.iter().enumerate().map(|(i, v)| reading(i, *v)).collect();
             let desc = values.iter().zip(&COLUMNS[1..]).map(|(v, k)| format!("{} {v}", tr(k))).collect::<Vec<_>>().join(", ");
             self.spot(r, Action::Details(row.id), &format!("{}, PID {}, {desc}", row.name, row.id.pid));
             let icon = cols[0].cut_left(42.).center(24., 24.);
             self.app_icon(row, icon);
             cols[0].cut_right(6.);
-            if processes {
-                self.label(&row.name, cols[0].cut_top(24.), 13., 500, c.text);
+            if layout.inline_io {
+                let top = rect(cols[0].x, r.y, cols[1].x - cols[0].x - 6., r.h * 0.54);
+                for col in &mut cols[1..=2] {
+                    col.h = top.h;
+                }
+                let suffix = if !processes && row.count > 1 { format!(" ({})", row.count) } else { String::new() };
+                self.label(&format!("{}{suffix}", row.name), top, 13., 500, c.text);
+                let pid = if processes { format!("PID {}   ", row.id.pid) } else { String::new() };
+                let io = rect(top.x, top.bottom(), cols[2].right() - top.x, r.h - top.h);
+                self.label(&format!("{pid}↓ {}   ↑ {}", values[2], values[3]), io, 11., 400, c.dim);
+            } else if processes {
+                self.label(&row.name, cols[0].cut_top(r.h * 0.55), 13., 500, c.text);
                 self.label(&format!("PID {}", row.id.pid), cols[0].offset(0., -2.), 11.5, 400, c.dim);
             } else {
                 let suffix = if row.count > 1 { format!(" ({})", row.count) } else { String::new() };
@@ -302,7 +341,7 @@ impl View<'_, '_> {
                 self.label(&row.name, cols[0].cut_left(w), 13.5, 500, c.text);
                 self.label(&suffix, cols[0], 12., 400, c.dim);
             }
-            for (j, text) in values.iter().enumerate() {
+            for (j, text) in values.iter().take(if layout.inline_io { 2 } else { 4 }).enumerate() {
                 let hot = m.order.column == j + 1 && m.offset + i == 0 && m.order.reverse && row.values[j].is_some_and(|x| x > 0.);
                 self.text(text, cols[j + 1], 13., if hot { 600 } else { 400 }, if hot { c.accent } else { c.text }, Align::Right);
             }
@@ -329,7 +368,7 @@ impl View<'_, '_> {
         self.label(tr(title), head.cut_left(head.w * 0.65), 17., 600, c.text);
         let (v, unit) = self.value(i);
         self.text(&format!("{v} {unit}"), head, 15., 600, self.tone(i), Align::Right);
-        let foot = area.cut_bottom(76.).inset(0., 8.);
+        let foot = if area.h < 170. { area.cut_bottom(58.).inset(0., 4.) } else { area.cut_bottom(76.).inset(0., 8.) };
         let axis = area.cut_bottom(27.);
         area.cut_left(52.);
         area.cut_right(5.);
@@ -362,12 +401,22 @@ impl View<'_, '_> {
 
     fn stat(&self, r: Rect, label: &str, value: &str) {
         self.p.fill(r, 12., self.c.card);
-        let mut a = r.inset(13., 6.);
+        let mut a = r.inset(if r.w < 165. { 7. } else { 13. }, if r.h < 55. { 3. } else { 6. });
         self.label(label, a.cut_top(20.), 12., 400, self.c.dim);
         self.label(value, a, 16., 600, self.c.text);
     }
     fn footer(&mut self, mut a: Rect) {
         let c = self.c;
+        if !self.m.maximised {
+            let bounds = self.p.area();
+            let pivot = (bounds.right() - 13., bounds.bottom() - 13.);
+            self.p.transformed(pivot, -45., 1., || {
+                for (width, dy) in [(13., 0.), (7., 4.)] {
+                    self.p.fill(rect(pivot.0 - width / 2., pivot.1 + dy, width, 1.5), 0.75, c.accent);
+                }
+            });
+            a.cut_right(7.);
+        }
         self.p.fill(rect(a.x, a.y, a.w, 1.), 0., c.line);
         let paused = self.m.paused;
         let status = tr(if paused { "Paused" } else { "Live" });
@@ -381,8 +430,8 @@ impl View<'_, '_> {
         self.spot(r, Action::Return, name);
         self.p.icon(g::RIGHT, r.cut_right(24.), 12., c.accent);
         self.text(name, r, 13., 600, c.accent, Align::Right);
-        if self.m.rows.len() > self.m.page {
-            let mut paging = a.center(170., 32.);
+        if self.m.tab != Tab::Performance && self.m.rows.len() > self.m.page {
+            let mut paging = a.center(a.w.min(170.), 32.);
             self.icon(paging.cut_left(30.), g::LEFT, tr("Previous"), Action::Prev);
             self.icon(paging.cut_right(30.), g::RIGHT, tr("Next"), Action::Next);
             let m = self.m;
@@ -400,7 +449,7 @@ impl View<'_, '_> {
         let app = self.m.tab == Tab::Overview;
         let row = &s.row;
         self.p.fill(self.p.area(), 0., Color::BLACK.alpha(0.5));
-        let box_r = self.p.area().center(470., if s.confirm { 220. } else { 335. });
+        let box_r = self.p.area().center(470_f32.min(self.p.area().w - 16.), if s.confirm { 220. } else { 335. });
         self.p.fill(box_r, 20., c.solid);
         self.p.stroke(box_r, 20., 1., c.line);
         let mut a = box_r.inset(22., 20.);
@@ -418,8 +467,9 @@ impl View<'_, '_> {
                 self.label(tr("Unsaved progress will be lost"), a, 13., 500, c.bad)
             }
         } else {
+            let step = (a.w + 10.) / 2.;
             for i in 0..4 {
-                self.stat(rect(a.x + 218. * (i % 2) as f32, a.y + 69. * (i / 2) as f32, 208., 62.), tr(COLUMNS[i + 1]), &reading(i, row.values[i]));
+                self.stat(rect(a.x + step * (i % 2) as f32, a.y + 69. * (i / 2) as f32, step - 10., 62.), tr(COLUMNS[i + 1]), &reading(i, row.values[i]));
             }
             a.cut_top(139.);
             if s.failed || !can_end {
@@ -428,11 +478,11 @@ impl View<'_, '_> {
         }
         if can_end {
             let label = tr(if app { "Close" } else { "End task" });
-            self.button(buttons.cut_right(160.), label, if s.confirm { Action::Confirm } else { Action::Ask }, true);
+            self.button(buttons.cut_right((a.w * 0.37).min(160.)), label, if s.confirm { Action::Confirm } else { Action::Ask }, true);
             buttons.cut_right(9.);
         }
         if !s.confirm && !row.windows.is_empty() {
-            self.button(buttons.cut_right(140.), tr("Show program"), Action::Show, false);
+            self.button(buttons.cut_right((a.w * 0.34).min(140.)), tr("Show program"), Action::Show, false);
             buttons.cut_right(9.);
         }
         self.button(buttons, tr(if s.confirm { "Cancel" } else { "Back" }), Action::Back, false);

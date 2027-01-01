@@ -14,6 +14,8 @@ use std::rc::Rc;
 
 pub const W: f32 = 880.0;
 pub const H: f32 = 620.0;
+/// The title and what is next to it. The settings can be moved by it.
+pub const HEAD: f32 = 62.0;
 const NAV: f32 = 216.0;
 pub(super) const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
@@ -28,7 +30,7 @@ fn lifted_account_tracks_the_press_inside_the_viewport() {
     assert_eq!(preview_rect(area, 800.0).bottom(), area.h);
 }
 
-fn page(p: Page) -> (char, &'static str) {
+pub fn page(p: Page) -> (char, &'static str) {
     match p {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
@@ -40,17 +42,30 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
-        Page::About => (g::INFO, tr("About")),
+        Page::About => (g::INFO, tr("About Shellite")),
         Page::Power => (g::ENERGY, tr("Power")),
         Page::Startup => (g::BOLT, tr("At startup")),
         Page::Apps => (g::APPS, tr("Apps")),
-        Page::Wallpaper => (g::PICTURE, tr("Wallpaper")),
+        Page::Wallpaper => (g::PICTURE, tr("Personalisation")),
         Page::Time => (g::CLOCK, tr("Date and time")),
         Page::Display => (g::SCREEN, tr("Display")),
         Page::Sound => (g::SPEAKER, tr("Sound")),
         Page::Network => (g::NETWORK, tr("Network and internet")),
         Page::Bluetooth => (g::BLUETOOTH, "Bluetooth"),
+        Page::Input => (g::MOUSE, tr("Mouse and keyboard")),
+        Page::Snap => (g::WINDOW, tr("Snap windows")),
+        Page::Access => (g::ACCESS, tr("Accessibility")),
+        Page::System => (g::COMPUTER, tr("About this PC")),
     }
+}
+/// What is written above a page in the menu, where a new group begins.
+fn group(p: Page) -> Option<&'static str> {
+    Some(match p {
+        Page::Display => tr("Devices and network"),
+        Page::Wallpaper => tr("Look and use"),
+        Page::Apps => tr("Computer"),
+        _ => return None,
+    })
 }
 
 /// Glyph, name, the page it stands for, and what a click does.
@@ -67,9 +82,31 @@ fn nav_lines(p: Page) -> Vec<NavLine> {
         v
     } else {
         let mut v: Vec<_> = Page::ALL.map(line).into();
-        v.push((g::WINDOW, "Windows", None, open(Page::WINDOWS[0])));
+        // What is used most comes first, and About stays the last.
+        v.insert(1, (g::WINDOW, "Windows", None, open(Page::WINDOWS[0])));
         v
     }
+}
+
+/// How high a line of the menu is, what is written between them, and how many of them there is room for.
+fn nav_steps(h: f32, lines: usize, heads: usize) -> (f32, f32, usize) {
+    const HEAD: f32 = 24.0;
+    const LEAST: f32 = 26.0;
+    let step = |heads: usize| ((h - heads as f32 * HEAD) / lines.max(1) as f32).min(40.0);
+    if heads > 0 && step(heads) >= LEAST {
+        (step(heads), HEAD, lines)
+    } else if step(0) >= LEAST {
+        (step(0), 0.0, lines)
+    } else {
+        // The rest is further down. Whole lines fill the room, and none is cut.
+        let room = ((h / 30.0) as usize).max(1);
+        (h / room as f32, 0.0, room)
+    }
+}
+/// The first line that is shown.
+fn nav_top(at: SideAt, lines: usize, room: usize, open: Option<usize>) -> usize {
+    let top = at.top.min(lines.saturating_sub(room));
+    open.filter(|_| at.follow).map_or(top, |i| following(top, room, i))
 }
 
 pub fn draw(ui: &mut Ui, p: Page) {
@@ -82,18 +119,44 @@ pub fn draw(ui: &mut Ui, p: Page) {
     top.cut_left(10.0);
     ui.text(smooth_core::APP, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
-    let lines = nav_lines(p);
-    // On a low screen the lines move together.
-    let step = (nav.h / lines.len() as f32).min(40.0);
-    for (gl, name, x, act) in lines {
+    ui.field(nav.cut_top(34.0), Field::Pages, tr("Search settings"), Some(g::SEARCH), 13.0);
+    nav.cut_top(6.0);
+    let typed = ui.st.draft(Field::Pages).trim();
+    let found = !typed.is_empty();
+    let lines = if found { crate::search::pages(typed) } else { nav_lines(p) };
+    if lines.is_empty() {
+        ui.text(tr("Nothing found"), nav.cut_top(40.0).inset(11.0, 0.0), 13.0, 400, c.dim);
+    }
+    // On a low screen the lines move together, and do without what is written between them.
+    let heads = if found { 0 } else { lines.iter().filter(|l| l.2.is_some_and(|p| group(p).is_some())).count() };
+    let (step, head, room) = nav_steps(nav.h, lines.len(), heads);
+    // What was found begins with the best.
+    let at = if found && ui.st.side.follow { SideAt::default() } else { ui.st.side };
+    let (count, area) = (lines.len(), nav);
+    let first = nav_top(at, count, room, lines.iter().position(|l| l.2 == Some(p)).filter(|_| !found));
+    let spots = ui.out.spots.len();
+    if count > room {
+        nav.w -= 6.0;
+        let bar = area.h * room as f32 / count as f32;
+        ui.p.fill(rect(area.right() - 2.0, area.y + area.h * first as f32 / count as f32, 3.0, bar), 1.5, c.faint);
+        nav.y -= first as f32 * step;
+        nav.h = count as f32 * step;
+    }
+    for (i, (gl, name, x, act)) in lines.into_iter().enumerate() {
+        if let Some(t) = x.and_then(group).filter(|_| !found && head > 0.0) {
+            ui.text(t, nav.cut_top(head).inset(11.0, 0.0), 11.5, 600, c.faint);
+        }
         let r = nav.cut_top(step).inset(0.0, 1.5);
         let on = x == Some(p);
-        if on {
+        if on && (first..first + room).contains(&i) {
             ui.out.ring = Some((r, 12.0));
         }
         let s = ui.spot(r, name, 12.0, act);
         if x.is_some() {
             s.role = Role::Radio(on);
+        }
+        if !(first..first + room).contains(&i) {
+            continue;
         }
         let mut q = r.inset(11.0, 0.0);
         ui.glyph(gl, q.cut_left(18.0), 15.0, if on { c.accent } else { c.dim });
@@ -103,11 +166,15 @@ pub fn draw(ui: &mut Ui, p: Page) {
             ui.p.circle(r.right() - 14.0, r.cy(), 3.5, c.accent);
         }
     }
+    if count > room {
+        ui.out.side = Some(Side { area, spots: spots..ui.out.spots.len(), top: first, room });
+    }
     ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
     let mut a = a.inset(26.0, 16.0);
     let mut head = a.cut_top(42.0);
     ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
-    if let Some(url) = p.url() {
+    // On these pages nothing is left to do there.
+    if let Some(url) = p.url().filter(|_| !matches!(p, Page::Display | Page::Snap)) {
         let label = tr("Open in Windows");
         let w = ui.p.measure(label, 13.0, 600) + 28.0;
         head.cut_right(8.0);
@@ -390,7 +457,19 @@ fn rows(l: &mut List, p: Page) {
     let st = l.ui.st;
     let cfg = &st.cfg;
     match p {
-        Page::Display | Page::Sound | Page::Network | Page::Bluetooth | Page::Power | Page::Startup | Page::Apps | Page::Wallpaper | Page::Time => super::control::rows(l, p),
+        Page::Display
+        | Page::Sound
+        | Page::Network
+        | Page::Bluetooth
+        | Page::Power
+        | Page::Startup
+        | Page::Apps
+        | Page::Wallpaper
+        | Page::Time
+        | Page::Input
+        | Page::Snap
+        | Page::Access
+        | Page::System => super::control::rows(l, p),
         Page::General => {
             l.section(tr("Basics"));
             let all = smooth_core::i18n::locales();
@@ -404,9 +483,8 @@ fn rows(l: &mut List, p: Page) {
             l.section("Windows");
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.switch(tr("Sign in without Explorer"), tr("An experiment. Hold Shift while signing in to get Explorer back."), st.desktop, Act::Desktop(!st.desktop));
-            // It stays while it is on, so that it can be turned off again.
-            if let Some(off) = st.search_off.filter(|off| st.desktop || *off) {
-                l.switch(tr("Turn off Windows search"), tr("Saves memory · For all users, from the next sign-in"), off, Act::WindowsSearch(!off));
+            if !st.desktop {
+                l.note(&format!("{}: {}", tr("Turn off Windows Search and Widgets"), tr("All users · Administrator required · Next sign-in")));
             }
             l.toggle(tr("Desktop widgets"), tr("Optional account icons on the desktop for Mail, GitHub and Calendar"), cfg.general.desktop_widgets, |c| c.general.desktop_widgets ^= true);
             if cfg.general.desktop_widgets {
@@ -449,6 +527,23 @@ fn rows(l: &mut List, p: Page) {
             effects(l);
             if !matches!(cfg.look.window_effect, WindowEffect::None | WindowEffect::Funnel) {
                 l.toggle(tr("Also when minimising and restoring"), tr("From the bar and with the shortcuts of Shellite"), cfg.look.effect_minimise, |c| c.look.effect_minimise ^= true);
+            }
+            l.section(tr("Windows of other programs"));
+            l.toggle(tr("Shellite's colours around them"), tr("Line, corners and the title bar that Windows draws"), cfg.look.window_frames, |c| c.look.window_frames ^= true);
+            if cfg.look.window_frames {
+                l.note(tr("Programs that draw their own title bar only get the line and the corners. Those that run as administrator stay as they are."));
+                let except = &cfg.look.frames_except;
+                let open = st.tasks.iter().filter(|t| !t.windows.is_empty()).map(|t| &t.id);
+                for id in except.iter().chain(open.filter(|id| !except.contains(id))) {
+                    let (app, on) = (id.clone(), !except.contains(id));
+                    let act = Act::Set(Rc::new(move |c| {
+                        c.look.frames_except.retain(|e| *e != app);
+                        if on {
+                            c.look.frames_except.push(app.clone());
+                        }
+                    }));
+                    l.switch(&st.app_name(id), "", on, act);
+                }
             }
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
@@ -624,6 +719,7 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + B", tr("Apps in the background")),
                 ("Win + V", tr("What you copied")),
                 ("Win + Ctrl + V", tr("Sound")),
+                ("Win + Z", tr("Arrange windows")),
                 ("Alt + Tab", tr("Switch windows")),
                 ("Ctrl + ↵", tr("Open a result as administrator")),
                 ("Esc", tr("Close")),
@@ -1178,6 +1274,46 @@ fn preview_layout(area: Rect, groups: &[(Island, usize)]) -> Vec<(Island, Rect)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_used_most_is_at_the_top_and_about_at_the_end() {
+        // The keyboard and a screen reader follow the same lines.
+        let own = nav_lines(Page::General);
+        let at = |v: &[NavLine], p: Page| v.iter().position(|l| l.2 == Some(p));
+        assert!(at(&own, Page::General) == Some(0) && own[1].1 == "Windows" && own[2].2 == Some(Page::Look));
+        assert_eq!(own.last().unwrap().2, Some(Page::About));
+        let windows = nav_lines(Page::Sound);
+        assert!(windows[0].2.is_none() && windows[1].2 == Some(Page::Display) && windows[2].2 == Some(Page::Sound));
+        assert!(matches!(&windows.last().unwrap().3, Act::Url(u) if u == "ms-settings:"));
+        assert_eq!(windows[windows.len() - 2].2, Some(Page::System));
+        assert!(page(Page::System).1 != page(Page::About).1);
+    }
+    #[test]
+    fn a_low_screen_still_has_the_whole_menu() {
+        // 1080 lines at 225 %, 768 at 150 %, and less than that.
+        for (h, whole) in [(H, true), (720.0 - 90.0, true), (512.0 - 90.0, false), (480.0 - 90.0, false), (360.0 - 90.0, false)] {
+            let area = h.min(H) - 28.0 - 46.0 - 6.0 - 40.0;
+            for lines in [12, 15, 17, 40] {
+                let (step, head, room) = nav_steps(area, lines, 3);
+                let between = if head > 0.0 { head * 3.0 } else { 0.0 };
+                assert!(step >= 26.0 && step * room as f32 + between <= area + 0.01, "{h} {lines}: {step} x {room}");
+                assert!(!whole || lines > 17 || room == lines);
+                // The open page is always there, every line can be reached, and the nearest way is taken.
+                for open in 0..lines {
+                    let top = nav_top(SideAt { top: 0, follow: true }, lines, room, Some(open));
+                    assert!((top..top + room).contains(&open) && top + room <= lines);
+                    let side = Side { area: rect(0.0, 0.0, 1.0, 1.0), spots: 5..5 + lines, top, room };
+                    assert_eq!(side.to_show(5 + open), None);
+                    let end = side.to_show(4 + lines).unwrap_or(top);
+                    assert!((end..end + room).contains(&(lines - 1)));
+                    assert_eq!((side.turned(100), side.turned(-100), side.to_show(4), side.to_show(5 + lines)), (lines - room, 0, None, None));
+                }
+            }
+        }
+        // Somebody who has turned the wheel is not taken back.
+        assert_eq!(nav_top(SideAt { top: 4, follow: false }, 17, 8, Some(0)), 4);
+        assert_eq!(nav_top(SideAt { top: 40, follow: false }, 17, 8, None), 9);
+    }
 
     #[test]
     fn minus_stays_readable_on_tinted_badges_in_both_themes() {

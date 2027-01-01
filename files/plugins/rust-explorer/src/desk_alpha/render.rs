@@ -9,6 +9,9 @@ use crate::{ST, WALL, desk, put, shown_name, ui, desk_icons::{self, PX_PARGB, ar
 
 // ---------- Dirty-Rect Compositor ----------
 
+/// How far around the rectangle that chooses there is something of it.
+pub(super) fn marquee_reach() -> i32 { ui::glass::lasso_reach() }
+
 struct RenderGuard;
 impl Drop for RenderGuard { fn drop(&mut self) { RENDERING.set(false); } }
 
@@ -219,6 +222,14 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
                     if !rects_intersect(rect_inflate(it.tile, 6), eff) { continue; }
                     let is_hot = hot == it.idx as isize;
                     if it.drop_lit { draw_rounded_rect(g, it.tile, rad, argb(96, accent), Some((argb(215, accent), 1.5))); }
+                    else if ui::glass::on() {
+                        if it.sel || is_hot {
+                            // The same pixels as those of GDI+: one has to be done before the other begins.
+                            GdipFlush(g, FlushIntentionSync);
+                            ui::glass::on_wallpaper(surf.dc, it.tile, it.lbl_top, eff, it.sel, is_hot);
+                            GdiFlush();
+                        }
+                    }
                     else if it.sel && is_hot { draw_rounded_rect(g, it.tile, rad, 0x4DFF_FFFF, Some((0x9EFF_FFFF, 1.0))); }
                     else if it.sel { draw_rounded_rect(g, it.tile, rad, 0x3DFF_FFFF, Some((0x7AFF_FFFF, 1.0))); }
                     else if is_hot { draw_rounded_rect(g, it.tile, rad, 0x24FF_FFFF, Some((0x3DFF_FFFF, 1.0))); }
@@ -243,7 +254,16 @@ pub(super) unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: 
                 }
                 if let Some((a, b)) = marquee {
                     let mr = norm_rect(a, b);
-                    if rects_intersect(rect_inflate(mr, 2), eff) { draw_crisp_marquee(g, mr, accent); }
+                    if rects_intersect(rect_inflate(mr, marquee_reach()), eff) {
+                        if ui::glass::on() {
+                            GdipFlush(g, FlushIntentionSync);
+                            let saved = SaveDC(surf.dc);
+                            IntersectClipRect(surf.dc, eff.left, eff.top, eff.right, eff.bottom);
+                            ui::glass::lasso(surf.dc, mr);
+                            RestoreDC(surf.dc, saved);
+                            GdiFlush();
+                        } else { draw_crisp_marquee(g, mr, accent); }
+                    }
                 }
                 if let Some(ghost) = &drag_ghost {
                     let mut ia: *mut GpImageAttributes = ptr::null_mut();

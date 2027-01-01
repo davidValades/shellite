@@ -26,6 +26,7 @@ fn main() {
     println!("cargo:rerun-if-changed=res");
     let mut r = winresource::WindowsResource::new();
     r.set_icon("res/shellite.ico")
+        .set_icon_with_id("res/tasks.ico", "2")
         .set_manifest_file("res/smooth.manifest")
         .set("ProductName", "Shellite")
         .set("FileDescription", "Shellite")

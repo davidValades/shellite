@@ -279,6 +279,31 @@ impl Glass {
         self.frost.replace(Some(v));
         Ok(())
     }
+    /// Show live what is on another piece of glass of the same size: on the next screen, where the other one
+    /// cannot reach. It is painted once, there; scrolling, highlights and everything else that moves come along.
+    pub fn mirror(&self, of: &Glass) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let seen = c.CreateVisualSurface()?;
+        seen.SetSourceVisual(&of.content)?;
+        seen.StartAnimation(h!("SourceOffset"), &of.expr(h!("Vector2(g.px - g.w * g.ax, g.py - g.h * g.ay)"))?)?;
+        seen.StartAnimation(h!("SourceSize"), &of.expr(h!("Vector2(g.w, g.h)"))?)?;
+        let brush = c.CreateSurfaceBrushWithSurface(&seen)?;
+        // Pixel for pixel: it is never stretched.
+        brush.SetStretch(CompositionStretch::None)?;
+        brush.SetHorizontalAlignmentRatio(0.0)?;
+        brush.SetVerticalAlignmentRatio(0.0)?;
+        let v = c.CreateSpriteVisual()?;
+        v.SetBrush(&brush)?;
+        v.StartAnimation(h!("Offset"), &self.expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
+        v.StartAnimation(h!("Size"), &self.expr(h!("Vector2(g.w, g.h)"))?)?;
+        self.content.Children()?.RemoveAll()?;
+        self.content.Children()?.InsertAtTop(&v)
+    }
+    /// Fade and zoom around its middle from now on. It may have moved since it came.
+    pub fn centre(&self) -> Result<()> {
+        let r = self.target().rect;
+        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })
+    }
     /// Attach the glass to the top edge as a droplet notch with concave shoulders of `ear` pixels.
     /// Pass `0.0` to return to a normal rounded rectangle.
     pub fn set_notch(&self, ear: f32) -> Result<()> {
@@ -404,7 +429,7 @@ impl Glass {
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
         rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
+        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * if p.edges { 1.0 } else { 0.3 })))?)?;
         self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
 
         self.shadow.SetBrush(&s.shadow)?;
@@ -576,6 +601,34 @@ pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: 
             put(props, name, target)
         }
     }
+}
+
+/// Come up, stay and go again.
+pub fn veil(v: &impl Interface, up: Duration, hold: Duration, down: Duration) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    let all = up + hold + down;
+    let at = |t: Duration| t.as_secs_f32() / all.as_secs_f32().max(0.001);
+    a.InsertKeyFrame(0.0, 0.0)?;
+    a.InsertKeyFrameWithEasingFunction(at(up), 1.0, &ease(&c)?)?;
+    a.InsertKeyFrame(at(up + hold), 1.0)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease(&c)?)?;
+    a.SetDuration(span(all))?;
+    v.StartAnimation(h!("Opacity"), &a)
+}
+
+/// Come up as far as `most` and go again.
+pub fn dim(v: &impl Interface, most: f32, time: Duration) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrame(0.0, 0.0)?;
+    a.InsertKeyFrame(0.4, most)?;
+    a.InsertKeyFrame(0.6, most)?;
+    a.InsertKeyFrame(1.0, 0.0)?;
+    a.SetDuration(span(time))?;
+    v.StartAnimation(h!("Opacity"), &a)
 }
 
 pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration) -> Result<()> {

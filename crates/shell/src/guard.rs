@@ -50,9 +50,17 @@ pub fn watch(pid: u32) {
         ((code, util::now() - started), owner)
     };
     // First of all: without a picture nobody sees the rest. Also when the next copy is there already, which knows nothing of it.
-    displays::recover(owner, "guard-exit", Some(code.0));
+    let screens = displays::recover(owner, "guard-exit", Some(code.0));
+    clean_up(code);
+    // While the computer is locked they have to wait, and nothing else should.
+    if let Some(s) = screens {
+        s.wait();
+    }
+}
+fn clean_up(code: (u32, i64)) {
     // Only what that process left. A copy that is there already keeps its own.
     smooth_platform::still::recover("effects-guard");
+    smooth_platform::frames::recover("frames-guard");
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
         restore("guard-exit", Some(code.0));

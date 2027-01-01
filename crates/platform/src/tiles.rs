@@ -2,25 +2,52 @@
 use crate::util::{hwnd, id, thread};
 use crate::wins::{exists, frame, info, minimize, move_to, pid, Change, Landing};
 use smooth_core::tiles::{at_edge, keep_in, step, Arrow, Spot, Step, Tile};
+use smooth_core::zones::{self, Drop, Layout, Zone};
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::Duration;
-use windows::core::BOOL;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+#[derive(Clone, Copy, Debug)]
+enum Target {
+    Edge(Tile),
+    Layout(Zone),
+}
+
+impl Target {
+    fn place(self, work: Rect) -> Rect {
+        match self {
+            Self::Edge(t) => t.place(work),
+            Self::Layout(z) => z.place(work),
+        }
+    }
+}
+
 /// What a window was like before it was put somewhere: its outer size and place, and the scale they are for.
 #[derive(Clone, Copy, Debug)]
 struct Kept {
     pid: u32,
-    tile: Tile,
+    target: Target,
+    serial: u64,
     free: Rect,
     dpi: u32,
+}
+impl Kept {
+    fn place(self, work: Rect) -> Rect {
+        self.target.place(work)
+    }
+    fn holds(self, r: Rect, work: Rect) -> bool {
+        let p = self.place(work);
+        let want = keep_in((r.w.max(p.w), r.h.max(p.h)), p, work);
+        [r.x - want.x, r.y - want.y, r.w - want.w, r.h - want.h].iter().all(|d| d.abs() <= 2.)
+    }
 }
 static KEPT: Mutex<Option<HashMap<isize, Kept>>> = Mutex::new(None);
 fn kept(h: isize) -> Option<Kept> {
@@ -55,7 +82,14 @@ fn spot(h: isize, work: Rect) -> Spot {
         return Spot::Full;
     }
     let Some(at) = frame(w).map(|(r, e)| seen(r, e)) else { return Spot::Free };
-    let big = || kept(h).map(|k| k.tile).filter(|t| t.holds_big(at, work));
+    let big = || {
+        kept(h)
+            .and_then(|k| match k.target {
+                Target::Edge(t) => Some(t),
+                _ => None,
+            })
+            .filter(|t| t.holds_big(at, work))
+    };
     Tile::ALL.into_iter().find(|t| t.holds(at, work)).or_else(big).map_or(Spot::Free, Spot::In)
 }
 
@@ -67,7 +101,11 @@ pub fn snap(h: isize, a: Arrow) {
     let show = |how| {
         let _ = unsafe { ShowWindowAsync(w, how) };
     };
-    match step(spot(h, work), a) {
+    let now = spot(h, work);
+    if now == Spot::Free && a == Arrow::Down && kept(h).is_some_and(|k| frame(w).is_some_and(|(r, e)| k.holds(seen(r, e), work))) {
+        return restore(h, None);
+    }
+    match step(now, a) {
         Step::Stay => {}
         Step::Minimize => minimize(h),
         Step::Maximize if has(w, WS_MAXIMIZEBOX) => show(SW_MAXIMIZE),
@@ -86,53 +124,101 @@ pub fn snap(h: isize, a: Arrow) {
 
 /// `before`: where the window was before it was dragged here.
 fn put(h: isize, to: HMONITOR, tile: Tile, before: Option<(Rect, u32)>) {
+    place(h, to, Target::Edge(tile), before);
+}
+pub fn available(h: isize) -> bool {
+    exists(h) && has(hwnd(h), WS_THICKFRAME)
+}
+pub fn work(m: isize) -> Option<Rect> {
+    info(HMONITOR(m as _)).map(|i| i.1)
+}
+pub fn arrange(h: isize, m: isize, z: Zone) -> bool {
+    let done = place(h, HMONITOR(m as _), Target::Layout(z), None);
+    if done {
+        // In sight, although the list of windows keeps the keyboard.
+        let _ = unsafe { SetWindowPos(hwnd(h), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+    }
+    done
+}
+/// Whether the window stands in that place already.
+pub fn stands(h: isize, m: isize, z: Zone) -> bool {
+    let w = hwnd(h);
+    if unsafe { IsIconic(w).as_bool() || IsZoomed(w).as_bool() || MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize != m } {
+        return false;
+    }
+    let (Some(work), Some((r, e))) = (work(m), frame(w)) else { return false };
+    let (at, want) = (seen(r, e), z.place(work));
+    [at.x - want.x, at.y - want.y, at.w - want.w, at.h - want.h].iter().all(|d| d.abs() <= 2.)
+}
+pub(crate) fn over(h: isize, from: HMONITOR, to: isize) -> bool {
+    if unsafe { IsZoomed(hwnd(h)).as_bool() || IsIconic(hwnd(h)).as_bool() } {
+        return false;
+    }
+    let Some((_, work, _)) = info(from) else { return false };
+    let Some((r, e)) = frame(hwnd(h)) else { return false };
+    let at = seen(r, e);
+    if let Some(Target::Layout(z)) = kept(h).filter(|k| k.holds(at, work)).map(|k| k.target) {
+        return arrange(h, to, z);
+    }
+    let Some(t) = Tile::ALL.into_iter().find(|t| t.holds(at, work)) else { return false };
+    let n = usize::from(!t.left) + if t.top == Some(false) { 2 } else { 0 };
+    let l = if t.top.is_some() { Layout::Quarters } else { Layout::Halves };
+    arrange(h, to, l.zones().nth(n).unwrap())
+}
+fn place(h: isize, to: HMONITOR, target: Target, before: Option<(Rect, u32)>) -> bool {
     let w = hwnd(h);
     // What cannot change its size would only hang over the edge.
-    if !has(w, WS_THICKFRAME) {
-        return;
+    if !available(h) {
+        return false;
     }
-    let (Some((_, work, dpi)), Some((r, edges))) = (info(to), frame(w)) else { return };
-    let big = unsafe { IsZoomed(w) }.as_bool();
+    let (Some((_, work, dpi)), Some((r, edges))) = (info(to), frame(w)) else { return false };
+    // The frame of a minimised one says nothing about where it was.
+    let small = unsafe { IsIconic(w) }.as_bool();
+    let big = small || unsafe { IsZoomed(w) }.as_bool();
     let own = unsafe { GetDpiForWindow(w) }.max(1);
-    let now = info(unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) }).map_or(Spot::Free, |i| spot(h, i.1));
+    let now = if small { Spot::Full } else { info(unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) }).map_or(Spot::Free, |i| spot(h, i.1)) };
     let free = before.or(match now {
+        Spot::Free if kept(h).is_some_and(|k| info(unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) }).is_some_and(|i| k.holds(seen(r, edges), i.1))) => None,
         Spot::Free => Some((r, own)),
         Spot::In(_) => None,
         Spot::Full => unsafe {
             // Maximised out of a tile, what Windows remembers is the tile.
             let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             let normal = GetWindowPlacement(w, &mut p).ok().map(|_| crate::wins::from(p.rcNormalPosition));
-            let tiled = |n: Rect| kept(h).is_some_and(|k| (unseen(k.tile.place(work), usual_edges(own)).w - n.w).abs() <= 2.0);
+            let tiled = |n: Rect| kept(h).is_some_and(|k| (unseen(k.place(work), usual_edges(own)).w - n.w).abs() <= 2.0);
             normal.filter(|n| !tiled(*n)).map(|n| (n, own))
         },
     });
     let old = kept(h).map(|k| (k.free, k.dpi));
-    let place = tile.place(work);
+    let place = target.place(work);
     let middle = (rect(work.x + work.w / 6.0, work.y + work.h / 6.0, work.w * 2.0 / 3.0, work.h * 2.0 / 3.0), dpi);
     let (free, free_dpi) = free.or(old).unwrap_or(middle);
-    {
-        let mut all = KEPT.lock().unwrap();
-        let all = all.get_or_insert_default();
-        all.retain(|h, _| exists(*h));
-        all.insert(h, Kept { pid: pid(w), tile, free, dpi: free_dpi });
-    }
     let k = dpi as f32 / own as f32;
     let edges = if big { usual_edges(dpi) } else { edges.map(|e| (e * k).round()) };
     if move_to(h, &Landing { monitor: to.0 as isize, seen: place, place: unseen(place, edges), maximized: false }) {
-        settle(h, place, work);
+        let serial = LAST.fetch_add(1, Relaxed) + 1;
+        {
+            let mut all = KEPT.lock().unwrap();
+            let all = all.get_or_insert_default();
+            all.retain(|h, _| exists(*h));
+            all.insert(h, Kept { pid: pid(w), target, free, dpi: free_dpi, serial });
+        }
+        settle(h, place, work, serial);
+        true
+    } else {
+        false
     }
 }
 
 /// Windows are asked, not told, so nothing waits for one that hangs. One that is on its way to a screen with another scale, or
 /// cannot be that small, ends up a little off. Look a few times and put that right.
-fn settle(h: isize, place: Rect, work: Rect) {
-    let mine = LAST.fetch_add(1, Relaxed) + 1;
+fn settle(h: isize, place: Rect, work: Rect, mine: u64) {
     thread("tile", move || {
         let w = hwnd(h);
         let mut last = None;
         for _ in 0..12 {
             std::thread::sleep(Duration::from_millis(30));
-            if LAST.load(Relaxed) != mine || unsafe { IsZoomed(w).as_bool() || IsIconic(w).as_bool() } || moving(w) {
+            if kept(h).is_none_or(|k| k.serial != mine) || unsafe { IsZoomed(w).as_bool() || IsIconic(w).as_bool() } || moving(w) {
                 return;
             }
             let Some((r, edges)) = frame(w) else { return };
@@ -170,7 +256,6 @@ fn restore(h: isize, at: Option<(f32, f32)>) {
     let (Some((_, work, dpi)), Some((now, _))) = (info(unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) }), frame(w)) else { return };
     let free = kept(h).map_or((rect(0.0, 0.0, work.w * 2.0 / 3.0, work.h * 2.0 / 3.0), dpi), |k| (k.free, k.dpi));
     let r = back(free, dpi, now, work, at);
-    LAST.fetch_add(1, Relaxed);
     let _ = unsafe { SetWindowPos(w, None, r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
     forget(h);
 }
@@ -208,7 +293,10 @@ struct Drag {
     dpi: u32,
     /// Maximised or put there by Windows: it changes its size as soon as it is dragged away.
     resized: bool,
-    tile: Option<Tile>,
+    /// Whether the edges count.
+    edges: bool,
+    tile: Option<Kept>,
+    drop: Option<(isize, Drop)>,
     /// Where it would go, for how many looks, and whether that is shown.
     aim: Option<(isize, Spot)>,
     shown: bool,
@@ -221,32 +309,30 @@ thread_local! {
 fn corner(s: Spot) -> bool {
     matches!(s, Spot::In(Tile { top: Some(_), .. }))
 }
-fn wanted() -> bool {
-    let on = |what| {
-        let mut v = BOOL(1);
-        unsafe { SystemParametersInfoW(what, 0, Some(&mut v as *mut _ as _), Default::default()) }.is_err() || v.as_bool()
-    };
-    on(SPI_GETWINARRANGING) && on(SPI_GETDOCKMOVING)
-}
+/// Only while the supervised Shellite desktop is in charge and the user wants it. Windows itself does not dock then.
+pub static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Somebody has begun to move a window, or to change its size. Belongs on the thread that hears of it, which has messages.
 pub(crate) fn begin(w: HWND) {
     end_look();
-    if crate::desktop::alone() && has(w, WS_THICKFRAME) && wanted() {
+    if crate::desktop::alone() && has(w, WS_THICKFRAME) && ACTIVE.load(Relaxed) {
         follow(w);
     }
 }
 fn follow(w: HWND) {
     let Some((start, edges)) = frame(w) else { return };
     let work = info(unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) }).map(|i| i.1);
-    let tile = kept(id(w)).map(|k| k.tile).filter(|t| work.is_some_and(|work| t.holds(seen(start, edges), work) || t.holds_big(seen(start, edges), work)));
+    let tile = kept(id(w)).filter(|k| work.is_some_and(|work| k.holds(seen(start, edges), work)));
     let timer = unsafe { SetTimer(None, 0, LOOK, Some(look)) };
     let resized = unsafe { IsZoomed(w).as_bool() || IsWindowArranged(w).as_bool() };
-    DRAG.set(Some(Drag { win: id(w), timer, start, dpi: unsafe { GetDpiForWindow(w) }, resized, tile, aim: None, shown: false }));
+    DRAG.set(Some(Drag { win: id(w), timer, start, dpi: unsafe { GetDpiForWindow(w) }, resized, edges: cfg!(test) || crate::arranging::edges(), tile, drop: None, aim: None, shown: false }));
 }
 fn end_look() -> Option<Drag> {
     let d = DRAG.take()?;
     let _ = unsafe { KillTimer(None, d.timer) };
+    if d.drop.is_some() {
+        crate::wins::tell(Change::Layout(None));
+    }
     if d.shown {
         crate::wins::tell(Change::Edge(None));
     }
@@ -257,7 +343,7 @@ fn moved(start: Rect, now: Rect, same_scale: bool) -> bool {
     (start.x, start.y) != (now.x, now.y) && (!same_scale || (start.w, start.h) == (now.w, now.h))
 }
 impl Drag {
-    fn aim(&self) -> Option<(HMONITOR, Spot)> {
+    fn target(&self) -> Option<(HMONITOR, Option<Spot>, Drop)> {
         let w = hwnd(self.win);
         let (now, _) = frame(w)?;
         if !moved(self.start, now, !self.resized && unsafe { GetDpiForWindow(w) } == self.dpi) {
@@ -266,14 +352,23 @@ impl Drag {
         let (x, y) = pointer();
         let m = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
         let (screen, _, dpi) = info(m)?;
-        let s = at_edge((x as f32, y as f32), screen, REACH * dpi as f32 / 96.0)?;
-        (s != Spot::Full || has(w, WS_MAXIMIZEBOX)).then_some((m, s))
+        let k = dpi as f32 / 96.;
+        let drop = zones::point(screen, k, x as f32, y as f32);
+        let edge = at_edge((x as f32, y as f32), screen, REACH * k).filter(|s| self.edges && (*s != Spot::Full || has(w, WS_MAXIMIZEBOX)));
+        Some((m, edge, drop))
     }
 }
 unsafe extern "system" fn look(_: HWND, _: u32, _: usize, _: u32) {
+    let mut changed = None;
     let news = DRAG.with_borrow_mut(|d| {
         let d = d.as_mut()?;
-        let aim = d.aim().filter(|a| !NATIVE.get()[corner(a.1) as usize]);
+        let target = d.target();
+        let drop = target.filter(|_| ACTIVE.load(Relaxed)).map(|(m, _, drop)| (m.0 as isize, drop));
+        if d.drop != drop {
+            d.drop = drop;
+            changed = Some(drop);
+        }
+        let aim = target.and_then(|(m, s, _)| Some((m, s?))).filter(|a| !NATIVE.get()[corner(a.1) as usize]);
         let key = aim.map(|(m, s)| (m.0 as isize, s));
         if d.aim != key {
             // On the way to the screen behind it, the pointer only passes the edge.
@@ -288,12 +383,23 @@ unsafe extern "system" fn look(_: HWND, _: u32, _: usize, _: u32) {
     if let Some(at) = news {
         crate::wins::tell(Change::Edge(at));
     }
+    if let Some(drop) = changed {
+        crate::wins::tell(Change::Layout(drop));
+    }
 }
 /// The window was let go.
 pub(crate) fn end(w: HWND) {
     let Some(d) = end_look().filter(|d| d.win == id(w)) else { return };
     let native = || unsafe { IsWindowArranged(w).as_bool() || IsZoomed(w).as_bool() };
-    let Some((m, s)) = d.aim() else {
+    let target = d.target();
+    let before = d.tile.map_or((d.start, d.dpi), |k| (k.free, k.dpi));
+    if let Some((m, _, Drop::Open(Some(zone)))) = target.filter(|_| ACTIVE.load(Relaxed)) {
+        if !native() && place(d.win, m, Target::Layout(zone), (!d.resized).then_some(before)) {
+            crate::wins::tell(Change::Placed(d.win, m.0 as isize, zone));
+        }
+        return;
+    }
+    let Some((m, Some(s), _)) = target else {
         // Dragged out of its tile.
         let out = frame(w).is_some_and(|(now, _)| moved(d.start, now, unsafe { GetDpiForWindow(w) } == d.dpi));
         if d.tile.is_some() && out && !native() {
@@ -307,7 +413,6 @@ pub(crate) fn end(w: HWND) {
         n[corner(s) as usize] = true;
         return NATIVE.set(n);
     }
-    let before = kept(d.win).filter(|_| d.tile.is_some()).map_or((d.start, d.dpi), |k| (k.free, k.dpi));
     match s {
         Spot::In(t) => put(d.win, m, t, (!d.resized).then_some(before)),
         _ => unsafe {
@@ -451,6 +556,44 @@ mod tests {
         end(w);
         assert_eq!((at().x, at().y), (before.x, before.y));
         assert!(news.lock().unwrap().is_empty());
+        ACTIVE.store(true, Relaxed);
+        let zone = Layout::Thirds.zones().nth(1).unwrap();
+        let k = info(m).unwrap().2 as f32 / 96.;
+        let hit = zones::choices(zones::drop_bar(screen, k)).find(|(z, _)| *z == zone).unwrap().1;
+        drag(hit.cx(), hit.cy(), None);
+        assert_eq!(at(), zone.place(work));
+        let events = std::mem::take(&mut *news.lock().unwrap());
+        assert!(events.contains(&Change::Layout(Some((m.0 as isize, Drop::Open(Some(zone)))))));
+        assert!(events.contains(&Change::Layout(None)));
+        assert!(events.contains(&Change::Placed(id(w), m.0 as isize, zone)));
+        assert!(DRAG.with_borrow(Option::is_none));
+        ACTIVE.store(false, Relaxed);
+        // A minimised one is put in its place too, and remembers the size it had.
+        let on = m.0 as isize;
+        let until = |done: &dyn Fn() -> bool| {
+            let since = std::time::Instant::now();
+            while !done() && since.elapsed() < Duration::from_secs(5) {
+                wait(20);
+            }
+            done()
+        };
+        minimize(id(w));
+        until(&|| unsafe { IsIconic(w) }.as_bool());
+        assert!(unsafe { IsIconic(w) }.as_bool() && !stands(id(w), on, zone));
+        forget(id(w));
+        assert!(arrange(id(w), on, zone));
+        assert!(until(&|| stands(id(w), on, zone)), "{:?}", at());
+        // The same place on each of the other screens, and back.
+        for other in crate::util::monitors().iter().filter(|o| o.id != on) {
+            assert!(over(id(w), m, other.id));
+            assert!(until(&|| stands(id(w), other.id, zone)), "{:?}", at());
+            assert!(over(id(w), HMONITOR(other.id as _), on));
+            assert!(until(&|| stands(id(w), on, zone)), "{:?}", at());
+        }
+        // Nobody looks after its place any more, as when a real drag begins.
+        wait(500);
+        let free = kept(id(w)).unwrap().free;
+        assert!((free.w - zone.place(work).w).abs() < 40. && free.x >= work.x - 40., "{free:?}");
         drag(screen.cx(), screen.y, None);
         assert!(unsafe { IsZoomed(w) }.as_bool());
     }

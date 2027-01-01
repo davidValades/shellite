@@ -30,6 +30,12 @@ pub unsafe fn fill(dc: HDC, r: &RECT, c: u32) {
         FillRect(dc, r, HBRUSH(GetStockObject(DC_BRUSH).0));
     }
 }
+/// How far a point, from the middle of a shape with round corners, lies outside its edge; negative inside. `hw`, `hh`: half its size.
+#[inline]
+pub fn outside(x: f32, y: f32, hw: f32, hh: f32, radius: f32) -> f32 {
+    let (dx, dy) = (x.abs() - hw + radius, y.abs() - hh + radius);
+    dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius
+}
 /// A filled shape with round corners, smooth against `back`. `ring`: a line of this colour and width along the inside.
 pub unsafe fn round(dc: HDC, r: RECT, radius: f32, c: u32, back: u32, ring: Option<(u32, f32)>) {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
@@ -43,9 +49,7 @@ pub unsafe fn round(dc: HDC, r: RECT, radius: f32, c: u32, back: u32, ring: Opti
         let radius = radius.min(hw).min(hh);
         let mut px = vec![0u32; (w * h) as usize];
         for (i, p) in px.iter_mut().enumerate() {
-            let (x, y) = ((i as i32 % w) as f32 + 0.5 - hw, (i as i32 / w) as f32 + 0.5 - hh);
-            let (dx, dy) = (x.abs() - hw + radius, y.abs() - hh + radius);
-            let d = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
+            let d = outside((i as i32 % w) as f32 + 0.5 - hw, (i as i32 / w) as f32 + 0.5 - hh, hw, hh, radius);
             let mut c = c;
             if let Some((line, width)) = ring { c = mix(line, c, (-d - width + 0.5).clamp(0.0, 1.0)); }
             let c = mix(back, c, (0.5 - d).clamp(0.0, 1.0));

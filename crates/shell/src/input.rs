@@ -8,11 +8,12 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
-use smooth_core::config::{Bar, Island};
+use smooth_core::config::{Bar, Island, Snapping};
 use smooth_core::desktops::Command;
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
+use smooth_core::tiles::Arrow;
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -42,10 +43,14 @@ pub enum Grab {
     /// An app being moved along the bar.
     App(String, isize),
     Account,
+    /// A screen on the map in the settings.
+    Screen,
     Island(Island),
     Metric(Island, f32, f32),
     /// A window hanging on the pointer by its picture.
     Window,
+    /// The settings, and where on them the pointer holds them.
+    Sheet(f32, f32),
 }
 
 /// Pointer travel that turns a click into a drag.
@@ -67,7 +72,8 @@ impl App {
             Ev::Move(h, x, y) => self.moved(h, x, y),
             Ev::Leave(h) => {
                 // Automatic checks only pretend to have a pointer, so Windows says it is not here.
-                if matches!(self.grab, Grab::None) && !self.run.hands_off {
+                // And it may already be known on the window next to this one.
+                if matches!(self.grab, Grab::None) && !self.run.hands_off && h == self.over {
                     if let Some(n) = self.index(h) {
                         self.point(n, None);
                     }
@@ -106,7 +112,7 @@ impl App {
     fn moved(&mut self, h: isize, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         let pos = (sx, sy);
-        self.last = pos;
+        (self.last, self.over) = (pos, h);
         if self.switch_cursor.is_some() && pointer_moved(&mut self.switch_cursor, pos) && matches!(self.hover, Some((_, Slot::Sheet, _))) {
             // Re-evaluate hover if a synthetic move already cached the spot under the still cursor.
             self.hover = None;
@@ -115,6 +121,7 @@ impl App {
             return self.haul();
         }
         self.at_the_edge(n);
+        let (h, n) = self.across(h, n, sx, sy);
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         match &self.grab {
             Grab::Workspace => {
@@ -194,6 +201,20 @@ impl App {
                         self.dirty |= topic::VIEW;
                         self.drag_account(n, x, y);
                     }
+                    (Slot::Sheet, Some(id)) if far > APP_DRAG && self.panel() == Some(&What::Settings(Page::Display)) => {
+                        let (place, from) = (*place, (*px, *py));
+                        let Some((_, drawn)) = self.screens[n].spot(Slot::Sheet, place) else { return };
+                        let control = &mut self.st.control;
+                        let Some(m) = control.screens.as_ref().and_then(|s| crate::control::Moving::new(&s.all, &id, drawn.w, from)) else { return };
+                        control.moving = Some(m);
+                        self.hide_tip();
+                        self.squeeze(n, Slot::Sheet, false);
+                        self.feel(n, Slot::Sheet, place, None);
+                        self.point(n, None);
+                        self.grab = Grab::Screen;
+                        self.dirty |= topic::VIEW;
+                        self.drag_screen(x, y);
+                    }
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
                         let place = *place;
                         self.hide_tip();
@@ -236,6 +257,7 @@ impl App {
             }
             Grab::App(..) => self.drag_app(n, x),
             Grab::Account => self.drag_account(n, x, y),
+            Grab::Screen => self.drag_screen(x, y),
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x);
@@ -253,6 +275,7 @@ impl App {
                 }
             }
             Grab::Window => {}
+            Grab::Sheet(gx, gy) => self.drag_sheet((*gx, *gy), sx, sy),
         }
     }
 
@@ -266,6 +289,7 @@ impl App {
             return self.let_go();
         }
         c.at = self.last;
+        self.carry_drop(c.at);
         let (x, y) = c.at;
         let glass = |s: &crate::overlay::Overlay| {
             let (x, y) = s.point(x - s.m.x, y - s.m.y);
@@ -278,7 +302,7 @@ impl App {
             // Nothing else has changed, so there is no need to look at everything.
             self.aside();
             for s in &mut self.screens {
-                if s.haul(&self.st, self.motion, Some(&c), None, 0).is_err() {
+                if s.haul(&self.st, self.motion, Some(&c), self.shown.edge, 0).is_err() {
                     self.dirty |= topic::VIEW;
                 }
             }
@@ -286,6 +310,9 @@ impl App {
     }
     fn drop_window(&mut self) {
         self.dirty |= topic::VIEW;
+        if self.finish_drop() {
+            return;
+        }
         let Some((win, to)) = self.shown.cargo.take().and_then(|c| Some((c.win, c.to?))) else { return };
         if wins::move_to(win, &to) {
             if !self.run.hands_off {
@@ -395,7 +422,7 @@ impl App {
             return;
         }
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
-        let mon = self.screens[n].m.id;
+        let (mon, r) = self.seen_on(self.screens[n].m.id, r);
         if smooth_core::session::should_peek(
             matches!(s.act, Act::ShowDesktop),
             self.shown.panel.is_some(),
@@ -428,11 +455,12 @@ impl App {
 
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window | Grab::Account | Grab::Workspace) {
+        if matches!(self.grab, Grab::Window | Grab::Account | Grab::Screen | Grab::Workspace | Grab::Sheet(..)) {
             // Any other button means "never mind".
             win::capture(None);
             return self.let_go();
         }
+        let (h, n) = self.across(h, n, sx, sy);
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         self.point(n, Some((x, y)));
         self.hide_tip();
@@ -450,6 +478,13 @@ impl App {
                 self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
             } else {
                 self.set_field(self.home_field());
+                if let Some((gx, gy)) = self.screens[n].grip(x, y).filter(|_| slot == Slot::Sheet && button == Button::Left) {
+                    if wins::foreground() != h {
+                        self.keep_open(h);
+                    }
+                    win::capture(Some(h));
+                    self.grab = Grab::Sheet(gx, gy);
+                }
             }
             return;
         };
@@ -516,9 +551,10 @@ impl App {
 
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window | Grab::Account) {
+        if matches!(self.grab, Grab::Window | Grab::Account | Grab::Screen | Grab::Sheet(..)) {
             self.moved(h, sx, sy);
         }
+        let (h, n) = self.across(h, n, sx, sy);
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let monitor = self.screens[n].m.id;
         let grab = std::mem::replace(&mut self.grab, Grab::None);
@@ -586,6 +622,14 @@ impl App {
                 }
                 self.dirty |= topic::VIEW;
             }
+            Grab::Screen => {
+                self.dirty |= topic::VIEW;
+                let control = &mut self.st.control;
+                let ask = control.moving.take().zip(control.screens.as_ref()).and_then(|(m, s)| m.end(&s.all));
+                if let Some(ask) = ask.filter(|_| button == Button::Left) {
+                    self.control(ask);
+                }
+            }
             Grab::App(id, _) => self.drop_app(n, &id),
             Grab::Metric(i, px, py) => {
                 let last = self.st.metric_drag.take();
@@ -606,6 +650,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => self.drop_window(),
+            Grab::Sheet(..) => self.drop_sheet(),
             _ => {}
         }
         // What was pressed may have taken the bar off this screen.
@@ -634,6 +679,10 @@ impl App {
                 self.st.account_move = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Screen => {
+                self.st.control.moving = None;
+                self.dirty |= topic::VIEW;
+            }
             Grab::App(id, win) => {
                 if let Some(n) = self.index(win) {
                     self.drop_app(n, &id);
@@ -652,9 +701,12 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => {
+                self.show_drop(None);
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Sheet(..) => self.drop_sheet(),
+            // It stays where it is.
             Grab::Text(..) => {}
         }
     }
@@ -724,6 +776,13 @@ impl App {
         }
     }
 
+    fn drag_screen(&mut self, x: f32, y: f32) {
+        let c = &mut self.st.control;
+        if c.moving.as_mut().zip(c.screens.as_ref()).is_some_and(|(m, s)| m.to(&s.all, x, y)) {
+            self.dirty |= topic::VIEW;
+        }
+    }
+
     pub fn move_account(&mut self, from: &str, to: &str) {
         if let Some(order) = smooth_core::usage::moved_accounts(&self.st.cfg.ai, &self.st.accounts, from, to) {
             self.set(|c| c.ai.account_order = order);
@@ -784,8 +843,25 @@ impl App {
 
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
+        if matches!(self.grab, Grab::Screen) {
+            // The map would slip away under the pointer.
+            return;
+        }
+        let (_, n) = self.across(h, n, sx, sy);
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        let side = self.screens[n].surface(slot).and_then(|s| s.page.out.side.as_ref().filter(|i| i.area.contains(x - s.rect.x, y - s.rect.y)));
+        if let Some(side) = side {
+            self.turned += delta;
+            let steps = self.turned / 120;
+            self.turned -= steps * 120;
+            let top = side.turned(-steps as isize * 2);
+            if top != side.top {
+                self.st.side = crate::ui::SideAt { top, follow: false };
+                self.dirty |= topic::VIEW;
+            }
+            return;
+        }
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
         if bar {
             // Fine wheels send many small steps.
@@ -964,6 +1040,8 @@ impl App {
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
             Field::Emoji => self.find_emoji(),
+            // From the best one again.
+            Field::Pages => self.st.side = crate::ui::SideAt { top: 0, follow: true },
             _ => {}
         }
     }
@@ -1026,7 +1104,11 @@ impl App {
             self.dirty |= topic::VIEW;
             return;
         }
-        if self.composing() || matches!(self.grab, Grab::Account) {
+        if k == VK_ESCAPE && matches!(self.grab, Grab::Screen | Grab::Sheet(..)) {
+            win::capture(None);
+            return self.let_go();
+        }
+        if self.composing() || matches!(self.grab, Grab::Account | Grab::Screen) {
             return;
         }
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
@@ -1051,6 +1133,9 @@ impl App {
                 _ => self.switch_key(k),
             };
         }
+        if self.arrange_key(k, shift) {
+            return;
+        }
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
@@ -1068,7 +1153,7 @@ impl App {
             VK_SPACE if !menu && self.toggle_focused_drop() => return,
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Programs | Field::Zone) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Programs | Field::Zone | Field::Pages) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
@@ -1212,6 +1297,13 @@ impl App {
         }
         if self.st.field.is_some() && self.st.field != self.home_field() {
             self.set_field(None);
+        }
+        if let Place::Chrome(i) = p {
+            if let Some(top) = self.screens[n].surface(slot).and_then(|s| s.page.out.side.as_ref()?.to_show(i)) {
+                // Painted anew first, so the frame goes where the line will be.
+                self.st.side = crate::ui::SideAt { top, follow: false };
+                self.dirty |= topic::VIEW;
+            }
         }
         self.show_focus(Some((self.screens[n].input, slot, p)));
     }
@@ -1362,9 +1454,13 @@ impl App {
             Key::Run => smooth_platform::desktop::run_box(),
             Key::Settings => self.open(What::Settings(Page::WINDOWS[0]), Some(self.here()), None),
             Key::Snip => drop(util::open("ms-screenclip:")),
+            Key::Arrange => self.arrange_front(),
             Key::Snap(a) => {
                 let h = wins::foreground();
-                if self.st.wins.iter().any(|w| w.hwnd == h) {
+                // Up and down also make a window full or small. That has nothing to do with the edges.
+                let sideways = matches!(a, Arrow::Left | Arrow::Right);
+                let off = sideways && smooth_platform::arranging::by() == Some(Snapping::Off);
+                if !off && self.st.wins.iter().any(|w| w.hwnd == h) {
                     smooth_platform::tiles::snap(h, a);
                 }
             }
@@ -1582,7 +1678,7 @@ impl App {
     }
 
     /// Put a panel that opened by itself under the user's control.
-    fn keep_open(&mut self, h: isize) {
+    pub fn keep_open(&mut self, h: isize) {
         self.soft = false;
         self.cancel(Tick::Unhover);
         if !self.run.hands_off {
@@ -1627,7 +1723,10 @@ impl App {
     /// Asked for by a screen reader.
     pub fn asked(&mut self, h: isize, id: usize, what: Ask) {
         let Some((slot, place)) = crate::uia::decode(id) else { return };
-        let Some(n) = self.index(h) else { return };
+        let Some(mut n) = self.index(h) else { return };
+        if let (Slot::Sheet, Some(_), Some(host)) = (slot, self.screens[n].guest(), self.host()) {
+            n = host;
+        }
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
         match (what, &s.act) {
             (Ask::Focus, _) => self.focus_on(n, slot, place),

@@ -57,8 +57,8 @@ unsafe fn draw(dc: HDC, cr: RECT, c: &mut Ch) {
         let r = RECT { left: l.list.left, top: l.list.top + k as i32 * l.row, right: l.list.right - sc(10), bottom: l.list.top + (k as i32 + 1) * l.row };
         let shade = if i == c.sel { Some(pal().active) } else if c.hot == i as i32 { Some(pal().hover) } else { None };
         let box_ = RECT { left: r.left + sc(4), top: r.top + sc(2), right: r.right - sc(4), bottom: r.bottom - sc(2) };
-        if let Some(s) = shade { ui::fill(dc, box_, s, sc(8)); }
-        if i == c.sel { ui::fill(dc, RECT { left: box_.left, top: box_.top + sc(10), right: box_.left + sc(3), bottom: box_.bottom - sc(10) }, pal().accent, sc(3)); }
+        if ui::glass::on() { ui::glass::card(dc, box_, i == c.sel, c.hot == i as i32, true, Default::default()); } else if let Some(s) = shade { ui::fill(dc, box_, s, sc(8)); }
+        if i == c.sel && !ui::glass::on() { ui::fill(dc, RECT { left: box_.left, top: box_.top + sc(10), right: box_.left + sc(3), bottom: box_.bottom - sc(10) }, pal().accent, sc(3)); }
         let bmp = *c.icons.entry(app.name.clone()).or_insert_with(|| app.icon.as_ref().map_or(ptr::null_mut(), |(f, ix)| icon_bitmap(f, *ix)));
         let slot = RECT { left: r.left + sc(14), top: r.top, right: r.left + sc(40), bottom: r.bottom };
         if bmp.is_null() {

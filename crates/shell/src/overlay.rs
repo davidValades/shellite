@@ -1,4 +1,5 @@
 //! One screen: its two windows, the islands and whatever is open above them.
+mod sheet;
 use crate::clips::Flight;
 use crate::layout;
 use crate::state::*;
@@ -8,11 +9,11 @@ use crate::views;
 use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Passage, Stage, Thumbs};
+use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Passage, Shape, Stage, Thumbs};
 use smooth_core::config::{Edge, Island};
 use smooth_core::desktops::Command;
 use smooth_core::{rect, Rect};
-use smooth_motion::Motion;
+use smooth_motion::{Motion, Spring};
 use smooth_platform::taskbar::Strip;
 use smooth_platform::util::Monitor;
 use smooth_platform::wins::Landing;
@@ -131,6 +132,7 @@ pub struct Shown {
     /// An island under the pointer while it is being dragged, and the pointer's place.
     pub held: Option<(Island, f32)>,
     pub cargo: Option<Cargo>,
+    pub drop_bar: Option<Panel>,
     /// A window of another program is dragged to an edge of this screen, and would get this part of the desktop.
     pub edge: Option<(isize, Rect)>,
 }
@@ -143,6 +145,18 @@ pub enum Slot {
     Sheet,
     Pop,
     Bar(Island),
+}
+
+/// The part of the settings that reaches over from another screen: glass of its own, with a live picture of what is
+/// painted there.
+struct Guest {
+    glass: Glass,
+    /// What it shows, and how large that is painted.
+    of: ContainerVisual,
+    scale: f32,
+    /// All of it, in pixels of this screen.
+    rect: Rect,
+    radius: f32,
 }
 
 struct Leaving {
@@ -169,7 +183,7 @@ pub struct Overlay {
     style: GlassStyle,
     wall: Option<Layer>,
     lens: Lens,
-    thumbs: Thumbs,
+    pub(crate) thumbs: Thumbs,
     thumbs_at: Option<Instant>,
     thumbs_for: Vec<(isize, Rect)>,
     strip: Option<Strip>,
@@ -179,6 +193,13 @@ pub struct Overlay {
     carriers: Vec<(Island, Carrier)>,
     pop: Option<Surface>,
     sheet: Option<Surface>,
+    pub(crate) resume_settings: Option<f32>,
+    /// How far from the middle somebody moved the settings. Until Shellite ends or the screens change.
+    aside: (f32, f32),
+    /// They have just been opened, so their other part comes the same way.
+    opened: bool,
+    guest: Option<Guest>,
+    guests_gone: Vec<Glass>,
     menu: Option<Surface>,
     tip: Option<Surface>,
     /// A notification at the top centre, dropping down like a notch.
@@ -252,6 +273,11 @@ impl Overlay {
             carriers: vec![],
             pop: None,
             sheet: None,
+            resume_settings: None,
+            aside: (0.0, 0.0),
+            opened: false,
+            guest: None,
+            guests_gone: vec![],
             menu: None,
             tip: None,
             toast: None,
@@ -314,6 +340,8 @@ impl Overlay {
             s.redo(&cx, &self.style)?;
         }
         self.target = None;
+        // It is made again with the next refresh.
+        self.leave_guest(st, Duration::ZERO)?;
         Ok(())
     }
 
@@ -341,11 +369,8 @@ impl Overlay {
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
     pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
-        let (m, h) = (&self.m, ((layout::STRIP + 4.0 - layout::MARGIN) * self.scale).round() as i32);
-        match st.cfg.bar.edge {
-            Edge::Bottom => (m.x, m.y + m.h - h, m.x + m.w, m.y + m.h),
-            Edge::Top => (m.x, m.y, m.x + m.w, m.y + h),
-        }
+        let r = smooth_platform::taskbar::strip_rect(&self.m, st.cfg.bar.edge == Edge::Top, (layout::STRIP * self.scale).round() as i32);
+        (r.left, r.top, r.right, r.bottom)
     }
     pub fn forget_strip(&mut self) {
         self.strip = None;
@@ -356,7 +381,7 @@ impl Overlay {
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
-        let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
+        let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.drop_bar).or_else(|| mine(&shown.picker)).or_else(|| mine(&shown.tip)));
         let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
@@ -444,6 +469,7 @@ impl Overlay {
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
+        let aside = self.aside;
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
@@ -452,6 +478,8 @@ impl Overlay {
                     let from = places.iter().find(|(kind, _)| *kind == owner).map_or(p.from, |(_, r)| *r);
                     layout::above(st, cx.ctx, from, s, 10.)
                 }
+                What::Arrange(pick) => pick.rect(cx.ctx, s, p.from),
+                What::Settings(_) => layout::middle(cx.ctx, s).offset(aside.0, aside.1),
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
@@ -465,6 +493,9 @@ impl Overlay {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
+                    if matches!(s.what, What::Arrange(_)) || matches!(p.what, What::Arrange(_)) {
+                        s.glass.set_notch(crate::arrange::ear(&p.what, self.scale))?;
+                    }
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
@@ -472,7 +503,16 @@ impl Overlay {
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
-                    let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    let mut s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    if matches!(p.what, What::Arrange(_)) {
+                        s.glass.set_notch(crate::arrange::ear(&p.what, self.scale))?;
+                    }
+                    if matches!(p.what, What::Settings(_)) {
+                        if let Some(at) = self.resume_settings.take() {
+                            s.scroll_to(&cx, at)?;
+                        }
+                    }
+                    self.opened |= matches!(p.what, What::Settings(_));
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     let at = match &p.what {
                         What::Menu(_) => (p.from.x, p.from.y),
@@ -485,6 +525,9 @@ impl Overlay {
                 }
                 (Some(_), None) => {
                     let s = slot.take().unwrap();
+                    if matches!(s.what, What::Settings(_)) {
+                        s.glass.centre()?;
+                    }
                     s.glass.pop_out(motion.popover().mul_f32(0.8))?;
                     self.leaving.push(Leaving { surface: s, carrier: None, until: None });
                 }
@@ -590,7 +633,7 @@ impl Overlay {
         }
 
         let k = self.scale;
-        let to = cargo.and_then(|c| c.to).map(|l| (l.monitor, l.seen)).or(edge).filter(|l| l.0 == self.m.id).map(|l| l.1.offset(-self.m.x as f32, -self.m.y as f32).inset(3.0 * k, 3.0 * k));
+        let to = edge.or_else(|| cargo.and_then(|c| c.to).map(|l| (l.monitor, l.seen))).filter(|l| l.0 == self.m.id).map(|l| l.1.offset(-self.m.x as f32, -self.m.y as f32).inset(3.0 * k, 3.0 * k));
         match (to, &self.target) {
             (Some(to), t) => {
                 if t.is_none() {
@@ -708,6 +751,10 @@ impl Overlay {
             let q = if s.what == What::Toast && s.rect.y <= 0.5 { 0 } else { (views::radius(&s.what, s.rect.h) * k) as i32 };
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, q));
         }
+        if let Some(g) = &self.guest {
+            let r = g.rect;
+            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, g.radius as i32));
+        }
         if v != self.region {
             let bounds = smooth_core::layout::input_bounds(&v, self.m.w, self.m.h);
             if bounds != self.input_bounds {
@@ -783,6 +830,9 @@ impl Overlay {
         // An open panel covers its neighbours.
         let bar = |island| self.bar.iter().filter(move |b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_)) == island).map(|b| Slot::Bar(b.0));
         slots.into_iter().chain(bar(false)).chain(bar(true)).find_map(|s| {
+            if s == Slot::Sheet && self.guest.as_ref().is_some_and(|g| g.rect.contains(x * self.scale, y * self.scale)) {
+                return Some((s, None));
+            }
             let f = self.surface(s)?;
             let below = || {
                 let What::Island(i) = f.what else { return None };
@@ -1023,6 +1073,16 @@ impl Overlay {
         self.stay(until);
         true
     }
+    /// Making the picture can itself take longer than its lifetime under load. Never leave a window
+    /// waiting for a picture that will already be gone when it comes back.
+    pub fn keep_through(&mut self, ticket: u32, when: Instant) -> bool {
+        let Some(i) = self.passages.iter().position(|p| p.0 == ticket) else { return false };
+        if self.passages[i].1.until() > when {
+            return true;
+        }
+        self.passages.remove(i).1.end(&mut self.thumbs);
+        false
+    }
     /// Tell one that is playing how it ends. `false` if it is over.
     pub fn steer(&mut self, st: &State, motion: Motion, ticket: u32, f: impl FnOnce(&mut Passage, &Stage) -> Result<()>) -> bool {
         let Some((_, p)) = self.passages.iter_mut().find(|p| p.0 == ticket) else { return false };
@@ -1040,6 +1100,14 @@ impl Overlay {
         let until = self.hide_at.map_or(until, |t| t.max(until));
         self.wake();
         self.hide_at = Some(until);
+    }
+    pub fn plays(&self, ticket: u32) -> bool {
+        self.passages.iter().any(|p| p.0 == ticket)
+    }
+    pub fn discard_passage(&mut self, ticket: u32) {
+        if let Some(i) = self.passages.iter().position(|p| p.0 == ticket) {
+            self.passages.remove(i).1.end(&mut self.thumbs);
+        }
     }
     pub fn end_passages(&mut self) {
         for (_, p) in std::mem::take(&mut self.passages) {
@@ -1064,6 +1132,13 @@ impl Overlay {
         let y = if st.cfg.bar.edge == Edge::Bottom { self.ctx.h - ICON / 2.0 } else { -ICON / 2.0 };
         px(rect((self.ctx.w - ICON) / 2.0, y, ICON, ICON), k)
     }
+    /// Where the settings are held, when that is a part to move them by.
+    pub fn grip(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let s = self.sheet.as_ref().filter(|s| matches!(s.what, What::Settings(_)))?;
+        let at = (x - s.rect.x, y - s.rect.y);
+        (0.0..views::settings::HEAD).contains(&at.1).then_some(at)
+    }
+
     /// The panel in the middle of the screen, in pixels.
     pub fn sheet(&self) -> Option<Rect> {
         Some(px(self.sheet.as_ref()?.rect, self.scale))
@@ -1115,6 +1190,13 @@ impl Overlay {
         }
         soon(self.thumbs_at);
         let panels = &self.panels;
+        self.guests_gone.retain(|g| {
+            soon(g.tick(now).ok().flatten());
+            if !g.leaving() {
+                let _ = panels.Children().and_then(|c| c.Remove(&g.root));
+            }
+            g.leaving()
+        });
         self.fading_drags.retain(|(v, t)| {
             if now >= *t {
                 let _ = panels.Children().and_then(|c| c.Remove(v));
@@ -1144,7 +1226,7 @@ impl Overlay {
 }
 
 fn stage<'a>(gfx: &'a Rc<Gfx>, style: &'a GlassStyle, st: &'a State, motion: Motion, m: &Monitor, scale: f32) -> Stage<'a> {
-    Stage { gfx, style, pal: &st.pal, motion, size: (m.w as f32, m.h as f32), scale, top: st.cfg.bar.edge == Edge::Top }
+    Stage { gfx, style, pal: &st.pal, motion, size: (m.w as f32, m.h as f32), scale, top: st.cfg.bar.edge == Edge::Top, solid: None }
 }
 
 impl Drop for Overlay {
@@ -1355,7 +1437,7 @@ mod tests {
                 assert!(wins::minimized(h) && !wins::goes_to_the_bar(h));
                 let back = wins::seen(h).unwrap().1;
                 assert!((back.x - at.x).abs() <= 1.0 && (back.y - at.y).abs() <= 1.0 && (back.w - at.w).abs() <= 2.0 && (back.h - at.h).abs() <= 2.0, "{at:?} {back:?}");
-                let picture = s.play(&st, motion, 90, false, |s, t| s.dissolve(t, h, at));
+                let picture = s.play(&st, motion, 90, false, |s, t| s.dissolve(t, h, at, false));
                 assert!(picture, "minimised windows keep their picture");
                 let _ = ShowWindow(source, SW_RESTORE);
                 smooth_platform::still::release(h);
@@ -1367,10 +1449,10 @@ mod tests {
                     ("halo", Box::new(|s, _| s.halo(Some(icon.center_point()), at, false).map(Some))),
                     ("halo back", Box::new(|s, _| s.halo(None, at, true).map(Some))),
                     ("mist", Box::new(|s, _| s.mist(at).map(Some))),
-                    ("dissolve", Box::new(|s, t| s.dissolve(t, h, at))),
+                    ("dissolve", Box::new(|s, t| s.dissolve(t, h, at, true))),
                     ("drop away", Box::new(|s, t| Ok(s.fly(t, h, icon, at, true, true, None)?.map(|p| p.0)))),
                     ("drop back", Box::new(|s, t| Ok(s.fly(t, h, icon, at, false, true, None)?.map(|p| p.0)))),
-                    ("flight", Box::new(|s, t| s.land(t, h, icon, at))),
+                    ("flight", Box::new(|s, t| Ok(s.fly(t, h, icon, at, false, false, None)?.map(|p| p.0)))),
                     ("funnel away", Box::new(|s, t| Ok(s.funnel(t, h, icon, at, true)?.map(|p| p.0)))),
                     ("funnel back", Box::new(|s, t| Ok(s.funnel(t, h, icon, at, false)?.map(|p| p.0)))),
                 ];
@@ -1386,12 +1468,19 @@ mod tests {
                         let end = s.passages[0].1.until();
                         assert!(end - t < Duration::from_millis(1200), "{name}");
                         // It asks to be woken once, at its end, and then not again.
-                        assert!(s.tick(Instant::now(), &st, motion).is_some_and(|t| t <= end));
+                        assert!(s.tick(t, &st, motion).is_some_and(|t| t <= end));
                         s.tick(end, &st, motion);
                         assert!(s.passages.is_empty() && s.effects.Children().unwrap().Count().unwrap() == 0, "{name}");
                     }
                 }
                 assert!(s.tick(Instant::now() + Duration::from_secs(9), &st, motion).is_none(), "nothing left to do");
+
+                // Simulate missing the hand-off during a long stall without sleeping on the test machine.
+                assert!(s.play(&st, motion, 6, false, |s, t| Ok(s.fly(t, h, icon, at, false, true, None)?.map(|p| p.0))));
+                let end = s.passages[0].1.until();
+                assert!(s.keep_through(6, end - Duration::from_millis(100)));
+                assert!(!s.keep_through(6, end));
+                assert!(s.passages.is_empty() && s.effects.Children().unwrap().Count().unwrap() == 0);
 
                 // Glass that is sent out waits, arrives and clears; or it goes back.
                 let send = |s: &mut Overlay, n| s.play(&st, motion, n, false, |s, _| s.send(None, icon, at, Duration::from_secs(2)).map(Some));
@@ -1413,7 +1502,7 @@ mod tests {
                 assert!(s.play(&st, motion, 30, false, |s, _| s.mist(at).map(Some)) && s.hide_at.is_some());
                 assert!(s.icon(&st, None).cy() >= 719.0);
                 // A window without a picture is no reason to stumble.
-                assert!(!s.play(&st, motion, 31, false, |s, t| s.dissolve(t, 1, at)));
+                assert!(!s.play(&st, motion, 31, false, |s, t| s.dissolve(t, 1, at, false)));
             }
             win::destroy(h);
             desk.0 as usize
@@ -1465,15 +1554,15 @@ mod tests {
         }
         /// Left, top, right and bottom of what has the colour.
         fn inside(v: &[u32], w: i32) -> (i32, i32, i32, i32) {
-            let hits = v.iter().enumerate().filter(|(_, c)| **c & 0xffffff == INSIDE).map(|(i, _)| (i as i32 % w, i as i32 / w));
+            // Clear as it may be, over nothing: as much red as blue, and no green.
+            let ours = |c: u32| c & 0xff00 == 0 && c >> 16 & 255 == c & 255 && c & 255 > 40;
+            let hits = v.iter().enumerate().filter(|(_, c)| ours(**c)).map(|(i, _)| (i as i32 % w, i as i32 / w));
             hits.fold((i32::MAX, i32::MAX, 0, 0), |b, (x, y)| (b.0.min(x), b.1.min(y), b.2.max(x + 1), b.3.max(y + 1)))
         }
         #[derive(Clone, Copy, Debug, PartialEq)]
         enum From {
-            Open,
             Bar,
             BarToFull,
-            Full,
         }
 
         let desk = std::thread::spawn(|| unsafe {
@@ -1504,8 +1593,8 @@ mod tests {
                 let mut s = Overlay::new(&gfx, &st, &m).unwrap();
                 win::visible(s.show, true);
                 let icon = rect(sw as f32 * 0.6, sh as f32 - 52.0 * k, 44.0 * k, 44.0 * k);
-                for from in [From::Open, From::Bar, From::Full, From::BarToFull] {
-                    let full = matches!(from, From::Full | From::BarToFull);
+                for from in [From::Bar, From::BarToFull] {
+                    let full = from == From::BarToFull;
                     if full && k != 1.0 {
                         // Nothing about it depends on our scale.
                         continue;
@@ -1513,46 +1602,48 @@ mod tests {
                     let _ = ShowWindow(source, if full { SW_MAXIMIZE } else { SW_SHOWNOACTIVATE });
                     let _ = UpdateWindow(source);
                     std::thread::sleep(Duration::from_millis(80));
+                    // Minimised before Windows has shown it once, it has no picture. On a busy computer that took two seconds.
+                    for _ in 0..3 {
+                        let _ = DwmFlush();
+                    }
                     // Where the real one has its colour, on the screen.
                     let (mut p, mut c) = (POINT::default(), RECT::default());
                     let _ = ClientToScreen(source, &mut p);
                     GetClientRect(source, &mut c).unwrap();
                     let (x, y) = (p.x - m.x, p.y - m.y);
                     let real = (x, y, x + c.right, y + c.bottom);
-                    if matches!(from, From::Bar | From::BarToFull) {
-                        let _ = ShowWindow(source, SW_MINIMIZE);
-                        assert!(wins::minimized(h));
-                    }
+                    let _ = ShowWindow(source, SW_MINIMIZE);
+                    assert!(wins::minimized(h));
                     let at = wins::seen(h).unwrap().1.offset(-m.x as f32, -m.y as f32);
                     let rail = rect(at.x, sh as f32 - 60.0 * k, at.w, (3.0 * k).round());
                     type Make<'x> = Box<dyn Fn(&Stage, &mut Thumbs) -> Result<Option<Passage>> + 'x>;
-                    let list: Vec<(&str, Make)> = match from {
-                        From::Open | From::Full => vec![("flight of a new one", Box::new(|s, t| s.land(t, h, icon, at)))],
-                        _ => vec![
-                            ("drop", Box::new(|s, t| Ok(s.fly(t, h, icon, at, false, true, None)?.map(|p| p.0)))),
-                            ("blind", Box::new(|s, t| Ok(s.fly(t, h, rail, at, false, true, None)?.map(|p| p.0)))),
-                            ("flight", Box::new(|s, t| Ok(s.fly(t, h, icon, at, false, false, None)?.map(|p| p.0)))),
-                            ("funnel", Box::new(|s, t| Ok(s.funnel(t, h, icon, at, false)?.map(|p| p.0)))),
-                        ],
-                    };
+                    let list: Vec<(&str, Make)> = vec![
+                        ("drop", Box::new(|s, t| Ok(s.fly(t, h, icon, at, false, true, None)?.map(|p| p.0)))),
+                        ("blind", Box::new(|s, t| Ok(s.fly(t, h, rail, at, false, true, None)?.map(|p| p.0)))),
+                        ("flight", Box::new(|s, t| Ok(s.fly(t, h, icon, at, false, false, None)?.map(|p| p.0)))),
+                        ("funnel", Box::new(|s, t| Ok(s.funnel(t, h, icon, at, false)?.map(|p| p.0)))),
+                    ];
                     for (name, make) in &list {
-                        assert!(s.play(&st, motion, 1, false, make), "{name}");
-                        let end = s.passages[0].1.until();
-                        std::thread::sleep(end.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
-                        // It stays like this until the next tick. On a busy computer the last frames may be late.
-                        let look = || inside(&shot(hwnd(s.show), sw, sh), sw);
-                        let mut last = look();
-                        for _ in 0..20 {
-                            std::thread::sleep(Duration::from_millis(50));
-                            let before = std::mem::replace(&mut last, look());
-                            if before == last && last.2 > 0 {
+                        // It lies still while it clears. On a busy computer that moment may be missed.
+                        let mut last = (0, 0, 0, 0);
+                        for _ in 0..8 {
+                            assert!(s.play(&st, motion, 1, false, make), "{name}");
+                            let gone = s.passages[0].1.until();
+                            std::thread::sleep((gone - Duration::from_millis(35)).saturating_duration_since(Instant::now()));
+                            loop {
+                                last = inside(&shot(hwnd(s.show), sw, sh), sw);
+                                if last == real || Instant::now() >= gone {
+                                    break;
+                                }
+                            }
+                            s.end_passages();
+                            if last == real {
                                 break;
                             }
                         }
                         if last != real {
                             off.push(format!("{name}, {from:?}, {k}, dark {dark}: {last:?} instead of {real:?}"));
                         }
-                        s.end_passages();
                     }
                 }
                 drop(s);

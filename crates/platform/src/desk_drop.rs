@@ -2,6 +2,7 @@
 //! around it. What becomes of the files is up to the folder or the program behind the icon, and to the shell for the desktop.
 use crate::desk_files;
 use crate::desk_icons::Icons;
+use crate::desk_landing;
 use crate::desk_menu::{list, track};
 use crate::desk_undo;
 use crate::util;
@@ -22,6 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 thread_local! {
     /// Where an icon was taken hold of, while it is dragged.
     static HELD: Cell<Option<POINT>> = const { Cell::new(None) };
+    // A programme can report LINK for opening a file. Only a folder accepts a file transfer.
+    static SPECIAL: Cell<bool> = const { Cell::new(false) };
 }
 /// The view tells that a drag begins, and comes back from it when it has ended.
 pub(crate) unsafe fn dragging(l: LPARAM) -> bool {
@@ -36,6 +39,10 @@ pub(crate) unsafe fn dragging(l: LPARAM) -> bool {
 }
 pub(crate) fn dragged() {
     HELD.set(None);
+    SPECIAL.set(false);
+}
+pub(crate) fn special_target() -> bool {
+    SPECIAL.get()
 }
 pub(crate) fn busy() -> bool {
     HELD.get().is_some()
@@ -43,8 +50,11 @@ pub(crate) fn busy() -> bool {
 
 /// From now on something can be dropped on these icons and between them.
 pub fn door(i: &Icons) -> Option<IDropTarget> {
+    door_to(i, unsafe { i.folder().ok()?.CreateViewObject(i.window).ok()? })
+}
+/// `desktop` takes what is dropped between the icons.
+pub(crate) fn door_to(i: &Icons, desktop: IDropTarget) -> Option<IDropTarget> {
     unsafe {
-        let desktop = i.folder().ok()?.CreateViewObject(i.window).ok()?;
         let door = Door {
             icons: i.clone(),
             desktop,
@@ -52,6 +62,7 @@ pub fn door(i: &Icons) -> Option<IDropTarget> {
             data: RefCell::default(),
             right: Cell::new(false),
             over: RefCell::new(Over { n: -1, target: None, bin: false }),
+            new: Cell::new(None),
         };
         let door: IDropTarget = door.into();
         // Should Windows take care of it one day, it is left to it.
@@ -78,6 +89,8 @@ struct Door {
     data: RefCell<Option<IDataObject>>,
     right: Cell<bool>,
     over: RefCell<Over>,
+    /// How many new icons this would become. 0: something has one of their names already. None: nobody has looked yet.
+    new: Cell<Option<usize>>,
 }
 const LEFT: MODIFIERKEYS_FLAGS = MK_LBUTTON;
 fn plain(k: MODIFIERKEYS_FLAGS) -> bool {
@@ -87,9 +100,13 @@ const MK_ALT: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0x20);
 
 impl Door {
     fn finish(&self) {
+        SPECIAL.set(false);
+        desk_landing::show(None);
+        self.new.set(None);
         self.data.take();
         if let Some(list) = self.icons.native() {
             list.receiving(false);
+            list.forget_standing();
         }
     }
     fn data(&self) -> Option<IDataObject> {
@@ -115,6 +132,9 @@ impl Door {
     }
     fn light(&self, n: i32, on: bool) {
         let Some(l) = list(self.icons.window).filter(|_| n >= 0) else { return };
+        if self.icons.native().is_some() && crate::desk_glass::target(l, n, on) {
+            return;
+        }
         let i = LVITEMW { stateMask: LVIS_DROPHILITED, state: if on { LVIS_DROPHILITED } else { Default::default() }, ..Default::default() };
         unsafe { SendMessageW(l, LVM_SETITEMSTATE, Some(WPARAM(n as usize)), Some(LPARAM(&raw const i as isize))) };
     }
@@ -148,6 +168,7 @@ impl Door {
                     let _ = unsafe { t.DragLeave() };
                 } else {
                     (over.target, over.bin) = (Some(t), bin);
+                    SPECIAL.set(bin || self.icons.native().is_some_and(|list| !list.folder(n)));
                     self.light(n, true);
                 }
             }
@@ -155,6 +176,7 @@ impl Door {
         self.over.replace(over);
     }
     unsafe fn leave(&self) {
+        SPECIAL.set(false);
         let old = self.over.replace(Over { n: -1, target: None, bin: false });
         if let Some(t) = old.target {
             self.light(old.n, false);
@@ -174,6 +196,37 @@ impl Door {
                 *e = DROPEFFECT_NONE;
             }
         }
+    }
+    /// Show where it would go if it were let go now, or nothing where that is not certain.
+    fn show(&self, k: MODIFIERKEYS_FLAGS, at: &POINTL, e: DROPEFFECT) {
+        desk_landing::show(self.landing(k, at, e));
+    }
+    fn landing(&self, k: MODIFIERKEYS_FLAGS, at: &POINTL, e: DROPEFFECT) -> Option<desk_landing::Landing> {
+        let (native, l) = (self.icons.native()?, list(self.icons.window)?);
+        if e == DROPEFFECT_NONE {
+            return None;
+        }
+        let over = self.over.borrow();
+        if over.target.is_some() {
+            let p = native.position(over.n as isize).ok()?;
+            return Some(native.shown(vec![(p.x, p.y)], true));
+        }
+        let mut to = POINT { x: at.x, y: at.y };
+        let _ = unsafe { ScreenToClient(l, &mut to) };
+        let places = match HELD.get() {
+            Some(from) if plain(k) => native.landing_of_selected(from, to),
+            // What the menu of the right button will say is not known, and a shortcut gets another name.
+            _ if self.right.get() || e & (DROPEFFECT_COPY | DROPEFFECT_MOVE) == DROPEFFECT_NONE => vec![],
+            _ => {
+                if self.new.get().is_none() {
+                    let (paths, dir) = (self.paths(), self.icons.dir()?);
+                    let free = |p: &PathBuf| p.file_name().is_some_and(|n| dir.join(n).symlink_metadata().is_err());
+                    self.new.set(Some(if paths.iter().all(free) { paths.len() } else { 0 }));
+                }
+                native.arriving(self.new.get().unwrap_or(0), to)
+            }
+        };
+        (!places.is_empty()).then(|| native.shown(places, false))
     }
     /// The icons that are dragged go along with the pointer.
     fn put(&self, from: POINT, at: &POINTL) -> Result<()> {
@@ -268,7 +321,7 @@ impl Door {
                 *e = allowed;
                 let r = t.Drop(o.as_ref(), k, *at, &mut *e);
                 if let Some(known) = known.filter(|_| r.is_ok()) {
-                    known.map_or_else(desk_undo::forget, desk_undo::add);
+                    desk_undo::dropped(known, goes_on(o.as_ref()));
                 }
                 return r;
             }
@@ -289,17 +342,14 @@ impl Door {
                 let _ = self.desktop.DragLeave();
                 return self.put(from, at);
             }
-            if let (Some(native), Some(l)) = (self.icons.native(), list(self.icons.window)) {
-                let mut to = POINT { x: at.x, y: at.y };
-                let _ = ScreenToClient(l, &mut to);
-                native.expect(&self.paths(), to);
-            }
             // The target goes by the keys that it was told last.
             let k = if k.contains(MK_RBUTTON) { k } else { k | LEFT };
             let mut will = allowed;
             self.desktop.DragOver(k, *at, &mut will)?;
             let cut = will & DROPEFFECT_MOVE != DROPEFFECT_NONE;
-            if !k.contains(MK_RBUTTON) && (cut || will & DROPEFFECT_COPY != DROPEFFECT_NONE) && desk_files::arrive(&self.icons, &self.paths(), cut, || {}) {
+            let transfer = !k.contains(MK_RBUTTON) && (cut || will & DROPEFFECT_COPY != DROPEFFECT_NONE);
+            let paths = if transfer { self.paths() } else { vec![] };
+            if transfer && desk_files::arrive(&self.icons, &paths, cut, || {}) {
                 if self.icons.native().is_none() {
                     crate::desktop::icons_changed();
                 }
@@ -307,18 +357,34 @@ impl Door {
                 return self.desktop.DragLeave();
             }
             let known = if k.contains(MK_RBUTTON) { None } else { self.icons.dir().and_then(|dir| self.expected(&dir, will)) };
+            // A shortcut or a copy with a name conflict cannot promise the source name.
+            let coming = self.icons.native().filter(|_| !paths.is_empty() && self.new.get() != Some(0));
+            if let (Some(native), Some(l)) = (coming, list(self.icons.window)) {
+                let mut to = POINT { x: at.x, y: at.y };
+                let _ = ScreenToClient(l, &mut to);
+                native.expect(&paths, to);
+            }
             *e = allowed;
             let r = self.desktop.Drop(o.as_ref(), k, *at, &mut *e);
+            if let (Some(native), Some(dir)) = (coming, self.icons.dir()) {
+                if r.is_err() || !goes_on(o.as_ref()) {
+                    native.expect_no_more(&paths, &dir);
+                }
+            }
             if r.is_ok() {
                 if self.icons.native().is_none() {
                     crate::desktop::icons_changed();
                 } else {
-                    known.map_or_else(desk_undo::forget, desk_undo::add);
+                    desk_undo::dropped(known, goes_on(o.as_ref()));
                 }
             }
             r
         }
     }
+}
+/// Whether Windows is still at it on another thread. It is when the source allows that, as the file manager of Windows does.
+unsafe fn goes_on(o: Option<&IDataObject>) -> bool {
+    o.and_then(|o| o.cast::<IDataObjectAsyncCapability>().ok()).is_some_and(|a| unsafe { a.InOperation() }.is_ok_and(|on| on.as_bool()))
 }
 const COPY: u32 = 1;
 const MOVE: u32 = 2;
@@ -338,6 +404,7 @@ impl IDropTarget_Impl for Door_Impl {
             let mut all = *e;
             let _ = self.desktop.DragEnter(data, k, *at, &mut all);
             self.offer(k, at, e);
+            self.show(k, at, *e);
             if let Some(p) = &self.picture {
                 let _ = p.DragEnter(self.icons.window, data, &POINT { x: at.x, y: at.y }, *e);
             }
@@ -347,6 +414,7 @@ impl IDropTarget_Impl for Door_Impl {
     fn DragOver(&self, k: MODIFIERKEYS_FLAGS, at: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
         unsafe {
             self.offer(k, at, e);
+            self.show(k, at, *e);
             if let Some(p) = &self.picture {
                 let _ = p.DragOver(&POINT { x: at.x, y: at.y }, *e);
             }

@@ -180,7 +180,7 @@ pub(super) unsafe fn paint(h: HWND) {
     EndPaint(h, &ps);
 }
 
-/// The rows, painted like the file manager's: accent pill for the selection, a soft one under the pointer.
+/// The rows, painted like the file manager's.
 pub(super) unsafe fn draw(lp: LPARAM) -> LRESULT {
     let cd = &*(lp as *const NMLVCUSTOMDRAW);
     let list = cd.nmcd.hdr.hwndFrom;
@@ -233,18 +233,15 @@ pub(super) unsafe fn draw(lp: LPARAM) -> LRESULT {
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             put(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
             crate::ui::fill_rect_solid(dc, &rc(0, r.top, cr.right, r.bottom), crate::ui::listbg());
+            use crate::ui::glass;
             let sel = put(list, LVM_GETITEMSTATE, i, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED != 0;
             let hot = crate::ui::row_hot() == i as isize;
             let focus = GetFocus() == list;
-            let pill = rc(crate::ui::sc(6), r.top + crate::ui::sc(2), cr.right - crate::ui::sc(6), r.bottom - crate::ui::sc(2));
-            let bg = match (sel, focus) {
-                (true, true) => mix(crate::ui::listbg(), pal.accent, if hot { 0.26 } else { 0.20 }),
-                (true, false) => mix(crate::ui::listbg(), pal.text, 0.10),
-                _ if hot => mix(crate::ui::listbg(), pal.text, 0.055),
-                _ => crate::ui::listbg(),
-            };
-            if bg != crate::ui::listbg() { crate::ui::fill(dc, pill, bg, crate::ui::sc(10)); }
-            if sel { crate::ui::fill(dc, rc(pill.left, pill.top + crate::ui::sc(8), pill.left + crate::ui::sc(3), pill.bottom - crate::ui::sc(8)), if focus { pal.accent } else { pal.dim }, crate::ui::sc(3)); }
+            let mut pill = rc(crate::ui::sc(6), r.top + crate::ui::sc(2), cr.right - crate::ui::sc(6), r.bottom - crate::ui::sc(2));
+            let own = pill;
+            let joined = if sel { glass::join_row(list, i, r, &mut pill) } else { Default::default() };
+            glass::card(dc, pill, sel, hot, focus, joined);
+            if glass::ringed(list, i, focus) { glass::ring(dc, own); }
             let cw = [
                 put(list, LVM_GETCOLUMNWIDTH, 0, 0) as i32,
                 put(list, LVM_GETCOLUMNWIDTH, 1, 0) as i32,
@@ -260,7 +257,7 @@ pub(super) unsafe fn draw(lp: LPARAM) -> LRESULT {
             let of = SelectObject(dc, f_body as _);
             crate::ui::text(dc, &name, rc(x[0] + crate::ui::sc(16) + iw + crate::ui::sc(12), r.top, x[1] - crate::ui::sc(8), r.bottom), pal.text, DT_LEFT);
             SelectObject(dc, f_small as _);
-            let dim = if sel { mix(pal.dim, pal.text, 0.45) } else { pal.dim };
+            let dim = glass::note(sel, hot);
             crate::ui::text(dc, &from, rc(x[1] + crate::ui::sc(10), r.top, x[2] - crate::ui::sc(8), r.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
             crate::ui::text(dc, &crate::ui::friendly_date(deleted), rc(x[2] + crate::ui::sc(10), r.top, x[3] - crate::ui::sc(8), r.bottom), dim, DT_LEFT);
             crate::ui::text(dc, &size_text(size), rc(x[3], r.top, x[3] + cw[3] - crate::ui::sc(14), r.bottom), dim, DT_RIGHT);

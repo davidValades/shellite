@@ -180,3 +180,59 @@ fn private_desktop() {
     fs::remove_file(file).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+/// The list says of every icon that it is chosen while it is drawn, as it shows its selection also without the keyboard.
+#[test]
+fn only_chosen_icons_have_a_rim() {
+    if !crate::away::away("only_chosen_icons_have_a_rim") {
+        return;
+    }
+    let dir = temporary();
+    let path = dir.clone();
+    std::thread::spawn(move || unsafe {
+        OleInitialize(None).unwrap();
+        crate::away::newer_controls();
+        ["a.txt", "b.txt", "c.txt"].iter().for_each(|n| fs::write(path.join(n), n).unwrap());
+        let root = CreateWindowExW(Default::default(), w!("STATIC"), None, WS_POPUP | WS_VISIBLE, 0, 0, 600, 400, None, None, None, None).unwrap();
+        let icons = crate::desk_icons::native::create_for_test(root, &path).unwrap();
+        desk_menu::begin(&icons);
+        let end = Instant::now() + Duration::from_secs(10);
+        while icons.places().len() < 3 && Instant::now() < end {
+            pump(20);
+        }
+        let list = desk_menu::list(icons.window).unwrap();
+        let mut app = App::new(HWND::default(), None, false);
+        (app.root, app.list, app.contrast) = (root, list, false);
+        APP.set(Some(app));
+        desk_menu::dress("Segoe UI", Some("light=0\nopacity=100\nbg=101010\nline=202020\nhover=202020\nactive=303030\naccent=ff00ff\ntext=ffffff\ndim=b0b0b0\n"));
+        // How many points there are around each icon that the glass in the accent has coloured.
+        let rims = || {
+            let dc = GetDC(Some(list));
+            let memory = CreateCompatibleDC(Some(dc));
+            let bitmap = CreateCompatibleBitmap(dc, 600, 400);
+            let old = SelectObject(memory, bitmap.into());
+            SendMessageW(list, WM_PRINTCLIENT, Some(WPARAM(memory.0 as _)), Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as _)));
+            SelectObject(memory, old);
+            let picture = crate::image::from_hbitmap(bitmap).unwrap();
+            let _ = DeleteDC(memory);
+            let _ = DeleteObject(bitmap.into());
+            ReleaseDC(Some(list), dc);
+            (0..3)
+                .map(|n| {
+                    let mut r = RECT { left: LVIR_BOUNDS as i32, ..Default::default() };
+                    SendMessageW(list, LVM_GETITEMRECT, Some(WPARAM(n)), Some(LPARAM(&raw mut r as _)));
+                    let inside = |i: usize| (r.left..r.right).contains(&((i % 600) as i32)) && (r.top..r.bottom).contains(&((i / 600) as i32));
+                    picture.bgra.as_chunks::<4>().0.iter().enumerate().filter(|(i, q)| inside(*i) && q[0] > q[1].saturating_add(40) && q[2] > q[1].saturating_add(40)).count() > 100
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rims(), [false; 3], "nothing is chosen");
+        icons.choose(1).unwrap();
+        assert_eq!(rims(), [false, true, false]);
+        APP.set(None);
+        DestroyWindow(root).unwrap();
+    })
+    .join()
+    .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}

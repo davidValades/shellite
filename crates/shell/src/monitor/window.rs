@@ -18,6 +18,20 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+const TASK_ICON: PCWSTR = PCWSTR(2 as _);
+
+pub fn handle() -> Option<isize> {
+    unsafe { FindWindowW(CLASS, None).ok().map(util::id) }
+}
+
+pub fn logo() -> Option<smooth_platform::image::Pixels> {
+    unsafe {
+        let hi = GetModuleHandleW(None).ok()?;
+        let icon = LoadImageW(Some(hi.into()), TASK_ICON, IMAGE_ICON, 64, 64, LR_SHARED).ok()?;
+        smooth_platform::image::from_hicon(HICON(icon.0))
+    }
+}
+
 const CLASS: PCWSTR = w!("ShelliteTaskManager");
 const RESIZE: u32 = WM_APP + 137;
 const READY: u32 = WM_APP + 138;
@@ -47,7 +61,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             WM_GETMINMAXINFO => {
                 let info = &mut *(l.0 as *mut MINMAXINFO);
                 let k = scale(h);
-                info.ptMinTrackSize = POINT { x: (610. * k) as i32, y: (500. * k) as i32 };
+                info.ptMinTrackSize = POINT { x: (smooth_core::monitor::MIN_WIDTH * k).ceil() as i32, y: (smooth_core::monitor::MIN_HEIGHT * k).ceil() as i32 };
                 let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
                 if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() {
                     let r = m.rcWork;
@@ -67,6 +81,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 let (x, y) = point(l);
                 let k = scale(h);
                 let b = if IsZoomed(h).as_bool() { 0 } else { (7. * k) as i32 };
+                if b > 0 && (r.right - x).max(r.bottom - y) <= (21. * k) as i32 {
+                    return LRESULT(HTBOTTOMRIGHT as isize);
+                }
                 let hit = match (x - r.left < b, r.right - x <= b, y - r.top < b, r.bottom - y <= b) {
                     (true, _, true, _) => HTTOPLEFT,
                     (_, true, true, _) => HTTOPRIGHT,
@@ -76,11 +93,32 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     (_, true, _, _) => HTRIGHT,
                     (_, _, true, _) => HTTOP,
                     (_, _, _, true) => HTBOTTOM,
-                    _ if y - r.top < (58. * k) as i32 && r.right - x > (180. * k) as i32 => HTCAPTION,
+                    _ if y - r.top < (smooth_core::monitor::Layout::title_height((r.bottom - r.top) as f32 / k) * k) as i32 && r.right - x > (180. * k) as i32 => HTCAPTION,
                     _ => HTCLIENT,
                 };
                 return LRESULT(hit as isize);
             }
+            WM_ENTERSIZEMOVE => SIZING.set(true),
+            WM_EXITSIZEMOVE => {
+                SIZING.set(false);
+                // The nested loop can also have consumed a worker notification.
+                let _ = PostMessageW(Some(h), READY, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(h), RESIZE, WPARAM(0), LPARAM(0));
+            }
+            WM_SIZE if SIZING.get() => {
+                if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
+                    FRAME.with(|cell| {
+                        // A synchronous message from composition must not re-enter paint.
+                        if let Ok(mut slot) = cell.try_borrow_mut() {
+                            if let Some(frame) = slot.as_mut() {
+                                // The final RESIZE retries a transient device failure.
+                                let _ = frame.paint(h);
+                            }
+                        }
+                    });
+                }
+            }
+            WM_MOVE if SIZING.get() => uia::move_task_window(util::id(h), point(l)),
             WM_SIZE | WM_SHOWWINDOW | WM_MOVE => {
                 let _ = PostMessageW(Some(h), RESIZE, WPARAM(0), LPARAM(0));
             }
@@ -256,6 +294,79 @@ impl Manager {
     }
 }
 
+// Windows runs its own message loop between WM_ENTERSIZEMOVE and
+// WM_EXITSIZEMOVE. It must be able to paint the *current* client area even
+// while our DispatchMessageW has not returned. One manager per UI thread.
+thread_local! {
+    static FRAME: std::cell::RefCell<Option<Frame>> = const { std::cell::RefCell::new(None) };
+    static SIZING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct Frame {
+    manager: Manager,
+    gfx: Rc<Gfx>,
+    glass: Glass,
+    layer: smooth_compose::Layer,
+    icons: Animations,
+    close: CloseHighlight<Action>,
+    motion: Motion,
+    animations: bool,
+    glyph_ticking: bool,
+}
+
+impl Frame {
+    fn paint(&mut self, h: HWND) -> Result<()> {
+        let Self { manager: m, gfx, glass, layer, icons, close, motion, animations, glyph_ticking } = self;
+        let animated_icons = *animations && !motion.reduced;
+        let k = scale(h);
+        unsafe {
+            let mut r = RECT::default();
+            GetWindowRect(h, &mut r)?;
+            let (w, b) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+            m.maximised = IsZoomed(h).as_bool();
+            let shape = Shape { rect: rect(0., 0., w, b), radius: if m.maximised { 0. } else { 23. * k } };
+            if glass.target().rect != shape.rect || glass.target().radius != shape.radius {
+                glass.resize_overlay(w, b)?;
+                glass.move_to(shape, None)?;
+            }
+            if let Err(e) = layer.paint(w / k, b / k, k, |p| m.draw(p, animated_icons.then_some(&*icons))) {
+                if !gfx.recover() {
+                    return Err(e);
+                }
+                layer.paint(w / k, b / k, k, |p| m.draw(p, animated_icons.then_some(&*icons)))?;
+            }
+            if m.hover.is_some_and(|a| !m.spots.iter().any(|s| s.action == a)) {
+                m.hover = None;
+            }
+            icons.reconcile(&glass.content, &m.glyphs)?;
+            let hot_glyph = if animated_icons {
+                m.hover.filter(|a| !a.is_close()).and_then(|a| m.spots.iter().find(|s| s.action == a)).and_then(|s| m.glyphs.iter().copied().find(|g| s.rect.contains(g.r.cx(), g.r.cy())))
+            } else {
+                None
+            };
+            if icons.enter(gfx, &glass.content, k, *motion, hot_glyph)? {
+                layer.paint(w / k, b / k, k, |p| m.draw(p, animated_icons.then_some(&*icons)))?;
+                icons.reconcile(&glass.content, &m.glyphs)?;
+            }
+            let close_spot = m.hover.filter(|a| a.is_close()).and_then(|a| m.spots.iter().find(|s| s.action == a)).map(|s| (s.action, s.rect));
+            close.show(gfx, &glass.content, k, *motion, *animations, close_spot)?;
+            if let Some((a, _)) = close_spot {
+                close.press(k, a, m.pressed == Some(a))?;
+            }
+            if let Some(deadline) = icons.deadline() {
+                let ms = deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1, 5000) as u32;
+                SetTimer(Some(h), GLYPH_TIMER, ms, None);
+                *glyph_ticking = true;
+            } else if *glyph_ticking {
+                let _ = KillTimer(Some(h), GLYPH_TIMER);
+                *glyph_ticking = false;
+            }
+            m.publish(h, r, k);
+        }
+        Ok(())
+    }
+}
+
 pub fn run() -> Result<()> {
     unsafe {
         if let Ok(existing) = FindWindowW(CLASS, None) {
@@ -289,15 +400,17 @@ pub fn run() -> Result<()> {
             },
             reduced: !sys.animations,
         };
-        let animated_icons = cfg.look.animated_icons && !motion.reduced;
         let mut manager = Manager::new(dark, accent, cfg.look.tint);
+        if let Some(c) = util::contrast() {
+            manager.palette = Palette::contrast(c.map(rgb));
+        }
         let hi = GetModuleHandleW(None)?;
         let class = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: hi.into(),
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hIcon: LoadIconW(Some(hi.into()), PCWSTR(1 as _)).unwrap_or_default(),
+            hIcon: LoadIconW(Some(hi.into()), TASK_ICON).unwrap_or_default(),
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
@@ -329,7 +442,7 @@ pub fn run() -> Result<()> {
             Some(hi.into()),
             None,
         )?;
-        let live = sys.transparency && cfg.look.glass == config::Glass::Live;
+        let live = !manager.palette.edges && sys.transparency && cfg.look.glass == config::Glass::Live;
         let on = BOOL(1);
         let _ = DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, 4);
         let gfx = Gfx::new()?;
@@ -344,20 +457,29 @@ pub fn run() -> Result<()> {
         target.SetRoot(&glass.root)?;
         let layer = gfx.layer()?;
         glass.content.Children()?.InsertAtTop(&layer.visual)?;
-        let mut icons = Animations::default();
-        let mut close = CloseHighlight::<Action>::default();
         glass.show()?;
         let _ = ShowWindow(h, SW_SHOWNORMAL);
+        let frame = Frame { manager, gfx, glass, layer, icons: Animations::default(), close: CloseHighlight::default(), motion, animations: cfg.look.animated_icons, glyph_ticking: false };
+        FRAME.set(Some(frame));
+        let result = FRAME.with(|cell| pump(h, cell, &style));
+        FRAME.set(None);
+        uia::forget(util::id(h));
+        result
+    }
+}
+
+fn pump(h: HWND, cell: &std::cell::RefCell<Option<Frame>>, style: &GlassStyle) -> Result<()> {
+    unsafe {
         let mut worker = Worker::new(util::id(h));
         let mut ticking = false;
-        let mut glyph_ticking = false;
         let mut msg = MSG::default();
         loop {
             let got = GetMessageW(&mut msg, None, 0, 0).0;
             if got <= 0 {
                 break;
             }
-            let m = &mut manager;
+            let mut slot = cell.borrow_mut();
+            let Frame { manager: m, icons, close, glass, glyph_ticking, .. } = slot.as_mut().unwrap();
             let mut dirty = false;
             let mut action = None;
             let visible = IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool();
@@ -374,7 +496,7 @@ pub fn run() -> Result<()> {
                 }
                 WM_TIMER if msg.hwnd == h && msg.wParam.0 == GLYPH_TIMER => {
                     let _ = KillTimer(Some(h), GLYPH_TIMER);
-                    glyph_ticking = false;
+                    *glyph_ticking = false;
                     dirty = icons.finish(&glass.content, Instant::now());
                 }
                 WM_MOUSEMOVE if msg.hwnd == h => {
@@ -435,10 +557,14 @@ pub fn run() -> Result<()> {
                     }
                 }
                 _ => {
+                    drop(slot);
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    slot = cell.borrow_mut();
                 }
             }
+            let frame = slot.as_mut().unwrap();
+            let Frame { manager: m, glass, close, gfx, motion, animations, glyph_ticking, .. } = frame;
             while let Some(event) = win::next() {
                 if let win::Ev::Ask(_, id, ask) = event {
                     if let Some(spot) = m.spots.iter().find(|s| s.id == id) {
@@ -459,18 +585,18 @@ pub fn run() -> Result<()> {
             if let Some(a) = action {
                 m.perform_window(h, a);
                 if a == Action::Theme {
-                    glass.style(&style, &m.palette)?
+                    glass.style(style, &m.palette)?
                 }
                 dirty = true;
             }
             let visible = IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool();
             if !visible {
-                if glyph_ticking {
+                if *glyph_ticking {
                     let _ = KillTimer(Some(h), GLYPH_TIMER);
-                    glyph_ticking = false;
+                    *glyph_ticking = false;
                 }
                 m.hover = None;
-                close.show(&gfx, &glass.content, k, motion, cfg.look.animated_icons, None)?;
+                close.show(gfx, &glass.content, k, *motion, *animations, None)?;
             }
             let active = visible && !m.paused && m.selection.is_none();
             if active != ticking {
@@ -500,50 +626,8 @@ pub fn run() -> Result<()> {
                     m.hover = index.and_then(|i| m.rows.get(m.offset + i)).map(|row| Action::Details(row.id));
                 }
             }
-            let mut r = RECT::default();
-            GetWindowRect(h, &mut r)?;
-            let (w, b) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
-            m.maximised = IsZoomed(h).as_bool();
-            let shape = Shape { rect: rect(0., 0., w, b), radius: if m.maximised { 0. } else { 23. * k } };
-            if glass.target().rect != shape.rect || glass.target().radius != shape.radius {
-                glass.resize_overlay(w, b)?;
-                glass.move_to(shape, None)?;
-            }
-            if let Err(e) = layer.paint(w / k, b / k, k, |p| m.draw(p, animated_icons.then_some(&icons))) {
-                if !gfx.recover() {
-                    return Err(e);
-                }
-                layer.paint(w / k, b / k, k, |p| m.draw(p, animated_icons.then_some(&icons)))?;
-            }
-            if m.hover.is_some_and(|a| !m.spots.iter().any(|s| s.action == a)) {
-                m.hover = None;
-            }
-            icons.reconcile(&glass.content, &m.glyphs)?;
-            let hot_glyph = if animated_icons {
-                m.hover.filter(|a| !a.is_close()).and_then(|a| m.spots.iter().find(|s| s.action == a)).and_then(|s| m.glyphs.iter().copied().find(|g| s.rect.contains(g.r.cx(), g.r.cy())))
-            } else {
-                None
-            };
-            if icons.enter(&gfx, &glass.content, k, motion, hot_glyph)? {
-                layer.paint(w / k, b / k, k, |p| m.draw(p, animated_icons.then_some(&icons)))?;
-                icons.reconcile(&glass.content, &m.glyphs)?;
-            }
-            let close_spot = m.hover.filter(|a| a.is_close()).and_then(|a| m.spots.iter().find(|s| s.action == a)).map(|s| (s.action, s.rect));
-            close.show(&gfx, &glass.content, k, motion, cfg.look.animated_icons, close_spot)?;
-            if let Some((a, _)) = close_spot {
-                close.press(k, a, m.pressed == Some(a))?;
-            }
-            if let Some(deadline) = icons.deadline() {
-                let ms = deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1, 5000) as u32;
-                SetTimer(Some(h), GLYPH_TIMER, ms, None);
-                glyph_ticking = true;
-            } else if glyph_ticking {
-                let _ = KillTimer(Some(h), GLYPH_TIMER);
-                glyph_ticking = false;
-            }
-            m.publish(h, r, k);
+            frame.paint(h)?;
         }
-        uia::forget(util::id(h));
         Ok(())
     }
 }

@@ -287,9 +287,63 @@ pub(super) fn restore_dropped(main: isize, paths: &[PathBuf], to: &Path) -> Resu
     if failed == 0 { Ok(()) } else { Err(E_FAIL.into()) }
 }
 
-pub fn register_drop(list: *mut c_void, main: isize) -> Result<()> {
+fn drop_target(list: *mut c_void, main: isize) -> IDropTarget {
     let helper = unsafe { CoCreateInstance::<_, IDropTargetHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok() };
-    let t: IDropTarget = DropT { main, own: list as isize, dragged: Default::default(), pin: Default::default(), pin_ok: Default::default(), lit: std::cell::Cell::new(-1), right: Default::default(), helper, virtual_files: Default::default(), data: Default::default(), orig_desc: Default::default(), desc_set: Default::default() }.into();
-    unsafe { RegisterDragDrop(HWND(list), &t) }
+    DropT { main, own: list as isize, dragged: Default::default(), pin: Default::default(), pin_ok: Default::default(), lit: std::cell::Cell::new(-1), right: Default::default(), helper, virtual_files: Default::default(), data: Default::default(), orig_desc: Default::default(), desc_set: Default::default() }.into()
+}
+
+pub fn register_drop(list: *mut c_void, main: isize) -> Result<()> {
+    unsafe { RegisterDragDrop(HWND(list), &drop_target(list, main)) }
+}
+
+/// The effect returned by the folder is what a drag source can show beside the pointer.
+#[test]
+fn folder_window_reports_each_drop_effect() {
+    use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_SHIFT};
+    use windows_sys::Win32::System::StationsAndDesktops::*;
+    unsafe {
+        let name = crate::w(&format!("ShelliteDrop{}", std::process::id()));
+        let desk = CreateDesktopW(name.as_ptr(), std::ptr::null(), std::ptr::null(), 0, 0x01ff, std::ptr::null());
+        assert!(!desk.is_null());
+        let raw = desk as usize;
+        let dir = std::env::temp_dir().join(format!("shellite-drop-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let base = dir.clone();
+        let result = std::thread::spawn(move || {
+            assert_ne!(SetThreadDesktop(raw as _), 0);
+            OleInitialize(None).unwrap();
+            let folder = base.join("folder");
+            std::fs::create_dir_all(&folder).unwrap();
+            let path = base.join("file.txt");
+            std::fs::write(&path, "test").unwrap();
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_path()), None).unwrap();
+            let data: IDataObject = item.BindToHandler(None, &BHID_DataObject).unwrap();
+            windows_sys::Win32::UI::Controls::InitCommonControls();
+            let list = CreateWindowExW(Default::default(), w!("SysListView32"), None, WS_POPUP | WS_VISIBLE,
+                0, 0, 400, 300, None, None, None, None).unwrap();
+            crate::ST.with_borrow_mut(|st| { st.dir = folder; st.list = list.0; });
+            let target = drop_target(list.0, list.0 as isize);
+            RegisterDragDrop(list, &target).unwrap();
+            let at = POINTL { x: 100, y: 120 };
+            let allowed = DROPEFFECT_MOVE | DROPEFFECT_COPY | DROPEFFECT_LINK;
+            let mut effect = allowed;
+            target.DragEnter(&data, MK_LBUTTON, at, &mut effect).unwrap();
+            assert_eq!(effect, DROPEFFECT_MOVE);
+            for (key, want) in [(MK_CONTROL, DROPEFFECT_COPY), (MK_SHIFT, DROPEFFECT_MOVE),
+                                (MODIFIERKEYS_FLAGS(0x20), DROPEFFECT_LINK), (MK_LBUTTON, DROPEFFECT_MOVE)] {
+                effect = allowed;
+                target.DragOver(MK_LBUTTON | key, at, &mut effect).unwrap();
+                assert_eq!(effect, want);
+            }
+            target.DragLeave().unwrap();
+            RevokeDragDrop(list).unwrap();
+            DestroyWindow(list).unwrap();
+            drop((target, data, item));
+            OleUninitialize();
+        }).join();
+        CloseDesktop(desk);
+        let _ = std::fs::remove_dir_all(dir);
+        result.unwrap();
+    }
 }
 

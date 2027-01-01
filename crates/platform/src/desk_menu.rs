@@ -5,9 +5,10 @@ use crate::desk_icons::Icons;
 use crate::util;
 use crate::{desk_drop, desk_files, desk_undo};
 pub use shellite_look::ask;
-use shellite_look::{menu, Look};
+use shellite_look::{glass, menu, Look};
 use smooth_core::i18n::{plural, tr};
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::Mutex;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -19,14 +20,26 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 static DRESS: Mutex<Option<(String, Look)>> = Mutex::new(None);
+/// How much of the accent the glass has, from 0 to 100.
+static STRENGTH: AtomicU8 = AtomicU8::new(50);
 /// The typeface and the colours, as `Palette::folders` writes them down.
 pub fn dress(face: &str, look: Option<&str>) {
     let mut d = DRESS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(text) = look {
+        let opacity = text.lines().find_map(|l| l.strip_prefix("opacity=")?.parse().ok());
+        STRENGTH.store((glass::strength_of(opacity) * 100.0) as u8, Relaxed);
+    }
     let look = look.and_then(Look::parse).or(d.as_ref().map(|d| d.1)).unwrap_or_default();
     *d = Some((face.into(), look));
 }
 pub(crate) fn dressed() -> (String, Look) {
     DRESS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| ("Segoe UI".into(), Look::default()))
+}
+
+/// The accent, and how much of it there is, from 0 to 1.
+pub(crate) fn tinted() -> (u32, f32) {
+    let accent = DRESS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or_else(|| Look::default().accent, |d| d.1.accent);
+    (accent, STRENGTH.load(Relaxed) as f32 / 100.0)
 }
 
 /// The menu while it is open.
@@ -102,16 +115,15 @@ unsafe extern "system" fn view(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                 return r;
             }
             WM_NOTIFY => {
-                if let Some(result) = crate::desk_widgets::notification(h, m, w, l) {
+                crate::desk_widgets::notification(l);
+                if let Some(result) = crate::desk_glass::draw(h, m, w, l) {
                     return result;
                 }
                 // It comes back when the icons have been dropped.
                 if desk_drop::dragging(l) {
-                    let r = if let Some(i) = icons().filter(|i| i.native().is_some()) {
-                        if let Ok(data) = i.data() {
-                            use windows::Win32::System::Ole::*;
-                            let _ = SHDoDragDrop(Some(h), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
-                        }
+                    let own = icons().filter(|i| i.native().is_some());
+                    let r = if let Some((i, list)) = own.as_ref().and_then(|i| Some((i, i.native()?))) {
+                        list.drag(i, &*(l.0 as *const windows::Win32::UI::Controls::NMLISTVIEW));
                         LRESULT(0)
                     } else {
                         DefSubclassProc(h, m, w, l)
@@ -166,6 +178,7 @@ unsafe extern "system" fn names(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize,
         if matches!(m, WM_PAINT | WM_SETREDRAW) {
             crate::desktop::icons_redrawn();
         }
+        crate::desk_glass::message(h, m, w);
         if let Some(r) = crate::desk_select::message(h, m, w, l) {
             return r;
         }

@@ -50,8 +50,8 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
             let r = rc(sc(8), y, right, y + hgt);
             let (th, ta) = (hv(5000 + i as i32, hot == i as i32), hv(6000 + i as i32, here == Some(i)));
             let p = press_t(5000 + i as i32);
-            if th.max(ta) > 0.01 || p > 0.0 { fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), pal().active, ta), pal().accent, 0.3 * p), sc(10)); }
-            if ta > 0.01 { fill(dc, rc(r.left, y + sc(10), r.left + sc(3), y + hgt - sc(10)), mix(pal().active, pal().accent, ta), sc(3)); }
+            if glass::on() { glass::place(dc, r, ta, (th * (1.0 - ta)).max(p)); } else if th.max(ta) > 0.01 || p > 0.0 { fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), pal().active, ta), pal().accent, 0.3 * p), sc(10)); }
+            if ta > 0.01 && !glass::on() { fill(dc, rc(r.left, y + sc(10), r.left + sc(3), y + hgt - sc(10)), mix(pal().active, pal().accent, ta), sc(3)); }
             let label = labels::color(&it.path);
             let inset = if it.glyph == FAVORITE_GLYPH { sc(12) } else { 0 }; // below "Favorites"
             let line = rc(r.left + inset, y, r.right, y + sc(spacing.nav_row)); // the title line (a drive has its usage bar below it)
@@ -89,7 +89,7 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
                 SelectObject(dc, f_small);
                 let area = rc(bar.left, bar.bottom + sc(1), r.right - sc(8), y + hgt - sc(2));
                 let label = drive_tiles::sidebar_space(drive, |s| label_width(dc, s) <= area.right - area.left);
-                text(dc, &label, area, pal().dim, DT_LEFT);
+                text(dc, &label, area, mix(pal().dim, pal().text, 0.7 * ta.max(th)), DT_LEFT);
             }
             if let Some(ref sec) = drag_sec {
                 if sec.contains(&i) && gap == Some(i - sec.start) { gap_line(dc, y); }

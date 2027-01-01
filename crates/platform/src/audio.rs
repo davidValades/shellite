@@ -48,6 +48,7 @@ pub enum Cmd {
     /// Change by hundredths.
     Step(i32),
     ToggleMute,
+    /// Use this one from now on, to play through or to listen with.
     Device(String),
     Session(String, f32),
     SessionMute(String, bool),

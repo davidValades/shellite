@@ -5,37 +5,102 @@ use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::{calc, quickadd, search};
 
-/// Pages of Windows settings people look for, with words they might type.
-const PAGES: &[(&str, &str, char)] = &[
-    ("Display", "ms-settings:display", g::SCREEN),
-    ("Sound", "ms-settings:sound", g::SPEAKER),
-    ("Bluetooth and devices", "ms-settings:bluetooth", g::BLUETOOTH),
-    ("Wi-Fi", "ms-settings:network-wifi", g::WIFI[4]),
-    ("Network and internet", "ms-settings:network", g::NETWORK),
-    ("Wallpaper", "ms-settings:personalization-background", g::PICTURE),
-    ("Colours", "ms-settings:personalization-colors", g::BRUSH),
-    ("Installed apps", "ms-settings:appsfeatures", g::APPS),
-    ("Default apps", "ms-settings:defaultapps", g::APPS),
-    ("Startup apps", "ms-settings:startupapps", g::APPS),
-    ("Windows Update", "ms-settings:windowsupdate", g::RESTART),
-    ("Power and sleep", "ms-settings:powersleep", g::POWER),
-    ("Storage", "ms-settings:storagesense", g::DISK),
-    ("Mouse", "ms-settings:mousetouchpad", g::SETTINGS),
-    ("Keyboard", "ms-settings:easeofaccess-keyboard", g::KEYBOARD),
-    ("Language and region", "ms-settings:regionlanguage", g::GLOBE),
-    ("Date and time", "ms-settings:dateandtime", g::CLOCK),
-    ("Printers and scanners", "ms-settings:printers", g::FILE),
-    ("Accounts", "ms-settings:yourinfo", g::PERSON),
-    ("Privacy and security", "ms-settings:privacy", g::SHIELD),
-    ("Windows Security", "windowsdefender:", g::SHIELD),
-    ("Night light", "ms-settings:nightlight", g::NIGHT),
-    ("Taskbar", "ms-settings:taskbar", g::APPS),
-    ("About this PC", "ms-settings:about", g::INFO),
+/// Where a page of settings is.
+enum At {
+    /// One of ours.
+    Own(Page),
+    /// That of Windows.
+    Windows(&'static str),
+}
+use At::{Own, Windows};
+/// What people look for in the settings, in the order of the pages.
+const PAGES: &[(&str, At, char)] = &[
+    ("General", Own(Page::General), g::SETTINGS),
+    ("Language", Own(Page::General), g::GLOBE),
+    ("Appearance", Own(Page::Look), g::BRUSH),
+    ("Bar", Own(Page::Bar), g::APPS),
+    ("Taskbar", Own(Page::Bar), g::APPS),
+    ("Home panel", Own(Page::Home), g::HOME),
+    ("Start and search", Own(Page::Search), g::SEARCH),
+    ("Notifications", Own(Page::Alerts), g::BELL),
+    ("Shortcuts", Own(Page::Keys), g::KEYBOARD),
+    ("AI limits", Own(Page::Ai), g::BOLT),
+    ("Weather and accounts", Own(Page::Feeds), g::GLOBE),
+    ("Privacy", Own(Page::Privacy), g::SHIELD),
+    ("About Shellite", Own(Page::About), g::INFO),
+    ("Display", Own(Page::Display), g::SCREEN),
+    ("Resolution", Own(Page::Display), g::SCREEN),
+    ("Refresh rate", Own(Page::Display), g::SCREEN),
+    ("Orientation", Own(Page::Display), g::SCREEN),
+    ("Size of text and apps", Own(Page::Display), g::SCREEN),
+    ("Brightness", Own(Page::Display), g::SUN),
+    ("HDR", Own(Page::Display), g::SCREEN),
+    ("Colour profile", Own(Page::Display), g::SCREEN),
+    ("Several screens", Own(Page::Display), g::SCREEN),
+    ("Night light", Own(Page::Display), g::NIGHT),
+    ("Sound", Own(Page::Sound), g::SPEAKER),
+    ("Volume", Own(Page::Sound), g::SPEAKER),
+    ("Microphone", Own(Page::Sound), g::MIC),
+    ("Network and internet", Own(Page::Network), g::NETWORK),
+    ("Wi-Fi", Own(Page::Network), g::WIFI[4]),
+    ("Saved networks", Own(Page::Network), g::WIFI[4]),
+    ("Bluetooth and devices", Own(Page::Bluetooth), g::BLUETOOTH),
+    ("Mouse and keyboard", Own(Page::Input), g::MOUSE),
+    ("Mouse", Own(Page::Input), g::MOUSE),
+    ("Touchpad", Own(Page::Input), g::MOUSE),
+    ("Keyboard", Own(Page::Input), g::KEYBOARD),
+    ("Personalisation", Own(Page::Wallpaper), g::PICTURE),
+    ("Wallpaper", Own(Page::Wallpaper), g::PICTURE),
+    ("Colours", Own(Page::Wallpaper), g::BRUSH),
+    ("Dark mode", Own(Page::Wallpaper), g::BRUSH),
+    ("Transparency", Own(Page::Wallpaper), g::BRUSH),
+    ("Lock screen", Own(Page::Wallpaper), g::LOCK),
+    ("Snap windows", Own(Page::Snap), g::WINDOW),
+    ("Accessibility", Own(Page::Access), g::ACCESS),
+    ("Contrast theme", Own(Page::Access), g::ACCESS),
+    ("Sticky keys", Own(Page::Access), g::ACCESS),
+    ("Filter keys", Own(Page::Access), g::ACCESS),
+    ("Toggle keys", Own(Page::Access), g::ACCESS),
+    ("Mouse keys", Own(Page::Access), g::ACCESS),
+    ("Animations of Windows", Own(Page::Access), g::ACCESS),
+    ("Magnifier", Own(Page::Access), g::ACCESS),
+    ("Narrator", Own(Page::Access), g::ACCESS),
+    ("On-screen keyboard", Own(Page::Access), g::ACCESS),
+    ("Installed apps", Own(Page::Apps), g::APPS),
+    ("Windows Search and Widgets", Own(Page::Apps), g::SEARCH),
+    ("At startup", Own(Page::Startup), g::BOLT),
+    ("Startup apps", Own(Page::Startup), g::BOLT),
+    ("Power and sleep", Own(Page::Power), g::POWER),
+    ("Date and time", Own(Page::Time), g::CLOCK),
+    ("Time zone", Own(Page::Time), g::CLOCK),
+    ("About this PC", Own(Page::System), g::COMPUTER),
+    ("Default apps", Windows("ms-settings:defaultapps"), g::APPS),
+    ("Windows Update", Windows("ms-settings:windowsupdate"), g::RESTART),
+    ("Storage", Windows("ms-settings:storagesense"), g::DISK),
+    ("Language and region", Windows("ms-settings:regionlanguage"), g::GLOBE),
+    ("Printers and scanners", Windows("ms-settings:printers"), g::FILE),
+    ("Accounts", Windows("ms-settings:yourinfo"), g::PERSON),
+    ("Privacy and security", Windows("ms-settings:privacy"), g::SHIELD),
+    ("Windows Security", Windows("windowsdefender:"), g::SHIELD),
 ];
-
-/// Our own page if there is one, or that of Windows.
-pub fn settings(url: &str) -> Act {
-    Page::of(url).map_or_else(|| Act::Url(url.into()), |p| Act::Open(What::Settings(p)))
+fn score(q: &str, name: &'static str) -> Option<i32> {
+    let of = |t: &'static str| search::score(q, tr(t)).max(search::score(q, t));
+    // Rank a match on the name above a match on what the switch saves.
+    match name {
+        "Windows Search and Widgets" => of(name).max(of("Memory").map(|s| s - 10)),
+        _ => of(name),
+    }
+}
+/// Where the settings have what somebody typed, the best first: a sign, its name, the page if it is ours, and the way there.
+pub fn pages(q: &str) -> Vec<(char, &'static str, Option<Page>, Act)> {
+    let mut v: Vec<_> = PAGES.iter().filter_map(|(name, at, glyph)| Some((score(q, name)?, (*glyph, tr(name), at)))).collect();
+    v.sort_by_key(|x| -x.0);
+    v.into_iter()
+        .map(|(_, (glyph, name, at))| match at {
+            Own(p) => (glyph, name, Some(*p), Act::Open(What::Settings(*p))),
+            Windows(url) => (glyph, name, None, Act::Url((*url).into())),
+        })
+        .collect()
 }
 
 fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, score: i32) -> Hit {
@@ -149,9 +214,14 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
-    for (name, url, glyph) in PAGES {
-        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
-            v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), settings(url), s - 45));
+    for (name, at, glyph) in PAGES {
+        if let Some(s) = score(q, name) {
+            let (sub, act) = match at {
+                // A part of a page says which one it is on.
+                Own(p) => (Some(crate::views::settings::page(*p).1).filter(|t| *t != tr(name)).unwrap_or(tr("Settings")), Act::Open(What::Settings(*p))),
+                Windows(url) => (tr("Windows settings"), Act::Url((*url).into())),
+            };
+            v.push(hit(tr(name), sub, IconRef::Glyph(*glyph), tr("Settings"), act, s - 45));
         }
     }
     for w in &st.wins {
@@ -211,11 +281,36 @@ mod tests {
     fn pages_of_our_own_come_before_those_of_windows() {
         let st = state();
         let opens = |q: &str, p: Page| results(&st, q).iter().any(|h| matches!(&h.act, Act::Open(What::Settings(x)) if *x == p));
-        for p in Page::WINDOWS {
-            let (name, ..) = PAGES.iter().find(|x| Some(x.1) == p.url()).expect("every page can be found");
+        for p in Page::ALL.into_iter().chain(Page::WINDOWS) {
+            let name = crate::views::settings::page(p).1;
             assert!(opens(name, p), "{name}");
+            assert!(pages(name).iter().any(|x| x.2 == Some(p)), "{name}");
         }
-        assert!(opens("Wi-Fi", Page::Network));
+        for (q, p) in [
+            ("Wi-Fi", Page::Network),
+            ("Taskbar", Page::Bar),
+            ("dark", Page::Wallpaper),
+            ("lock screen", Page::Wallpaper),
+            ("hdr", Page::Display),
+            ("sticky", Page::Access),
+            ("mouse", Page::Input),
+            ("widgets", Page::Apps),
+            ("memory", Page::Apps),
+        ] {
+            assert!(opens(q, p) && pages(q)[0].2 == Some(p), "{q}");
+        }
+        assert!(pages("search").iter().any(|x| x.1 == "Windows Search and Widgets" && x.2 == Some(Page::Apps)));
+        assert!(pages("qqqq").is_empty());
+        // The pages come in the order of the menu, and each word is in every language.
+        let own: Vec<_> = PAGES.iter().filter_map(|x| if let Own(p) = x.1 { Some(p) } else { None }).collect();
+        let mut order = own.clone();
+        order.dedup();
+        assert_eq!(order, Page::ALL.into_iter().chain(Page::WINDOWS).collect::<Vec<_>>());
+        assert!(
+            PAGES.iter().all(|x| ["HDR", "Wi-Fi"].contains(&x.0) || smooth_core::i18n::known(x.0)),
+            "{:?}",
+            PAGES.iter().filter(|x| !smooth_core::i18n::known(x.0)).map(|x| x.0).collect::<Vec<_>>()
+        );
         // The rest still leads to Windows.
         assert!(results(&st, "Printers").iter().any(|h| matches!(&h.act, Act::Url(u) if u == "ms-settings:printers")));
     }
@@ -229,6 +324,19 @@ mod tests {
         pins_changed(&mut st);
         assert!(can(&st, false) && !can(&st, true));
         assert!(st.results.iter().filter(|h| !matches!(h.act, Act::Launch(_))).all(|h| h.more.is_empty()));
+    }
+    #[test]
+    #[ignore = "changes the language of the process, run alone"]
+    fn windows_features_in_spanish() {
+        let st = state();
+        let previous = smooth_core::i18n::language_code();
+        smooth_core::i18n::set_language("es");
+        for q in ["búsqueda", "widgets", "memoria"] {
+            let title = "Búsqueda y widgets de Windows";
+            assert!(pages(q).iter().any(|x| x.1 == title && x.2 == Some(Page::Apps)), "{q}");
+            assert!(results(&st, q).iter().any(|h| h.title == title && matches!(h.act, Act::Open(What::Settings(Page::Apps)))), "{q}");
+        }
+        smooth_core::i18n::set_language(previous);
     }
     #[test]
     fn an_app_can_be_found_and_removed() {

@@ -187,3 +187,105 @@ fn a_file_is_described_on_a_private_desktop() {
     fs::remove_dir_all(dir).unwrap();
     end.unwrap();
 }
+
+/// Files from a program that lets Windows take its time, as its own file manager does.
+pub(super) mod slow {
+    use super::*;
+    use windows::Win32::System::Com::*;
+
+    #[implement(IDataObject, IDataObjectAsyncCapability)]
+    pub struct Slow(pub IDataObject, pub AtomicBool);
+    impl IDataObject_Impl for Slow_Impl {
+        fn GetData(&self, f: *const FORMATETC) -> Result<STGMEDIUM> {
+            unsafe { self.0.GetData(f) }
+        }
+        fn GetDataHere(&self, f: *const FORMATETC, m: *mut STGMEDIUM) -> Result<()> {
+            unsafe { self.0.GetDataHere(f, m) }
+        }
+        fn QueryGetData(&self, f: *const FORMATETC) -> HRESULT {
+            unsafe { self.0.QueryGetData(f) }
+        }
+        fn GetCanonicalFormatEtc(&self, f: *const FORMATETC, out: *mut FORMATETC) -> HRESULT {
+            unsafe { self.0.GetCanonicalFormatEtc(f, out) }
+        }
+        fn SetData(&self, f: *const FORMATETC, m: *const STGMEDIUM, release: BOOL) -> Result<()> {
+            unsafe { self.0.SetData(f, m, release.as_bool()) }
+        }
+        fn EnumFormatEtc(&self, way: u32) -> Result<IEnumFORMATETC> {
+            unsafe { self.0.EnumFormatEtc(way) }
+        }
+        fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> Result<u32> {
+            Err(OLE_E_ADVISENOTSUPPORTED.into())
+        }
+        fn DUnadvise(&self, _: u32) -> Result<()> {
+            Err(OLE_E_ADVISENOTSUPPORTED.into())
+        }
+        fn EnumDAdvise(&self) -> Result<IEnumSTATDATA> {
+            Err(OLE_E_ADVISENOTSUPPORTED.into())
+        }
+    }
+    impl IDataObjectAsyncCapability_Impl for Slow_Impl {
+        fn SetAsyncMode(&self, _: BOOL) -> Result<()> {
+            Ok(())
+        }
+        fn GetAsyncMode(&self) -> Result<BOOL> {
+            Ok(true.into())
+        }
+        fn StartOperation(&self, _: Ref<IBindCtx>) -> Result<()> {
+            self.1.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+        fn InOperation(&self) -> Result<BOOL> {
+            Ok(self.1.load(Ordering::SeqCst).into())
+        }
+        fn EndOperation(&self, _: HRESULT, _: Ref<IBindCtx>, _: u32) -> Result<()> {
+            self.1.store(false, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+}
+
+/// The real copy of Windows, and Ctrl+Z in the middle of it.
+#[test]
+fn a_copy_that_goes_on_is_not_passed_over() {
+    use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON};
+    const FILES: usize = 300;
+    if !crate::away::away("a_copy_that_goes_on_is_not_passed_over") {
+        return;
+    }
+    let dir = util::long_temp().join(format!("ShelliteSlow-{}", std::process::id()));
+    let (desk, from) = (dir.join("desk"), dir.join("many"));
+    fs::create_dir_all(&desk).unwrap();
+    fs::create_dir(&from).unwrap();
+    (0..FILES).for_each(|n| fs::write(from.join(format!("{n}.bin")), vec![1; 20_000]).unwrap());
+    let end = std::thread::spawn(move || unsafe {
+        OleInitialize(None).unwrap();
+        let root = CreateWindowExW(Default::default(), w!("STATIC"), None, WS_POPUP | WS_VISIBLE, 0, 0, 1100, 800, None, None, None, None).unwrap();
+        let icons = create(root, Some(&desk)).unwrap();
+        desk_menu::begin(&icons);
+        crate::desk_drop::shut(icons.window);
+        let door = crate::desk_drop::door(&icons).unwrap();
+        let before = Action::Made(vec!["before".into()]);
+        desk_undo::add(before.clone());
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(from.as_path()), None).unwrap();
+        let data: windows::Win32::System::Com::IDataObject = slow::Slow(item.BindToHandler(None, &BHID_DataObject).unwrap(), AtomicBool::new(false)).into();
+        let (at, mut effect) = (POINTL { x: 700, y: 600 }, DROPEFFECT_COPY);
+        door.DragEnter(&data, MK_LBUTTON | MK_CONTROL, at, &mut effect).unwrap();
+        door.Drop(&data, MK_CONTROL, at, &mut effect).unwrap();
+        let to = desk.join("many");
+        let there = || fs::read_dir(&to).map_or(0, |d| d.count());
+        assert!(there() < FILES, "Windows was done at once, so this shows nothing");
+        assert_eq!(desk_undo::next_for_test(), Err(to.clone()));
+        let mut next = Ok(None);
+        until(|| {
+            next = desk_undo::next_for_test();
+            next.is_ok()
+        });
+        assert_eq!((next, there()), (Ok(Some(Action::Made(vec![to.clone()]))), FILES));
+        assert_eq!(desk_undo::next_for_test(), Ok(Some(before)));
+        DestroyWindow(root).unwrap();
+    })
+    .join();
+    fs::remove_dir_all(dir).unwrap();
+    end.unwrap();
+}

@@ -41,6 +41,13 @@ impl Area {
         (bar, rest)
     }
 
+    /// The work area left by the standard Windows 11 taskbar at handoff.
+    /// Only recognise a single bottom inset. Registered bars are laid out separately.
+    pub fn has_taskbar_inset(self, screen: Self, scale: f32) -> bool {
+        let height = (48.0 * scale).round() as i32;
+        height > 0 && height < screen.depth(3) && self == screen.take(3, height).1
+    }
+
     /// Keep a change made by somebody else. Undo just the edges still at our last values.
     pub fn baseline(self, last: Self, current: Self) -> Self {
         let edge = |before, ours, now| if ours == now { before } else { now };
@@ -102,6 +109,17 @@ impl Bars {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn taskbar_inset_is_in_monitor_pixels_and_must_match_exactly() {
+        let screen = Area(2560, -197, 3640, 1723);
+        for (scale, height) in [(1.0, 48), (1.25, 60), (1.5, 72), (2.0, 96)] {
+            assert!(screen.take(3, height).1.has_taskbar_inset(screen, scale));
+            assert!(!screen.take(1, height).1.has_taskbar_inset(screen, scale));
+            assert!(!screen.take(3, height + 1).1.has_taskbar_inset(screen, scale));
+            assert!(!screen.take(3, height).1.take(0, 1).1.has_taskbar_inset(screen, scale));
+        }
+    }
+
     #[test]
     fn reservations_do_not_drift_or_cross_screens() {
         let mut bars = Bars::default();

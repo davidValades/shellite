@@ -1235,43 +1235,25 @@ pub(crate) fn extend(m: HMENU) {
     with(|a| a.menu(m));
 }
 
-/// Retain the shell's drawing of item images, overlays, labels and drop highlights.
-/// Add a focus rim only after it has painted the selected file.
-pub(crate) unsafe fn notification(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
-    let (list, accent, contrast) = with(|a| (a.list, a.look.accent, a.contrast))?;
-    unsafe {
-        let hdr = (l.0 as *const NMHDR).as_ref()?;
-        if hdr.hwndFrom != list {
-            return None;
-        }
-        match hdr.code {
-            LVN_INSERTITEM | LVN_DELETEITEM | LVN_DELETEALLITEMS => {
-                changed(false);
-                None
-            }
-            NM_CUSTOMDRAW if !contrast => {
-                let result = DefSubclassProc(h, m, w, l);
-                let draw = &*(l.0 as *const NMCUSTOMDRAW);
-                let extra = match draw.dwDrawStage {
-                    CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
-                    CDDS_ITEMPREPAINT if draw.uItemState.contains(CDIS_SELECTED) => CDRF_NOTIFYPOSTPAINT,
-                    CDDS_ITEMPOSTPAINT if draw.uItemState.contains(CDIS_SELECTED) => {
-                        let before = SetDCBrushColor(draw.hdc, COLORREF(accent));
-                        FrameRect(draw.hdc, &draw.rc, HBRUSH(GetStockObject(DC_BRUSH).0));
-                        SetDCBrushColor(draw.hdc, before);
-                        0
-                    }
-                    _ => 0,
-                };
-                Some(LRESULT(result.0 | extra as isize))
-            }
-            _ => None,
-        }
+/// Icons come and go: what stands beside them may have to move.
+pub(crate) unsafe fn notification(l: LPARAM) {
+    let Some(list) = with(|a| a.list) else { return };
+    let Some(hdr) = (unsafe { (l.0 as *const NMHDR).as_ref() }) else { return };
+    if hdr.hwndFrom == list && matches!(hdr.code, LVN_INSERTITEM | LVN_DELETEITEM | LVN_DELETEALLITEMS) {
+        changed(false);
     }
 }
 
 pub(crate) fn command(id: u32) -> bool {
     id >= ADD as u32 && with(|a| a.command(id as usize)).is_some()
+}
+
+/// An explicit drop takes precedence over a remembered position for a file with the same name.
+pub(crate) fn dropped(names: impl Iterator<Item = String>) {
+    with(|app| {
+        app.restored.extend(names);
+        post(app.root, SYNC);
+    });
 }
 
 pub(crate) fn changed(commit: bool) {
@@ -1312,6 +1294,25 @@ fn begin_mode(root: HWND, icons: Option<Icons>, light: bool, companion: bool) ->
         APP.set(Some(app));
         true
     }
+}
+
+/// Three widgets beside these icons, without accounts or anything that is read or written.
+#[cfg(test)]
+pub(crate) fn begin_for_test(root: HWND, icons: &Icons) {
+    let mut app = App::new(HWND::default(), None, false);
+    (app.root, app.list, app.icons) = (root, desk_menu::list(icons.window).unwrap(), Some(icons.clone()));
+    (app.data, app.loaded, app.contrast) = (default_widgets(), true, false);
+    unsafe {
+        assert!(SetWindowSubclass(app.list, Some(input::list), SUB, 0).as_bool());
+        assert!(SetWindowSubclass(root, Some(input::host), SUB, 0).as_bool());
+    }
+    APP.set(Some(app));
+    with(|a| a.sync(false)).unwrap();
+}
+
+#[cfg(test)]
+pub(crate) fn sync_for_test() {
+    with(|a| a.sync(true)).unwrap();
 }
 
 pub(crate) fn retheme(light: bool) {

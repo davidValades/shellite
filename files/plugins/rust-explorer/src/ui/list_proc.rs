@@ -1,7 +1,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 use super::WM_MOUSELEAVE;
-use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}};
+use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent, VK_CONTROL, VK_SHIFT}};
 
 /// The list row under the pointer (-1: none), kept by the list's subclass.
 pub fn row_hot() -> isize { ROWHOT.get() }
@@ -64,13 +64,16 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
     }
     if m == WM_TIMER && wp == smooth_scroll::SMOOTH_TIMER { smooth_scroll::on_timer(h); return 0; }
     if matches!(m, WM_DESTROY | WM_VSCROLL | WM_KEYDOWN | WM_LBUTTONDOWN) { smooth_scroll::cancel(h); }
+    if m == WM_KEYDOWN && wp != VK_CONTROL as usize && wp != VK_SHIFT as usize { glass::by_keys(h, true); } else if matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN) { glass::by_keys(h, false); }
+    if m == BOX_HERE { box_here(h); return 0; }
+    if m == WM_LBUTTONDOWN { PRESSED.set(Some(POINT { x: lp as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 })); }
     if m == WM_MOUSEWHEEL && marquee_active(h) { smooth_scroll::cancel(h); return wheel_in_drag(h, wp, lp); }
     if m == WM_MOUSEWHEEL && smooth_scroll::on_wheel(h, wp) { return 0; }
     if (m == WM_MOUSEMOVE || m == WM_LBUTTONUP || m == WM_CAPTURECHANGED) && marquee_active(h) {
         let pt = POINT { x: lp as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
         match m {
             WM_MOUSEMOVE => { move_margin_drag(h, pt); }
-            WM_LBUTTONUP => { empty_click(h, pt); finish_margin_drag(h, true, Some(pt)); }
+            WM_LBUTTONUP => { if !grouped_view(h) { empty_click(h, pt); } finish_margin_drag(h, true, Some(pt)); }
             _ => { finish_margin_drag(h, false, None); }
         }
         return 0;
@@ -138,8 +141,8 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
         let old = ROWHOT.replace(i);
         let mut moved = old != i;
         if moved {
-            redraw_row(h, old);
-            redraw_row(h, i);
+            glass::redraw_item(h, old);
+            glass::redraw_item(h, i);
         }
         // date heading under the pointer in the grouped icon view (same soft highlight as the details headings)
         let hb = if ST.with(|c| c.try_borrow().is_ok_and(|st| st.grouped_icons && st.glist == h)) { heading_at(h, mx, my).map_or(-1, |b| b as isize) } else { -1 };
@@ -152,7 +155,7 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
             TrackMouseEvent(&mut tme);
         }
     } else if m == WM_MOUSELEAVE {
-        redraw_row(h, ROWHOT.replace(-1));
+        glass::redraw_item(h, ROWHOT.replace(-1));
         if HDRHOT.replace(-1) != -1 { InvalidateRect(h, ptr::null(), 0); }
     } else if m == WM_SETFOCUS || m == WM_KILLFOCUS {
         InvalidateRect(h, ptr::null(), 0); // the selection is accent-coloured only while the list has the focus

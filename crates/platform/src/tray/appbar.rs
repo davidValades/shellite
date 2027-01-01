@@ -3,7 +3,7 @@
 use super::*;
 use crate::util::Monitor;
 use smooth_core::appbar::{Area, Bars, Dock};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use windows::Win32::Graphics::Gdi::{MonitorFromRect, MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 
@@ -13,6 +13,9 @@ struct State {
     positions: BTreeMap<isize, (isize, Dock, bool)>,
     strips: BTreeMap<isize, Dock>,
     bases: BTreeMap<isize, Area>,
+    /// Screens whose area has been looked at without Explorer, by name. Only the first time can a strip be left over from its
+    /// taskbar. Kept for as long as the process runs: neither another layout nor the way out is a new takeover.
+    looked: BTreeSet<String>,
     full: Vec<isize>,
 }
 
@@ -51,6 +54,20 @@ impl State {
                 let _ = PostMessageW(Some(hwnd(c.window)), c.callback, WPARAM(code as _), LPARAM(full as _));
             }
         }
+    }
+
+    /// The screens are others, or elsewhere.
+    fn screens(&mut self, exists: impl Fn(isize) -> bool) {
+        self.bases.clear();
+        for c in &mut self.bars.0 {
+            c.dock = c.dock.filter(|d| exists(d.screen));
+            c.auto = c.auto.filter(|(id, _)| exists(*id));
+        }
+    }
+
+    /// Nothing is reserved any more.
+    fn end(&mut self) {
+        *self = State { looked: std::mem::take(&mut self.looked), ..Default::default() };
     }
 
     fn change(&self, except: isize) {
@@ -210,18 +227,13 @@ pub(super) fn prune() {
 
 pub(super) fn display() {
     let monitors = crate::util::monitors();
-    let exists = |id| monitors.iter().any(|m| m.id == id);
     let mut s = state();
-    s.bases.clear();
-    for c in &mut s.bars.0 {
-        c.dock = c.dock.filter(|d| exists(d.screen));
-        c.auto = c.auto.filter(|(id, _)| exists(*id));
-    }
+    s.screens(|id| monitors.iter().any(|m| m.id == id));
     s.change(0);
 }
 
 pub(super) fn stop() {
-    *state() = State::default();
+    state().end();
     schedule();
 }
 
@@ -270,8 +282,9 @@ pub(crate) fn apply(recover: bool) {
         return;
     }
     let file = crate::util::data_dir().join("appbars.json");
-    // Only when the journal makes no sense: may the areas be ours?
-    let ours = || !crate::desktop::explorer_is_shell() && crate::taskbar::explorer_bars().is_empty();
+    // Both the shell and the taskbars must have gone before taking over a strip.
+    // Next to Explorer it can be gone for a moment, when it starts anew. Nothing is taken over then.
+    let ours = || (recover || crate::desktop::alone()) && !crate::desktop::explorer_is_shell() && crate::taskbar::explorer_bars().is_empty();
     let read = |id| crate::taskbar::work_area(id).map(|(x, y, r, b)| Area(x, y, r, b));
     let monitors = crate::util::monitors();
     let bars = |id| {
@@ -386,10 +399,11 @@ fn reconcile(file: &std::path::Path, recover: bool, monitors: Vec<Monitor>, read
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Journal::new(),
         Err(_) => return,
     };
-    returned(file, &mut log, &monitors, &read, ours);
+    returned(file, &mut log, &monitors, &read, &ours);
     if recover && log.is_empty() {
         return;
     }
+    let alone = std::cell::LazyCell::new(ours);
     let mut dirty = false;
     for m in monitors {
         let Some(current) = read(m.id) else { continue };
@@ -399,25 +413,42 @@ fn reconcile(file: &std::path::Path, recover: bool, monitors: Vec<Monitor>, read
         }
         let saved = log.get(&m.name).copied();
         let base = original(screen, current, saved);
+        // Explorer can leave its work area behind. Older journals also saved that
+        // area as the baseline. Only take it over at the first look without Explorer:
+        // never on a later SPI change, another layout or the way out, where it is
+        // somebody else's, nor in the supervisor, which may be going back to Explorer.
+        let first = !recover && !state().looked.contains(&m.name) && *alone;
+        let inherited = first && base.has_taskbar_inset(screen, m.scale) && saved.is_none_or(|(was, old, last, prior)| was == screen && old == base && (current == last || current == prior));
+        let base = if inherited { screen } else { base };
         let next = if recover {
             base
         } else {
             let mut s = state();
             s.bases.insert(m.id, base);
+            if first {
+                s.looked.insert(m.name.clone());
+            }
             s.available(m.id, base, None)
         };
-        if next != current {
-            if next != base {
-                let mut pending = log.clone();
-                pending.insert(m.name.clone(), (screen, base, next, current));
-                if smooth_core::store::save(file, &pending).is_err() {
-                    continue;
-                }
-                log = pending;
-            }
-            if !write(next) {
+        // The new strip can be exactly as tall as the inherited one. Even
+        // without an SPI write the supervisor must know what to give back.
+        if next != base && (next != current || inherited) {
+            let mut pending = log.clone();
+            pending.insert(m.name.clone(), (screen, base, next, current));
+            if smooth_core::store::save(file, &pending).is_err() {
                 continue;
             }
+            log = pending;
+        }
+        if next != current && !write(next) {
+            continue;
+        }
+        // The previous request protects the gap between saving and setting.
+        // Once Windows accepted the change, another program may legitimately
+        // request that same area again. Retire it in the final, batched save.
+        if next != base && current != base && next != current {
+            log.insert(m.name.clone(), (screen, base, next, next));
+            dirty = true;
         }
         if next == base && log.remove(&m.name).is_some() {
             dirty = true;
@@ -642,6 +673,168 @@ mod protocol {
     }
     fn docked() -> Monitor {
         Monitor { id: 902, name: "docked".into(), x: 1920, y: 0, w: 2560, h: 1440, scale: 1.0, primary: false }
+    }
+
+    #[test]
+    fn maximised_windows_meet_the_islands_after_an_upgrade() {
+        let d = Desk::new("islands");
+        let a = Monitor { id: 931, name: "DISPLAY3".into(), x: 0, y: 0, w: 2560, h: 1440, scale: 1.0, primary: true };
+        let b = Monitor { id: 932, name: "DISPLAY2".into(), x: 2560, y: -197, w: 1080, h: 1920, scale: 1.0, primary: false };
+        let mut log = Journal::new();
+        for m in [&a, &b] {
+            let screen = bounds(m);
+            let old = screen.take(ABE_BOTTOM, 48).1;
+            let both = old.take(ABE_BOTTOM, 58).1;
+            log.insert(m.name.clone(), (screen, old, both, old));
+            d.put(m, both);
+            state().strips.insert(m.id, Dock { screen: m.id, edge: ABE_BOTTOM, size: 54 });
+        }
+        smooth_core::store::save(&d.file, &log).unwrap();
+        d.run(false, &[&a], true);
+        assert_eq!(d.at(&a), Area(0, 0, 2560, 1386));
+        assert_eq!(d.at(&b), Area(2560, -197, 3640, 1617));
+        d.run(false, &[&a, &b], true);
+        assert_eq!(d.at(&b), Area(2560, -197, 3640, 1669));
+        d.run(true, &[&a, &b], true);
+        for m in [&a, &b] {
+            assert_eq!(d.at(m), bounds(m));
+            state().strips.remove(&m.id);
+            state().bases.remove(&m.id);
+        }
+        assert!(!d.file.exists());
+    }
+
+    #[test]
+    fn takeover_keeps_registered_bars_and_later_changes() {
+        let d = Desk::new("takeover");
+        let m = Monitor { id: 933, name: "takeover".into(), ..laptop() };
+        let full = bounds(&m);
+        let old = full.take(ABE_BOTTOM, 60).1;
+        d.put(&m, old);
+        {
+            let mut s = state();
+            s.strips.insert(m.id, Dock { screen: m.id, edge: ABE_TOP, size: 68 });
+            assert!(s.bars.register(m.id, 12, 0));
+            s.bars.0.last_mut().unwrap().dock = Some(Dock { screen: m.id, edge: ABE_BOTTOM, size: 60 });
+        }
+        d.run(false, &[&m], true);
+        let top = full.take(ABE_TOP, 68).1;
+        assert_eq!(d.at(&m), top.take(ABE_BOTTOM, 60).1);
+        state().bars.0.retain(|c| c.window != m.id);
+        d.run(false, &[&m], true);
+        assert_eq!(d.at(&m), top);
+        // A later change of the same size is not part of the handoff.
+        d.put(&m, top.take(ABE_BOTTOM, 60).1);
+        d.run(false, &[&m], true);
+        assert_eq!(d.at(&m), top.take(ABE_BOTTOM, 60).1);
+        state().strips.remove(&m.id);
+        d.run(false, &[&m], true);
+        assert_eq!(d.at(&m), old);
+        state().bases.remove(&m.id);
+    }
+
+    #[test]
+    fn a_later_spi_reservation_survives_display_change_and_exit() {
+        let d = Desk::new("later-spi");
+        let m = Monitor { id: 936, name: "later-spi".into(), ..docked() };
+        let screen = bounds(&m);
+        let other = screen.take(ABE_BOTTOM, 48).1;
+        d.put(&m, screen);
+        state().strips.insert(m.id, Dock { screen: m.id, edge: ABE_BOTTOM, size: 54 });
+        d.run(false, &[&m], true);
+        d.put(&m, other);
+        d.run(false, &[&m], true);
+        let both = other.take(ABE_BOTTOM, 54).1;
+        assert_eq!(d.at(&m), both);
+        // A display change invalidates the layout cache, even on unchanged screens.
+        state().bases.remove(&m.id);
+        d.run(false, &[&m], true);
+        assert_eq!(d.at(&m), both);
+        state().bases.remove(&m.id);
+        state().strips.remove(&m.id);
+        d.run(false, &[&m], true);
+        assert_eq!(d.at(&m), other);
+        state().bases.remove(&m.id);
+    }
+
+    #[test]
+    fn a_look_while_explorer_is_still_there_is_not_the_takeover() {
+        let d = Desk::new("still-there");
+        let m = Monitor { id: 937, name: "still-there".into(), ..docked() };
+        let screen = bounds(&m);
+        let old = screen.take(ABE_BOTTOM, 48).1;
+        d.put(&m, old);
+        state().strips.insert(m.id, Dock { screen: m.id, edge: ABE_BOTTOM, size: 54 });
+        for _ in 0..2 {
+            d.run(false, &[&m], false);
+            assert_eq!(d.at(&m), old.take(ABE_BOTTOM, 54).1, "its taskbar is above ours");
+        }
+        d.run(false, &[&m], true);
+        assert_eq!(d.at(&m), screen.take(ABE_BOTTOM, 54).1);
+        // That was the takeover. The same strip is somebody else's from now on.
+        d.put(&m, old);
+        d.run(false, &[&m], true);
+        assert_eq!(d.at(&m), old.take(ABE_BOTTOM, 54).1);
+        state().strips.remove(&m.id);
+        d.run(false, &[&m], true);
+        assert_eq!(d.at(&m), old);
+        state().bases.remove(&m.id);
+    }
+
+    #[test]
+    fn another_layout_and_the_way_out_are_no_new_takeover() {
+        let mut s = State::default();
+        for w in [1, 2] {
+            assert!(s.bars.register(w, 7, 0));
+            s.bars.0.last_mut().unwrap().dock = Some(Dock { screen: w, edge: ABE_TOP, size: 30 });
+            s.bases.insert(w, bounds(&screen()));
+        }
+        s.looked.insert("one".into());
+        s.screens(|id| id == 1);
+        assert!(s.bases.is_empty() && s.looked.contains("one"));
+        assert_eq!(s.bars.0.iter().map(|c| c.dock.is_some()).collect::<Vec<_>>(), [true, false]);
+        s.strips.insert(1, Dock { screen: 1, edge: ABE_BOTTOM, size: 54 });
+        s.end();
+        assert!(s.bars.0.is_empty() && s.strips.is_empty() && s.looked.contains("one"));
+    }
+
+    #[test]
+    fn takeover_records_a_strip_even_if_it_did_not_move() {
+        let d = Desk::new("same-height");
+        let m = Monitor { id: 935, name: "same-height".into(), ..docked() };
+        let screen = bounds(&m);
+        let old = screen.take(ABE_BOTTOM, 48).1;
+        d.put(&m, old);
+        state().strips.insert(m.id, Dock { screen: m.id, edge: ABE_BOTTOM, size: 48 });
+        d.run(false, &[&m], true);
+        assert_eq!(d.at(&m), old);
+        state().strips.remove(&m.id);
+        state().bases.remove(&m.id);
+        d.run(true, &[&m], true);
+        assert_eq!(d.at(&m), screen);
+    }
+
+    #[test]
+    fn takeover_needs_a_matching_screen_and_absent_explorer() {
+        let d = Desk::new("owned");
+        let m = Monitor { id: 934, name: "owned".into(), ..docked() };
+        let screen = bounds(&m);
+        let old = screen.take(ABE_BOTTOM, 48).1;
+        let both = old.take(ABE_BOTTOM, 58).1;
+        let log = Journal::from([(m.name.clone(), (screen, old, both, old))]);
+        d.put(&m, old);
+        d.run(false, &[&m], false);
+        assert_eq!(d.at(&m), old);
+        state().bases.remove(&m.id);
+        smooth_core::store::save(&d.file, &log).unwrap();
+        d.put(&m, both);
+        d.run(true, &[&m], false);
+        assert_eq!(d.at(&m), old);
+        smooth_core::store::save(&d.file, &log).unwrap();
+        let taller = Monitor { h: 1600, ..m.clone() };
+        d.put(&taller, both);
+        d.run(true, &[&taller], true);
+        assert_eq!(d.at(&taller), both);
     }
 
     #[test]

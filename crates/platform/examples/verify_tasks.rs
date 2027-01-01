@@ -82,7 +82,114 @@ fn main() {
             button.Invoke().unwrap();
             sleep(Duration::from_millis(160));
         };
+        let measure = std::env::args().nth(2).as_deref() == Some("--measure");
+        // Keep Windows' sizing loop open while changing the bounds from this
+        // private desktop. No global input or changes to the user's settings.
+        let resize = || {
+            let mut original = RECT::default();
+            GetWindowRect(h, &mut original).unwrap();
+            let thread = GetWindowThreadProcessId(h, None);
+            let sizing = || {
+                let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+                GetGUIThreadInfo(thread, &mut g).unwrap();
+                g.flags.contains(GUI_INMOVESIZE)
+            };
+            let close = find("Cerrar");
+            let pause = find("Pausar");
+            let old = close.CurrentBoundingRectangle().unwrap();
+            let width = original.right - original.left;
+            let height = original.bottom - original.top;
+            let margin = original.right - old.right;
+            PostMessageW(Some(h), WM_SYSCOMMAND, WPARAM((SC_SIZE | WMSZ_BOTTOMRIGHT) as usize), LPARAM(0)).unwrap();
+            wait("enter sizing loop", || sizing().then_some(()));
+            if !measure {
+                // A translation must move the same provider before a resize or repaint.
+                for dx in [24, 0] {
+                    SetWindowPos(h, None, original.left + dx, original.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+                    wait("move accessibility bounds", || {
+                        let moved = close.CurrentBoundingRectangle().ok()?;
+                        (moved.left == old.left + dx && moved.top == old.top).then_some(())
+                    });
+                    assert!(sizing());
+                }
+            }
+            let mut updated = 0;
+            let begin = cpu(*child.0);
+            for (w, b) in [(470, 450), (785, 560), (540, 420), (width, height)] {
+                let start = Instant::now();
+                SetWindowPos(h, None, 0, 0, w, b, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+                let mut now = RECT::default();
+                GetWindowRect(h, &mut now).unwrap();
+                if measure {
+                    sleep(Duration::from_millis(100).saturating_sub(start.elapsed()));
+                }
+                loop {
+                    let button = close.CurrentBoundingRectangle().unwrap();
+                    let footer = pause.CurrentBoundingRectangle().unwrap();
+                    // The padding changes from 20 to 14 logical pixels in the compact layout.
+                    let gap = now.bottom - footer.bottom;
+                    if button.right <= now.right && (button.right - (now.right - margin)).abs() <= (old.right - old.left) / 3 && (0..=footer.bottom - footer.top).contains(&gap) {
+                        updated += 1;
+                        break;
+                    }
+                    if measure {
+                        break;
+                    }
+                    assert!(start.elapsed() < Duration::from_secs(2), "stale close button during resize: {button:?}, window {now:?}");
+                    sleep(Duration::from_millis(12));
+                }
+                assert!(sizing());
+            }
+            PostMessageW(Some(h), WM_LBUTTONUP, WPARAM(0), LPARAM(0)).unwrap();
+            wait("end sizing loop", || (!sizing()).then_some(()));
+            println!("{updated}/4 layouts matched during sizing, CPU {:.2} ms", (cpu(*child.0) - begin) as f64 / 10000.);
+        };
+        if measure {
+            sleep(Duration::from_secs(2));
+            for _ in 0..3 {
+                resize();
+            }
+            press("Pausar");
+            find("Reanudar");
+            sleep(Duration::from_secs(1));
+            let before = cpu(*child.0);
+            sleep(Duration::from_secs(5));
+            println!("paused CPU over 5 s: {:.2} ms", (cpu(*child.0) - before) as f64 / 10000.);
+            PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+            assert_eq!(WaitForSingleObject(*child.0, 3000), WAIT_OBJECT_0);
+            return;
+        }
+        resize();
+        let icon = smooth_platform::wins::icon(smooth_platform::util::id(h)).expect("native task manager icon");
+        // Sample inside each of the three bars, independent of the system icon size.
+        let bar = |x: u32| {
+            let i = ((icon.h * 40 / 64) * icon.w + icon.w * x / 64) as usize * 4;
+            &icon.bgra[i..i + 3]
+        };
+        assert!(bar(17)[2] > bar(17)[1] && bar(32)[0] > bar(32)[2] && bar(47)[1] > bar(47)[2], "expected plum, indigo and aqua bars");
+        println!("native Task Manager icon OK");
+        let mut r = RECT::default();
+        GetWindowRect(h, &mut r).unwrap();
+        let xs = [r.left + 2, (r.left + r.right) / 2, r.right - 2];
+        let ys = [r.top + 2, (r.top + r.bottom) / 2, r.bottom - 2];
+        let hits = [[HTTOPLEFT, HTTOP, HTTOPRIGHT], [HTLEFT, HTCLIENT, HTRIGHT], [HTBOTTOMLEFT, HTBOTTOM, HTBOTTOMRIGHT]];
+        for (y, line) in ys.into_iter().zip(hits) {
+            for (x, expected) in xs.into_iter().zip(line) {
+                let point = LPARAM(((y as u16 as isize) << 16) | x as u16 as isize);
+                assert_eq!(SendMessageW(h, WM_NCHITTEST, None, Some(point)).0, expected as isize);
+            }
+        }
+        let _ = ShowWindowAsync(h, SW_MAXIMIZE);
+        wait("maximise", || IsZoomed(h).as_bool().then_some(()));
+        let _ = ShowWindowAsync(h, SW_RESTORE);
+        wait("restore normal bounds", || {
+            let mut restored = RECT::default();
+            GetWindowRect(h, &mut restored).ok()?;
+            (!IsZoomed(h).as_bool() && restored == r).then_some(())
+        });
+        println!("edges, corners, maximise and restore OK");
         press("Procesos");
+        resize();
         let search: IUIAutomationValuePattern = find("Búsqueda").GetCurrentPatternAs(UIA_ValuePatternId).unwrap();
         search.SetValue(&BSTR::from(pid.to_string())).unwrap();
         wait("search by PID", || (search.CurrentValue().ok()? == pid.to_string()).then_some(()));
@@ -127,6 +234,7 @@ fn main() {
             println!("Cancel and confirmed end of disposable process OK");
         }
         press("Rendimiento");
+        resize();
         press("Resumen");
         press("Pausar");
         find("Reanudar");

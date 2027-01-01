@@ -92,7 +92,7 @@ fn receive(base: &Path, owner: u32) {
         until(|| peer.0.try_wait().unwrap().is_some());
         assert!(peer.0.wait().unwrap().success());
         assert!(!list.receiving.get());
-        assert_eq!(list.send(LVM_GETITEMSTATE, 0, LVIS_DROPHILITED.0 as _), 0);
+        assert_eq!(crate::desk_glass::target_now(), -1);
         assert!(!path.join("cancelled.txt").exists());
         assert!(!path.join("preview.txt").exists());
         until(|| icons.places().len() == 2 && folder.join("move.txt").exists());

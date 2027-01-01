@@ -48,11 +48,20 @@ impl App {
         self.after(Tick::Windows, 80);
     }
     pub fn act(&mut self, a: Act, at: At) {
+        if let Act::Open(What::Arrange(pick)) = &a {
+            if let Some(menu) = &mut self.shown.menu {
+                menu.what = What::Arrange(pick.clone());
+                self.focus = None;
+                self.dirty |= topic::VIEW;
+            }
+            return;
+        }
         // A menu is gone once something was chosen from it. After a pin it shows the new list.
         if at.slot == Slot::Menu && !matches!(a, Act::JumpPin(..)) {
             self.close_menu();
         }
         match a {
+            Act::PlaceWindow(choice) => self.place_window(at.monitor, choice),
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
@@ -406,6 +415,11 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Device(id));
                 self.dirty |= topic::SOUND;
             }
+            Act::Microphone(id) => {
+                self.st.sound.input.clone_from(&id);
+                let _ = self.to.audio.send(audio::Cmd::Device(id));
+                self.dirty |= topic::SOUND;
+            }
             Act::Press(h, button, closes) => {
                 if closes {
                     self.close(false);
@@ -486,6 +500,13 @@ impl App {
                 self.close(false);
                 util::thread("open", move || {
                     util::run("control.exe", panel, false);
+                });
+            }
+            Act::Tool(name) => {
+                self.expect();
+                self.close(false);
+                util::thread("open", move || {
+                    util::run(name, "", false);
                 });
             }
             Act::Reveal(p) => {
@@ -579,12 +600,23 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::Desktop(on) => {
+                if self.st.features_busy {
+                    return;
+                }
+                self.st.features_busy = true;
                 // Windows takes a second or two for its part.
                 self.st.desktop = on;
                 let link = self.link.clone();
                 util::thread("desktop switch", move || {
-                    let r = if on { crate::entry::enable(&std::env::current_exe().unwrap_or_default()) } else { crate::entry::disable().map_err(|e| e.to_string()) };
-                    link.send(jobs::Msg::Desktop(r));
+                    let r = if on { crate::entry::enable(&std::env::current_exe().unwrap_or_default()).map(|()| crate::entry::turn_off_replaced()) } else { crate::entry::choose_explorer() };
+                    let (explorer, policies) = match r {
+                        Ok(p) => (Ok(()), p),
+                        Err(e) => (Err(e), Ok(())),
+                    };
+                    link.send(jobs::Msg::Desktop(explorer));
+                    if policies.is_err() {
+                        link.send(jobs::Msg::WindowsFeatures(on, policies));
+                    }
                 });
                 self.dirty |= topic::VIEW;
             }
@@ -605,15 +637,21 @@ impl App {
                 let link = self.link.clone();
                 util::thread("thermal-setup", move || link.send(jobs::Msg::TemperatureSetup(remove, smooth_platform::thermal_setup::request(remove))));
             }
-            Act::WindowsSearch(off) => {
-                if self.st.search_off != Some(!off) {
+            Act::WindowsFeatures(off) => {
+                if self.st.features_busy || if off { !self.st.desktop || !self.st.features.can_disable() } else { !self.st.features.ours() } {
                     return;
                 }
-                // Shown at once. The answer sets it right if the administrator says no.
-                self.st.search_off = Some(off);
+                self.st.features_busy = true;
                 self.dirty |= topic::VIEW;
                 let link = self.link.clone();
-                util::thread("windows search", move || link.send(jobs::Msg::WindowsSearch(smooth_platform::search_policy::request(off))));
+                util::thread("windows features", move || {
+                    let r = if off { smooth_platform::search_policy::request(smooth_platform::search_policy::Ask::Off) } else { crate::entry::restore_features() };
+                    // What they choose here also holds the next time this is installed or the desktop is switched on.
+                    if r.is_ok() {
+                        crate::entry::keep_windows_parts(!off);
+                    }
+                    link.send(jobs::Msg::WindowsFeatures(off, r));
+                });
             }
             Act::PawnIO => {
                 if self.st.pawn_busy {
@@ -827,6 +865,11 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::Emoji | Field::Programs | Field::Zone => {}
+            Field::Pages => {
+                if let Some((.., act)) = crate::search::pages(&text).into_iter().next() {
+                    self.act(act, self.keyboard());
+                }
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -867,6 +910,21 @@ impl App {
                 clear(self);
                 self.set_field(None);
                 self.control(Ask::Answer(Some(text)));
+            }
+            Field::Place(m) => {
+                let screen = self.st.control.screens.iter().flat_map(|s| &s.all).find(|s| s.monitor == m).map(|s| s.id.clone());
+                if let Some((id, (x, y))) = screen.zip(smooth_core::screens::read_place(&text)) {
+                    clear(self);
+                    self.set_field(None);
+                    self.control(Ask::Screen(smooth_platform::displays::Change::At(id, x, y)));
+                }
+            }
+            Field::Night => {
+                if let Some((from, to)) = smooth_platform::night::read_hours(&text) {
+                    clear(self);
+                    self.set_field(None);
+                    self.control(Ask::Nights(smooth_platform::night::Plan::Hours(from, to)));
+                }
             }
             Field::Reply => {
                 let note = self.st.reply.and_then(|id| self.note(id));

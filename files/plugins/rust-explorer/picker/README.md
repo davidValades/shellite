@@ -9,7 +9,7 @@ The file manager and picker share shortcut labels, Fluent icons and file type ic
 - Ctrl+L focuses the address, Ctrl+F searches, Backspace in the list goes up, and F5 refreshes.
 - For Save As, edit the suggested name or choose a file in the list. Selecting a folder changes the main button to **Open** and preserves the file name. Use **New folder** or Ctrl+Shift+N to create and enter a folder. Escape cancels the folder prompt first.
 - Enter confirms. Escape cancels. **Windows dialog** restores the original window.
-- [Dark, Spanish](../../../../docs/images/guardar-como.png) and [light, German](../../../../docs/images/guardar-como-de.png) show the same test dialog. The title and file types come from the host application.
+- [Dark, Spanish](../../../../docs/images/guardar-como.png) and [light, English](../../../../docs/images/save-as.png) show the same test dialog. The title and file types come from the host application.
 
 ## How it works
 

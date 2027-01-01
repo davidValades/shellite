@@ -2,6 +2,7 @@
 mod acts;
 mod alone;
 mod app;
+mod arrange;
 mod clips;
 mod companion;
 mod control;
@@ -9,11 +10,14 @@ mod drop;
 mod effects;
 mod emoji;
 mod entry;
+mod features;
+mod frames;
 mod guard;
 mod icons;
 mod input;
 mod install;
 mod jobs;
+mod landing;
 mod lasso;
 mod layout;
 mod marks;
@@ -23,6 +27,7 @@ mod pick;
 use smooth_platform::recovery;
 mod render;
 mod search;
+mod sheet;
 mod state;
 mod surface;
 mod take;
@@ -47,7 +52,7 @@ const HELP: &str = "shellite [option]
   --desktop-snapshot    copy current Explorer icon positions to Shellite
   --desktop-demo render <view> <out.png> [light] [es]   icons, mail, message, github, reviews, calendar, event
   --quit        end the running copy
-  --restore     bring the Windows taskbar back
+  --restore     bring the Windows taskbar back and recover docking left off by Shellite
   --install [--desktop]   copy to your programs, with a shortcut; also take the place of Explorer, now and when signing in
   --uninstall   remove that copy
   --shell       be the desktop yourself, where Explorer is not running (an experiment)
@@ -86,8 +91,8 @@ fn main() {
         };
         std::process::exit(result.err().map_or(0, |e| e.raw_os_error().unwrap_or(1)))
     }
-    if matches!(first, "--windows-search-off" | "--windows-search-on") {
-        let result = smooth_platform::search_policy::set(first == "--windows-search-off");
+    if let Some(ask) = smooth_platform::search_policy::asked(first) {
+        let result = smooth_platform::search_policy::set(ask);
         std::process::exit(result.err().map_or(0, |e| e.raw_os_error().unwrap_or(1)))
     }
     if first == "--probe-temperature" {
@@ -136,8 +141,14 @@ fn main() {
         "--test-sign-in" if smooth_platform::desktop::testing() && std::env::var_os("SMOOTH_HOME").is_some() => std::process::exit(alone::watch(alone::Start::SignIn)),
         "--desktop" => {
             let result = match arg(1) {
-                "on" => entry::enable(&std::env::current_exe().unwrap_or_default()),
-                "off" => entry::disable().map_err(|e| e.to_string()),
+                "on" => entry::enable(&std::env::current_exe().unwrap_or_default()).map(|()| entry::turn_off_replaced_and_print()),
+                "off" => entry::choose_explorer().map(|policies| {
+                    // Explorer is back whatever came of these.
+                    let now = smooth_platform::search_policy::current();
+                    if let Some((title, body)) = features::outcome(false, now, now, policies) {
+                        eprintln!("{title} {body}");
+                    }
+                }),
                 "explorer-once" => entry::explorer_once(true),
                 "cancel-once" => entry::explorer_once(false),
                 _ => Ok(()),
@@ -163,7 +174,10 @@ fn main() {
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
-        "--restore" => guard::restore("manual", None),
+        "--restore" => {
+            guard::restore("manual", None);
+            smooth_platform::arranging::recover("snapping-manual");
+        }
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
             if let Some(pid) = win::call(win::Call::Quit) {
@@ -198,6 +212,9 @@ fn run(trial: bool) {
     if !trial {
         smooth_platform::desktops::recover();
         smooth_platform::still::recover("effects-start");
+        smooth_platform::frames::recover("frames-start");
+        smooth_platform::arranging::recover("snapping-start");
+        smooth_platform::displays::returned();
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));

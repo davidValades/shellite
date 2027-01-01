@@ -30,7 +30,8 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub enum Msg {
     StatisticsDue(u64),
     TemperatureSetup(bool, std::io::Result<()>),
-    WindowsSearch(std::io::Result<()>),
+    /// Whether they were to be turned off, and what came of it.
+    WindowsFeatures(bool, std::io::Result<()>),
     Pawn(Result<Option<f32>, String>),
     Key(os::keys::Key),
     /// The keyboard has another layout now: its language and name.
@@ -71,6 +72,8 @@ pub enum Msg {
     FilesFailed(String),
     /// The rectangle that chooses icons on the desktop has moved, or is gone.
     Selecting,
+    /// Where the icons that are dragged would go has changed.
+    Landing,
     /// What is pinned to the Windows taskbar.
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),

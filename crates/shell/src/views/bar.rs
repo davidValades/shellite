@@ -98,7 +98,7 @@ pub fn toast_draw(ui: &mut Ui) {
         To::Thread(id) => Act::Agent(id.clone()),
         To::Update => Act::Open(What::Update),
         To::Drives => Act::Open(What::Quick(Quick::Drives)),
-        To::Network => Act::Url("ms-settings:network".into()),
+        To::Network => Act::Open(What::Settings(Page::Network)),
         To::Balloon(_) => Act::BalloonOpen,
     };
     let label = format!("{}: {}. {}", t.note.app, t.note.title, t.note.body);
@@ -681,7 +681,8 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
             let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
-            let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
+            let default = if st.task_manager.is_some_and(|h| t.windows.contains(&h)) { crate::icons::TASKS } else { &t.id };
+            let key = st.cfg.bar.icons.get(&t.id).map_or(default, String::as_str);
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),
                 None => Drawn::Letter(name),
@@ -761,7 +762,7 @@ pub fn greeting(st: &State) -> String {
 }
 /// The colour of the album cover, if that is wanted and there is one.
 pub fn music_color(st: &State) -> Color {
-    st.cover.as_ref().and_then(|c| c.2).filter(|_| st.cfg.look.album_colour).unwrap_or(st.pal.accent)
+    st.cover.as_ref().and_then(|c| c.2).filter(|_| st.cfg.look.album_colour && !st.pal.edges).unwrap_or(st.pal.accent)
 }
 
 /// Where the picture of a screenshot sits in the pill.

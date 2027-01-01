@@ -106,16 +106,19 @@ pub(crate) unsafe fn draw(cd: &NMLVCUSTOMDRAW) -> LRESULT {
             FillRect(dc, &cell, b);
             DeleteObject(b);
             let sel = SendMessageW(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) != 0; // or a drag is over it
-            draw_tile(dc, grid_card_rect(cell), t, &name, icon, card_bg(sel, ROWHOT.get() == i as isize, GetFocus() == list));
+            let (hot, focus, card) = (ROWHOT.get() == i as isize, GetFocus() == list, grid_card_rect(cell));
+            let back = card_bg(sel, hot, focus);
+            if glass::on() { glass::card(dc, card, sel, hot, focus, glass::Joined::default()); } else if back != listbg() { fill(dc, card, back, sc(10)); }
+            if glass::ringed(list, i, focus) { glass::ring(dc, card); }
+            draw_tile(dc, card, t, &name, icon, back, glass::detail(list, sel, hot));
             CDRF_SKIPDEFAULT as isize
         }
         _ => CDRF_DODEFAULT as isize,
     }
 }
 
-unsafe fn draw_tile(dc: HDC, card: RECT, t: Tile, root: &str, icon: i32, back: u32) {
+unsafe fn draw_tile(dc: HDC, card: RECT, t: Tile, root: &str, icon: i32, back: u32, note: (u32, Option<RECT>)) {
     let Some((title, kind, cap)) = drive_info(root) else { return };
-    if back != listbg() { fill(dc, card, back, sc(10)); }
     let (pad, px) = (sc(PAD), sc(t.icon));
     let text_h = sc(if cap.is_some() { TEXT_H } else { TITLE_H + NOTE_H }); // a drive without a known capacity has no bar
     let (ix, iy, left, mut y) = if t.beside {
@@ -137,7 +140,7 @@ unsafe fn draw_tile(dc: HDC, card: RECT, t: Tile, root: &str, icon: i32, back: u
         y += sc(BAR_H + BAR_GAP);
     }
     SelectObject(dc, f_note as HFONT);
-    text(dc, &cap.map_or_else(|| kind.to_string(), free_text), rc(left, y, right, y + sc(NOTE_H)), pal().dim, align);
+    glass::detail_text(dc, &cap.map_or_else(|| kind.to_string(), free_text), rc(left, y, right, y + sc(NOTE_H)), note, align);
     SelectObject(dc, old);
 }
 

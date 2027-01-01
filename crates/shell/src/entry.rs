@@ -49,6 +49,96 @@ pub fn disable() -> windows::core::Result<()> {
     powershell(&format!("Unregister-ScheduledTask '{TASK}' -Confirm:$false -ErrorAction SilentlyContinue"));
     Ok(())
 }
+/// Only a deliberate, permanent switch back prompts for machine policies. Crash recovery and Shift
+/// must bring Explorer back without waiting for a dialog or administrator approval.
+///
+/// The outer result is about Explorer, the inner one about the policies. One says nothing about the other.
+pub fn choose_explorer() -> Result<std::io::Result<()>, String> {
+    explorer_then(|| disable().map_err(|e| e.to_string()), offer_restore)
+}
+fn explorer_then(explorer: impl FnOnce() -> Result<(), String>, policies: impl FnOnce() -> std::io::Result<()>) -> Result<std::io::Result<()>, String> {
+    explorer().map(|()| policies())
+}
+
+pub fn offer_restore() -> std::io::Result<()> {
+    use search_policy::Value;
+    use smooth_core::i18n::tr;
+    use smooth_platform::search_policy;
+    if cfg!(test) || desktop::testing() {
+        return Ok(());
+    }
+    let now = search_policy::current();
+    if now.doubtful() && agreed_in_doubt() {
+        return search_policy::request(search_policy::Ask::All);
+    }
+    if now.each().contains(&Value::Ours) && agreed(tr("Undo Shellite’s changes to Windows Search and Widgets?")) {
+        return search_policy::request(search_policy::Ask::Ours);
+    }
+    Ok(())
+}
+/// Here when the user wants Windows to keep its Search and Widgets: they said no, or took them back.
+fn kept() -> PathBuf {
+    util::data_dir().join("windows-parts-kept.txt")
+}
+pub fn keep_windows_parts(keep: bool) {
+    let _ = if keep { std::fs::write(kept(), "") } else { std::fs::remove_file(kept()) };
+}
+/// Turn off what Windows has twice from now on. Only after the user chose the desktop of Shellite or an update of it, and never
+/// at sign-in, because Windows asks for an administrator. A no is remembered. Not on the thread of the interface.
+pub fn turn_off_replaced() -> std::io::Result<()> {
+    use smooth_platform::search_policy::{current, request, Ask};
+    if cfg!(test) || desktop::testing() {
+        return Ok(());
+    }
+    // Once one of them is ours, Windows has refused the other: asking again would change nothing.
+    let now = current();
+    replaced_then(now.can_disable() && !now.ours(), &kept(), || request(Ask::Off))
+}
+fn replaced_then(can: bool, kept: &Path, request: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    if !can || kept.exists() {
+        return Ok(());
+    }
+    let r = request();
+    if r.as_ref().is_err_and(smooth_platform::search_policy::cancelled) {
+        let _ = std::fs::write(kept, "");
+    }
+    r
+}
+/// The same after an update, for those who had this desktop before it did so. Whatever comes of it, the next update does not ask.
+pub fn turn_off_replaced_after_update() -> std::io::Result<()> {
+    turn_off_replaced().inspect_err(|_| keep_windows_parts(true))
+}
+/// The same where there is no window to say it in.
+pub fn turn_off_replaced_and_print() {
+    let before = smooth_platform::search_policy::current();
+    let r = turn_off_replaced();
+    if r.is_err() {
+        if let Some((title, body)) = crate::features::outcome(true, before, smooth_platform::search_policy::current(), r) {
+            eprintln!("{title} {body}");
+        }
+    }
+}
+fn agreed(question: &str) -> bool {
+    use smooth_core::i18n::tr;
+    use smooth_platform::desk_menu::{ask, sure};
+    sure(question, tr("All users · Administrator required · Next sign-in"), tr("Restore"), ask::Kind::Main)
+}
+fn agreed_in_doubt() -> bool {
+    agreed(smooth_core::i18n::tr("Something else may have set Windows Search or Widgets since. Restore them anyway?"))
+}
+/// Take back Windows Search and Widgets. What may belong to somebody else by now only if the user says so; a no leaves
+/// that, and takes back what is surely ours. Not on the thread of the interface.
+pub fn restore_features() -> std::io::Result<()> {
+    use smooth_platform::search_policy::{current, request, Ask, Value};
+    let now = current();
+    if now.doubtful() && agreed_in_doubt() {
+        return request(Ask::All);
+    }
+    if now.each().contains(&Value::Ours) {
+        return request(Ask::Ours);
+    }
+    Ok(())
+}
 /// On. Only with the task in place, and never over the shell of somebody else.
 pub fn enable(exe: &Path) -> Result<(), String> {
     if value().map_err(|e| e.to_string())?.is_some_and(|v| !v.trim().is_empty() && !session::is_ours(&v)) {
@@ -176,6 +266,27 @@ pub fn give_to_explorer() -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_refused_permission_is_no_failure_to_return_to_explorer() {
+        let no = || Err(std::io::Error::from_raw_os_error(1223));
+        let r = explorer_then(|| Ok(()), no).expect("Explorer is back");
+        assert!(smooth_platform::search_policy::cancelled(&r.unwrap_err()));
+        // Without Explorer nobody is asked about the rest.
+        assert!(explorer_then(|| Err("no".into()), || panic!("asked")).is_err());
+    }
+    #[test]
+    fn what_shellite_replaces_is_asked_for_once_and_a_no_is_remembered() {
+        let path = std::env::temp_dir().join(format!("shellite-kept-{}", std::process::id()));
+        let fail = |code| move || Err(std::io::Error::from_raw_os_error(code));
+        let unasked = || panic!("asked");
+        assert!(replaced_then(false, &path, unasked).is_ok());
+        // What went wrong is no answer of the user.
+        assert!(replaced_then(true, &path, || Ok(())).is_ok() && !path.exists());
+        assert!(replaced_then(true, &path, fail(5)).is_err() && !path.exists());
+        assert!(replaced_then(true, &path, fail(1223)).is_err() && path.exists());
+        assert!(replaced_then(true, &path, unasked).is_ok());
+        std::fs::remove_file(path).unwrap();
+    }
     #[test]
     fn explorer_once_is_consumed_before_startup_and_preserves_failures() {
         let dir = std::env::temp_dir().join(format!("shellite-once-{}", std::process::id()));

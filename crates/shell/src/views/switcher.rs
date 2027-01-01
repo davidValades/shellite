@@ -73,7 +73,8 @@ pub fn draw(ui: &mut Ui) {
         s.role = Role::Radio(on);
         s.glow = None;
         let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
-        ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
+        let icon = IconRef::App(st.window_icon(*hwnd, id));
+        ui.picture(&icon, t.cut_left(18.0).center(17.0, 17.0));
         t.cut_left(7.0);
         if i < 9 {
             ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
@@ -83,7 +84,7 @@ pub fn draw(ui: &mut Ui) {
         ui.p.fill(shot, 11.0, c.card);
         if win.minimized {
             // The window manager keeps the last picture of it, which covers this. One that was never open has none.
-            ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
+            ui.picture(&icon, shot.center(48.0, 48.0));
         }
         ui.out.thumbs.push((*hwnd, shot));
     }
@@ -100,6 +101,8 @@ mod tests {
         let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
+        st.task_manager = Some(2);
+        st.owner.insert(2, "shellite.exe".into());
         for (hwnd, minimized) in [(1, false), (2, true)] {
             st.wins.push(smooth_platform::wins::Win { hwnd, title: "Files".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized, monitor: 0 });
             st.switch.push(hwnd);
@@ -117,6 +120,9 @@ mod tests {
         })
         .unwrap();
         assert_eq!(shown, [1, 2]);
+        let wanted = st.wanted.borrow();
+        assert!(wanted.contains(crate::icons::TASKS));
+        assert!(!wanted.contains("shellite.exe"));
     }
 
     #[test]

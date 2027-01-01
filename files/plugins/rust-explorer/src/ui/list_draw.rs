@@ -78,8 +78,17 @@ pub(crate) fn empty_below_top(hdr_h: i32, last_bottom: Option<i32>, client_botto
     (top < client_bottom).then_some(top)
 }
 
-/// Paints over comctl32's themed `LVP_COLUMNDETAIL` divider lines below the last row in Details view.
-pub(crate) unsafe fn clear_below_rows(list: HWND, dc: HDC, cr: RECT, count: isize) {
+/// The lines between the columns, across the rows from `top` to `bottom`, aligned with the header separators.
+unsafe fn dividers(dc: HDC, cw: [i32; 4], top: i32, bottom: i32, right: i32) {
+    let mut x = 0;
+    for w in cw {
+        x += w;
+        if x > 1 && x < right { fill(dc, rc(x - 1, top, x, bottom), pal().line, 0); }
+    }
+}
+
+/// Paints over comctl32's themed `LVP_COLUMNDETAIL` divider lines below the last row in Details view. Where that begins.
+pub(crate) unsafe fn clear_below_rows(list: HWND, dc: HDC, cr: RECT, count: isize) -> Option<i32> {
     let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
     let mut hr: RECT = std::mem::zeroed();
     let hdr_h = if !hdr.is_null() && GetWindowRect(hdr, &mut hr) != 0 { hr.bottom - hr.top } else { 0 };
@@ -89,9 +98,9 @@ pub(crate) unsafe fn clear_below_rows(list: HWND, dc: HDC, cr: RECT, count: isiz
     } else {
         None
     };
-    if let Some(top) = empty_below_top(hdr_h, last_bottom, cr.bottom) {
-        fill_rect_solid(dc, &rc(0, top, cr.right, cr.bottom), listbg());
-    }
+    let top = empty_below_top(hdr_h, last_bottom, cr.bottom);
+    if let Some(top) = top { fill_rect_solid(dc, &rc(0, top, cr.right, cr.bottom), listbg()); }
+    top
 }
 
 /// The name a details row shows for `name`: of a search hit, which is an absolute path, only the file name.
@@ -105,7 +114,8 @@ pub(crate) fn row_title(name: &str, drives: bool) -> String {
 /// Width of the usage bar in This PC's "Free space" column.
 pub(crate) const USAGE_W: i32 = 110;
 
-/// The colour of a row or tile card: the selection (stronger while the list has the focus), a soft one under the pointer.
+/// The colour of a row or tile card where there is no glass, and what its bars lie on: the selection (stronger while the list
+/// has the focus), a soft one under the pointer.
 pub(crate) fn card_bg(sel: bool, hot: bool, focus: bool) -> u32 {
     match (sel, focus) {
         (true, true) => mix(listbg(), pal().accent, if hot { 0.26 } else { 0.20 }),
@@ -115,8 +125,8 @@ pub(crate) fn card_bg(sel: bool, hot: bool, focus: bool) -> u32 {
     }
 }
 
-/// The details rows, painted by hand (NM_CUSTOMDRAW of the list): a rounded accent pill with a marker for the selection,
-/// a soft one under the pointer, the name bright and the rest dimmed. The thumbnail view keeps the list's own drawing.
+/// The details rows, painted by hand (NM_CUSTOMDRAW of the list): glass in the accent colour for the selection, a soft one
+/// under the pointer, the name bright and the rest dimmed. The thumbnail view keeps the list's own drawing for the others.
 pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     let cd = &*(lp as *const NMLVCUSTOMDRAW);
     let list = cd.nmcd.hdr.hwndFrom;
@@ -126,7 +136,8 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     if thumbs {
         // the list paints the pictures and labels; the drag box sits above them
         return match cd.nmcd.dwDrawStage {
-            CDDS_PREPAINT => CDRF_NOTIFYPOSTPAINT as isize,
+            CDDS_PREPAINT => glass::begin_grid(cd),
+            CDDS_ITEMPREPAINT => glass::grid_item(cd).unwrap_or(CDRF_DODEFAULT as isize),
             CDDS_POSTPAINT => {
                 let list = cd.nmcd.hdr.hwndFrom;
                 let mut cr: RECT = std::mem::zeroed();
@@ -173,15 +184,9 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let mut top = 0;
             if !hdr.is_null() { GetClientRect(hdr, &mut hr); top = hr.bottom; }
             let n = SendMessageW(list, LVM_GETITEMCOUNT, 0, 0);
-            clear_below_rows(list, dc, cr, n);
-            // The Explorer list theme draws column lines in the body, but the rows painted above cover them. Draw the
-            // dividers over the whole body so they pass over the rows too, aligned with the header separators.
-            let cw = get_metrics().1;
-            let mut x = 0;
-            for w in cw {
-                x += w;
-                if x > 1 && x < cr.right { fill(dc, rc(x - 1, top, x, cr.bottom), pal().line, 0); }
-            }
+            // The Explorer list theme draws column lines in the body, but the rows painted above cover them: each has drawn
+            // its own. Here they go on below the last one.
+            if let Some(below) = clear_below_rows(list, dc, cr, n) { dividers(dc, get_metrics().1, below.max(top), cr.bottom, cr.right); }
             if n == 0 {
                 // an empty folder says so instead of showing a blank list
                 let (f_big, f_txt) = (kept_font(40, 400, winrust_common::style::icon_face()) as HFONT, kept_font(14, 400, ui_face()) as HFONT);
@@ -236,21 +241,26 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 // a group heading: a chevron (folded / unfolded) and its name in the accent colour, never highlighted
                 let folded = ST.with_borrow(|st| st.collapsed.contains(&name[1..]));
                 draw_group_heading(dc, rc(r.left, r.top, right, r.bottom), &name[1..], folded, ROWHOT.get() == i as isize);
+                dividers(dc, get_metrics().1, r.top, r.bottom, cr.right);
                 return CDRF_SKIPDEFAULT as isize;
             }
             let sel = SendMessageW(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) as u32 & (LVIS_SELECTED | LVIS_DROPHILITED) != 0; // or a drag is over it
             let hot = ROWHOT.get() == i as isize;
             let focus = GetFocus() == list;
             let spacing = compact::cur();
+            if !sel { dividers(dc, get_metrics().1, r.top, r.bottom, cr.right); } // they would cut a chosen row in pieces
             let pill = rc(sc(CARD_X), r.top + sc(spacing.card_top), right - sc(CARD_X), r.bottom - sc(spacing.card_bottom));
             let bg = card_bg(sel, hot, focus);
             let card = if bg != base { bg } else { row_bg };
+            let (mut shape, mut joined) = (pill, glass::Joined::default());
+            if sel { joined = glass::join_row(list, i, r, &mut shape); }
             if clip == clipcue::COPY {
                 // a copied file waiting to be pasted: a thin accent outline round the row
                 fill(dc, pill, mix(base, pal().accent, 0.55), sc(10));
-                fill(dc, rc(pill.left + 1, pill.top + 1, pill.right - 1, pill.bottom - 1), card, sc(10) - 2);
-            } else if bg != base { fill(dc, pill, bg, sc(10)); }
-            if sel { fill(dc, rc(pill.left, pill.top + sc(8), pill.left + sc(3), pill.bottom - sc(8)), if focus { pal().accent } else { pal().dim }, sc(3)); }
+                fill(dc, rc(pill.left + 1, pill.top + 1, pill.right - 1, pill.bottom - 1), row_bg, sc(10) - 2);
+            }
+            glass::card(dc, shape, sel, hot, focus, joined);
+            if glass::ringed(list, i, focus) { glass::ring(dc, pill); }
             if checks::on() && !drives && (sel || hot) { checks::draw(dc, checks::row_box(r.left, pill), sel); }
             // columns from the header widths cached in CDDS_PREPAINT (left of the row = minus the horizontal scroll)
             let (_, cw, himl, iw, ih) = get_metrics();
@@ -273,9 +283,9 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 text(dc, &shown, rc(x[0] + icon_x() + iw + sc(12), pill.top, x[1] - sc(8), pill.bottom), pal().text, DT_LEFT);
             }
             SelectObject(dc, f_det as HFONT);
-            let dim = if sel { mix(pal().dim, pal().text, 0.45) } else { pal().dim };
+            let dim = glass::detail(list, sel, hot);
             let details = if drives { drive_text(&name, 1) } else { friendly_date(time) };
-            text(dc, &details, rc(x[1] + sc(CELL_LEFT), pill.top, x[2] - sc(CELL_RIGHT), pill.bottom), dim, DT_LEFT);
+            glass::detail_text(dc, &details, rc(x[1] + sc(CELL_LEFT), pill.top, x[2] - sc(CELL_RIGHT), pill.bottom), dim, DT_LEFT);
             if let Some(cap) = if drives { drive_info(&name).and_then(|d| d.2) } else { None } {
                 // how full the drive is, right of its free space; a column too narrow for both keeps the number
                 let (right, mid) = (x[2] - sc(10), (pill.top + pill.bottom) / 2);
@@ -284,12 +294,12 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 }
             }
             let kind = if drives { drive_text(&name, 2) } else { type_text(&name, is_dir) };
-            text(dc, &kind, rc(x[2] + sc(CELL_LEFT), pill.top, x[3] - sc(CELL_RIGHT), pill.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
+            glass::detail_text(dc, &kind, rc(x[2] + sc(CELL_LEFT), pill.top, x[3] - sc(CELL_RIGHT), pill.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
             if cw[3] > 0 {
                 let value = if drives { Some(drive_text(&name, 3)) } else if size != SIZE_UNKNOWN {
                     Some(size_text(size))
                 } else if is_dir { smart::preview(&name) } else { None };
-                if let Some(value) = value { text(dc, &value, size_cell(pill, cw[3]), dim, DT_RIGHT); }
+                if let Some(value) = value { glass::detail_text(dc, &value, size_cell(pill, cw[3]), dim, DT_RIGHT); }
             }
             SelectObject(dc, of);
             CDRF_SKIPDEFAULT as isize

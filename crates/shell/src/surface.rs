@@ -428,6 +428,10 @@ impl Page {
     /// `at`: the glass' target in units of the interface. `swap`: another list under the same
     /// chrome, so the list cross-fades and starts at its top, however alike the two lists are.
     fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
+        #[cfg(test)]
+        if matches!(w, What::Settings(_)) {
+            SHEET_PAINTS.set(SHEET_PAINTS.get() + 1);
+        }
         let k = cx.scale;
         let p = px(at, k);
         if (p.w, p.h) != (self.size.w, self.size.h) {
@@ -780,7 +784,11 @@ impl Page {
             let (bx, by) = (x - b.area.x, y - b.area.y + b.scroll);
             return b.out.spots.iter().rposition(|s| s.r.contains(bx, by)).map(Place::Body);
         }
-        self.out.spots.iter().rposition(|s| s.r.contains(x, y)).map(Place::Chrome)
+        (0..self.out.spots.len()).rev().find(|i| self.out.spots[*i].r.contains(x, y) && self.shown(*i)).map(Place::Chrome)
+    }
+    /// Lines of the list beside the page that are further up or down are only there for the keyboard.
+    pub fn shown(&self, chrome: usize) -> bool {
+        self.out.side.as_ref().is_none_or(|s| !s.spots.contains(&chrome) || (s.top..s.top + s.room).contains(&(chrome - s.spots.start)))
     }
     /// Moving within a slot only changes a compositor offset.
     pub fn move_preview(&self, top: f32, scale: f32) {
@@ -826,7 +834,7 @@ impl Page {
     pub fn order(&self) -> Vec<Place> {
         let chrome = (0..self.out.spots.len()).map(Place::Chrome);
         let Some(b) = &self.body else { return chrome.collect() };
-        let (top, bottom): (Vec<_>, Vec<_>) = chrome.partition(|p| matches!(p, Place::Chrome(i) if self.out.spots[*i].r.y < b.area.y));
+        let (top, bottom): (Vec<_>, Vec<_>) = chrome.partition(|p| matches!(p, Place::Chrome(i) if self.out.spots[*i].r.y < b.area.y && self.out.side.as_ref().is_none_or(|s| !s.spots.contains(i))));
         top.into_iter().chain((0..b.out.spots.len()).map(Place::Body)).chain(bottom).collect()
     }
     /// The place of a field's text on the page and the size of its letters.
@@ -1048,6 +1056,13 @@ impl Surface {
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
     }
+    /// Restore the reading position after the monitor layout changed.
+    pub fn scroll_to(&mut self, cx: &Cx, at: f32) -> Result<()> {
+        self.page.body.as_mut().map_or(Ok(()), |b| b.resume(cx, &self.what, at))
+    }
+    pub fn scrolled(&self) -> f32 {
+        self.page.body.as_ref().map_or(0.0, |b| b.scroll)
+    }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
         self.glass.style(style, &cx.st.pal)?;
@@ -1153,4 +1168,9 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static SHEET_PAINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

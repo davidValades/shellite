@@ -26,6 +26,8 @@ Shellite crea el control Win32 `SysListView32` y usa el espacio de nombres de Wi
 
 Un hilo espera avisos de las carpetas personal y pública y de los cambios de ruta en `User Shell Folders`. Si se sustituye una carpeta, vuelve a registrar los avisos en la nueva. Si falta, vigila la carpeta superior más cercana que admita avisos. Cuando Windows proporciona un identificador de archivo estable, los cambios en carpetas vecinas no recargan la lista. Si el proveedor no entrega avisos, F5 permite reintentar la carga.
 
+Mientras se arrastra, `List::landing` calcula dónde quedará cada icono. Es la misma función que los coloca al soltar. `desk_landing` lo publica y `crates/shell/src/landing.rs` lo dibuja en cristal, o rodea la carpeta o la papelera que lo recibe. No hay marca cuando el sitio no se conoce: copias con `Ctrl`, accesos directos, nombres que ya existen y botón derecho desde otra ventana. Con widgets activos, la marca y el sitio final también coinciden, para los iconos propios y para los archivos de fuera. Junto a los iconos propios, una etiqueta de cristal dice si se copia, se mueve o se crea un acceso directo. El sitio prometido a un archivo de fuera se olvida si su copia falla, se cancela o no trae nada en un minuto. Lo arrastrado son ventanas pequeñas que se dibujan una vez (`desk_ghost.rs`). Un hilo las mueve una vez por imagen de la pantalla, sin repintar el escritorio, y solo existe durante el arrastre. Con más de 12 iconos se muestra un montón con el número. Nada de esto se aplica a la vista de Windows.
+
 Al ocultar los iconos se suspenden las consultas. Las actualizaciones esperan a que termine el arrastre o la edición del nombre. El escritorio no tiene temporizadores periódicos en ninguna de las dos vistas.
 
 Al mover iconos se conserva la última distribución por configuración de pantallas. Los archivos de una carpeta que en ese momento no está disponible mantienen la posición guardada. El hilo guarda los cambios en `desktop.json`. También se puede recuperar una instantánea existente de `desktop-explorer-v1.json`. Si una posición cae entre monitores o en la barra de tareas, Shellite la ajusta al área de trabajo más cercana.
@@ -34,7 +36,7 @@ Ctrl+Mayús+N crea una carpeta en el escritorio personal. Si ya existe un archiv
 
 Ctrl+V y la opción de pegar del menú contextual admiten archivos copiados o cortados. Un hilo resuelve los conflictos de nombres y ejecuta la operación. La vista admite un pegado a la vez. Tras un corte solo solicita vaciar el portapapeles si los originales ya no están en su ubicación y el contenido del portapapeles no ha cambiado.
 
-Ctrl+Z y Ctrl+Y, o Deshacer y Rehacer del menú, cubren mover, copiar, pegar, soltar, crear una carpeta o un archivo, renombrar y enviar a la papelera. Se recuerdan las últimas 32 acciones hasta cerrar Shellite. Deshacer nunca sobrescribe: si el nombre está ocupado, lo dice y pasa ese resto al final, para otro intento. Así no tapa los pasos anteriores. Un arrastre que hace Windows y se cancela no cuenta como paso. Lo que se creó o copió va a la papelera, no se borra. Tras sobrescribir un archivo o crear un acceso directo se olvida el historial, porque deshacer aplicaría una acción anterior a esa.
+Ctrl+Z y Ctrl+Y, o Deshacer y Rehacer del menú, cubren mover, copiar, pegar, soltar, crear una carpeta o un archivo, renombrar y enviar a la papelera. Se recuerdan las últimas 32 acciones hasta cerrar Shellite. Deshacer nunca sobrescribe: si el nombre está ocupado, lo dice y pasa ese resto al final, para otro intento. Así no tapa los pasos anteriores. Un arrastre que hace Windows y se cancela no cuenta como paso. Si Windows copia en segundo plano y no ha terminado, Ctrl+Z lo dice y no deshace nada. Cuando nada ha cambiado durante dos segundos, otro Ctrl+Z lo da por cancelado. Si no ha llegado nada, ese Ctrl+Z solo lo dice y el siguiente pasa a la acción anterior. Mientras algo siga abierto para escribirse, sigue en camino. Si el origen ya no está, ese segundo Ctrl+Z deshace lo que llegó, salvo que no se pueda saber si es la copia. Entonces lo dice y la deja donde está. Un archivo se reconoce por el tamaño y la fecha del origen, y una carpeta por su identificador. Límite conocido: una carpeta ajena con ese nombre que ya estuviera al mirar por primera vez, con el origen aún presente, se toma por la copia. Lo que se creó o copió va a la papelera, no se borra. Tras sobrescribir un archivo o crear un acceso directo se olvida el historial, porque deshacer aplicaría una acción anterior a esa.
 
 Las miniaturas se crean en el hilo de archivos después de mostrar los iconos, en turnos de 400 ms. Solo se piden para los tipos que tienen un generador registrado. De un archivo que solo está en la nube se usa la miniatura ya guardada y nunca se descarga. Si alguien escribe en un archivo con miniatura, se renueva como mucho cada dos segundos. Se respetan la opción de Windows «Mostrar siempre iconos» y su directiva.
 
@@ -53,7 +55,7 @@ Las miniaturas se crean en el hilo de archivos después de mostrar los iconos, e
 | Renombrar | F2 o segundo clic, con el nombre seleccionado sin la extensión | Lo mismo. El icono conserva el sitio, también si otro programa cambia el nombre | F2, Intro y Esc | Renombrar de verdad Este equipo y la papelera, que cambia el registro |
 | Menú contextual | Completo | Las opciones de Windows y de otros programas más Ver, Ordenar por, Actualizar, Pegar, Deshacer y Rehacer | Estructura y órdenes propias | Nada conocido |
 | Papelera | Completa | Supr, Mayús+Supr y soltar encima. El icono se actualiza al llenarse o vaciarse | Rechazo de un borrado permanente. Enviar y restaurar un archivo y una carpeta temporales | Vaciarla |
-| Arrastrar y soltar | Completo | Mover, copiar y soltar sobre carpetas. Lo que llega de fuera queda donde se suelta | Sí, con dos procesos y OLE | Gestos reales y aplicaciones de terceros |
+| Arrastrar y soltar | Completo | Mover, copiar y soltar sobre carpetas. Lo que llega de fuera queda donde se suelta. Se ve lo que se arrastra y dónde va a quedar | Sí, con dos procesos y OLE | Gestos reales y aplicaciones de terceros |
 | Selección | Clic, Ctrl, Mayús, rectángulo y búsqueda al escribir | Las da el mismo control de Windows | Selección por código y conservación tras los cambios | Rectángulo y teclado con entrada real |
 | Accesibilidad | Completa | Nombre, rectángulo y selección por UI Automation | Sí | Narrador |
 | Varias pantallas | Shellite guarda una distribución por configuración | Lo mismo. Al faltar una pantalla no se amontonan y después vuelven | Con áreas simuladas | Pantallas físicas y rotación |
@@ -104,9 +106,9 @@ Guarda su estado aparte en `desktop-demo-v1.json` (usa `SMOOTH_HOME` si quieres 
 
 ```powershell
 target\fast\shellite.exe --desktop-demo render icons docs\images\desktop-icons.png es
-target\fast\shellite.exe --desktop-demo render mail docs\images\desktop-mail.png es
+target\fast\shellite.exe --desktop-demo render mail docs\images\desktop-mail-es.png es
 target\fast\shellite.exe --desktop-demo render message docs\images\desktop-message.png es
-target\fast\shellite.exe --desktop-demo render github docs\images\desktop-github.png light es
+target\fast\shellite.exe --desktop-demo render github docs\images\desktop-github-es.png light es
 target\fast\shellite.exe --desktop-demo render reviews docs\images\desktop-reviews.png es
 target\fast\shellite.exe --desktop-demo render calendar docs\images\desktop-calendar.png light es
 target\fast\shellite.exe --desktop-demo render event docs\images\desktop-event.png light es
@@ -117,8 +119,8 @@ target\fast\shellite.exe --desktop-demo render event docs\images\desktop-event.p
 | Vista | Captura |
 | --- | --- |
 | Iconos de escritorio y widgets (oscuro, 150 %) | [desktop-icons.png](images/desktop-icons.png) |
-| Correo: lista y lectura | [desktop-mail.png](images/desktop-mail.png) · [desktop-message.png](images/desktop-message.png) |
-| GitHub: repositorios (claro) y revisiones (oscuro) | [desktop-github.png](images/desktop-github.png) · [desktop-reviews.png](images/desktop-reviews.png) |
+| Correo: lista y lectura | [desktop-mail-es.png](images/desktop-mail-es.png) · [desktop-message.png](images/desktop-message.png) |
+| GitHub: repositorios (claro) y revisiones (oscuro) | [desktop-github-es.png](images/desktop-github-es.png) · [desktop-reviews.png](images/desktop-reviews.png) |
 | Calendario: citas y detalle (claro) | [desktop-calendar.png](images/desktop-calendar.png) · [desktop-event.png](images/desktop-event.png) |
 
 ### Configuración OAuth para cuentas reales

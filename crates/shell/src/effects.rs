@@ -6,11 +6,12 @@ use crate::acts::At;
 use crate::app::{file, App, Tick};
 use crate::overlay::Slot;
 use crate::state::*;
-use smooth_compose::Bitmap;
+use smooth_compose::{Beside, Bitmap, Stage};
 use smooth_core::config::{Edge, WindowEffect};
 use smooth_core::places::Places;
 use smooth_core::{rect, store, Rect};
-use smooth_platform::{still, util, wins};
+use smooth_platform::{arrive, still, util, wins};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -23,6 +24,8 @@ const WAIT: Duration = Duration::from_millis(4500);
 const LATE: Duration = Duration::from_secs(20);
 /// Some programs show the same window twice, or change its size right after the first time.
 const TWICE: Duration = Duration::from_millis(1500);
+/// Windows tells us about a new window in two ways. One that the list has had for less than this is still news.
+const NEWS: Duration = Duration::from_millis(500);
 const SETTLE: Duration = Duration::from_millis(90);
 /// Windows has long begun to minimise or restore by then, so its own movement may be on again.
 const STILL: Duration = Duration::from_millis(700);
@@ -40,6 +43,15 @@ struct Launch {
     /// Where the glass came from, in pixels of the screen, and until when it waits.
     from: Rect,
     card: Option<(u32, Instant)>,
+}
+
+/// A window of the file manager that is as good as clear until its picture lies over it.
+struct Waiting {
+    window: isize,
+    when: Instant,
+    alpha: u8,
+    monitor: isize,
+    ticket: u32,
 }
 
 #[derive(Default)]
@@ -70,6 +82,8 @@ struct Follow {
     ticket: u32,
     at: Rect,
     when: Instant,
+    /// It went in behind the window, and is only seen beside it.
+    behind: bool,
 }
 
 /// What has happened since the last look, while a window is on its way.
@@ -129,15 +143,47 @@ pub struct Effects {
     closing: Vec<(isize, Instant, isize, Rect, Option<String>)>,
     /// Windows shown until then were only hidden by us, on another desktop.
     quiet: Option<Instant>,
+    /// Windows in the list, since when, and when each was seen for the first time.
+    since: HashMap<isize, Instant>,
+    known: HashMap<isize, Instant>,
+    /// Windows of ours that wait for their picture: until when, how opaque they will be, and where the picture is.
+    waiting: Vec<Waiting>,
     ticket: u32,
 }
 impl Effects {
     pub fn new() -> Effects {
-        Effects { places: store::load(&file("places.json")), launches: Launches::default(), coming: None, still: vec![], recent: vec![], follow: vec![], closing: vec![], quiet: None, ticket: 0 }
+        Effects {
+            places: store::load(&file("places.json")),
+            launches: Launches::default(),
+            coming: None,
+            still: vec![],
+            recent: vec![],
+            follow: vec![],
+            closing: vec![],
+            quiet: None,
+            since: HashMap::new(),
+            known: wins::cloaked_ones().into_iter().zip(std::iter::repeat(Instant::now())).collect(),
+            waiting: vec![],
+            ticket: 0,
+        }
     }
     fn ticket(&mut self) -> u32 {
         self.ticket = self.ticket.wrapping_add(1);
         self.ticket
+    }
+    /// Another look at the windows.
+    pub fn listed(&mut self, now: Instant, all: impl Iterator<Item = isize> + Clone) {
+        let there: HashSet<isize> = all.clone().collect();
+        self.since.retain(|h, _| there.contains(h));
+        for h in all {
+            self.since.entry(h).or_insert(now);
+        }
+        for h in there {
+            self.known.entry(h).or_insert(now);
+        }
+        if self.known.len() > 1000 {
+            self.known.retain(|h, _| wins::exists(*h));
+        }
     }
     pub fn closing(&self) -> bool {
         !self.closing.is_empty()
@@ -164,17 +210,28 @@ fn ours(h: isize) -> bool {
 }
 
 impl App {
-    /// The effect for windows on that screen, if there is one now.
-    fn effect(&self, monitor: isize) -> Option<WindowEffect> {
+    /// The effect for a window that opens. Only what covers the screen and less movement turn it off, not a battery that runs low.
+    fn opening(&self, monitor: isize) -> Option<WindowEffect> {
         let e = self.st.cfg.look.window_effect;
-        let off = e == WindowEffect::None || self.motion.reduced || self.game || self.st.battery.is_some_and(|b| b.saver) || self.covered.contains(&monitor);
+        let off = e == WindowEffect::None || self.motion.reduced || self.game || self.covered.contains(&monitor);
         (!off && self.screen(monitor).is_some()).then_some(e)
     }
-    /// Have Windows tell us about new windows only while that is of use.
-    pub fn listen_for_windows(&self) {
-        wins::OPENED.store(self.st.cfg.look.window_effect != WindowEffect::None && !self.motion.reduced, Relaxed);
+    /// The same for one that goes to the bar, comes back or closes.
+    fn effect(&self, monitor: isize) -> Option<WindowEffect> {
+        self.opening(monitor).filter(|_| !self.st.battery.is_some_and(|b| b.saver))
     }
-    /// Whether it is for minimising and restoring as well. The funnel is for nothing else.
+    /// Have Windows tell us about new windows only while that is of use.
+    pub fn listen_for_windows(&mut self) {
+        let on = self.st.cfg.look.window_effect != WindowEffect::None && !self.motion.reduced;
+        if on && self.st.cfg.look.window_effect != WindowEffect::Halo {
+            for s in &mut self.screens {
+                s.thumbs.prepare();
+            }
+        }
+        wins::OPENED.store(on, Relaxed);
+        arrive::listen(self.host, on);
+    }
+    /// Minimising and restoring always go together for the funnel.
     fn goes_with_the_bar(&self) -> bool {
         self.st.cfg.look.effect_minimise || self.st.cfg.look.window_effect == WindowEffect::Funnel
     }
@@ -197,7 +254,7 @@ impl App {
     pub fn launching(&mut self, id: &str, new_window: bool, at: Option<At>) {
         self.finish_coming();
         let monitor = at.map_or_else(|| self.here(), |a| a.monitor);
-        let Some(effect) = self.effect(monitor) else { return };
+        let Some(effect) = self.opening(monitor) else { return };
         let s = self.screen(monitor).unwrap();
         let icon = s.icon(&self.st, Some(id));
         // What was clicked: the icon on the bar, or a tile of Start.
@@ -210,11 +267,17 @@ impl App {
         let screen = rect(s.m.x as f32, s.m.y as f32, s.m.w as f32, s.m.h as f32);
         let known = self.fx.places.expect(id, screen).map(|(r, t)| (r.offset(-screen.x, -screen.y), t));
         // An app that is open already may only come to the front, and then nothing would arrive.
-        let alone = new_window || !self.st.owner.values().any(|o| o == id);
+        // Our file manager says itself when its window is there.
+        let alone = (new_window || !self.st.owner.values().any(|o| o == id)) && !smooth_platform::apps::folder_launcher(id);
         let way = match (effect, known) {
             _ if !alone => None,
             (WindowEffect::Drop, Some((to, patience))) => Some((to, patience, true)),
             (WindowEffect::Drop, None) => Some((waits_at(icon, self.st.cfg.bar.edge == Edge::Top), WAIT, true)),
+            (WindowEffect::Flight, Some((to, patience))) => Some((to, patience, false)),
+            (WindowEffect::Mist, Some((to, patience))) => {
+                from = to;
+                Some((to, patience, false))
+            }
             (WindowEffect::Blind, Some((to, patience))) => {
                 from = self.rail_on(monitor, to);
                 Some((to, patience, false))
@@ -226,7 +289,8 @@ impl App {
         if let Some((to, patience, badge)) = way {
             let (ticket, picture) = (self.fx.ticket(), badge.then(|| self.badge(Some(id))).flatten());
             // It is told to go back at the end of its patience, so it has to live a little longer.
-            if self.play(monitor, ticket, false, |st, _| st.send(picture.as_deref(), from, to, patience + 300 * MS).map(Some)) {
+            let waits = effect == WindowEffect::Mist;
+            if self.play(monitor, ticket, false, |st, _| if waits { st.wait(to, patience + 300 * MS) } else { st.send(picture.as_deref(), from, to, patience + 300 * MS) }.map(Some)) {
                 card = Some((ticket, now + patience));
             }
         }
@@ -245,18 +309,23 @@ impl App {
 
     /// A window was shown (`uncovered`: by taking a cover off, as with apps from the Store).
     pub fn opened(&mut self, h: isize, uncovered: bool) {
+        // Our file manager has told us, or is about to.
+        if arrive::waits(h) {
+            return;
+        }
         let now = Instant::now();
         self.fx.recent.retain(|r| now < r.1);
-        let old = self.fx.recent.iter().any(|r| r.0 == h) || self.st.wins.iter().any(|w| w.hwnd == h);
-        // Going to another desktop uncovers everything there.
-        if old || self.fx.quiet.is_some_and(|q| now < q) || uncovered && self.fx.launches.0.is_empty() {
+        let old = self.fx.recent.iter().any(|r| r.0 == h) || self.fx.since.get(&h).is_some_and(|t| now - *t > NEWS);
+        // Going to another desktop uncovers everything there. Only apps from the Store come that way for the first time.
+        let first = wins::from_store(h) && now - *self.fx.known.entry(h).or_insert(now) < NEWS;
+        if old || self.fx.quiet.is_some_and(|q| now < q) || uncovered && !first && self.fx.launches.0.is_empty() {
             return;
         }
         if wins::minimized(h) || wins::fullscreen(h).is_some() {
             return;
         }
         let Some((monitor, at)) = self.spot_of(h) else { return };
-        let Some(effect) = self.effect(monitor) else { return };
+        let Some(effect) = self.opening(monitor) else { return };
         self.fx.recent.push((h, now + TWICE));
         self.windows();
         let id = self.st.owner.get(&h).cloned();
@@ -268,31 +337,135 @@ impl App {
             self.unsaved.places = true;
             self.after(Tick::Save, 2000);
         }
-        let mut arrived = None;
-        if let Some((l, (ticket, _))) = launch.as_ref().and_then(|l| Some((l, l.card?))) {
-            if l.monitor != monitor {
-                self.turn_back(l);
-            } else if self.steer(monitor, ticket, |p, st| p.arrive(st, at)) {
-                arrived = Some(ticket);
-            }
-        }
-        if arrived.is_none() {
-            let ticket = self.fx.ticket();
-            let icon = self.screen(monitor).unwrap().icon(&self.st, id.as_deref());
-            let ok = match effect {
-                WindowEffect::None | WindowEffect::Funnel => return,
-                WindowEffect::Halo => {
-                    self.play(monitor, ticket, false, |st, _| st.halo(Some(icon.center_point()), at, false).map(Some));
-                    return;
+        // Nobody can hide the window for a moment, so only what lay over its place before may cover it. Coming later it would be
+        // a flash: the window, glass, and the window again. What comes later goes in behind the window.
+        let (ticket, behind) = match launch.and_then(|l| Some((l.card?.0, l))) {
+            Some((ticket, l)) if l.monitor == monitor => {
+                let (mut covered, fog) = (false, effect == WindowEffect::Mist);
+                let meet = |p: &mut smooth_compose::Passage, st: &Stage| {
+                    covered = p.covers(at, Instant::now());
+                    if covered {
+                        p.arrive(st, at)
+                    } else {
+                        p.slip_behind(st, at, fog)
+                    }
+                };
+                if !self.steer(monitor, ticket, meet) {
+                    return self.comes_beside(h, monitor, at, effect, id.as_deref());
                 }
-                WindowEffect::Flight if self.play(monitor, ticket, false, |st, t| st.land(t, h, icon, at)) => return,
-                _ => self.play(monitor, ticket, false, |st, _| st.mist(at).map(Some)),
-            };
-            arrived = ok.then_some(ticket);
-        }
-        if let Some(ticket) = arrived {
-            self.fx.follow.push(Follow { window: h, monitor, ticket, at, when: now + SETTLE });
+                (ticket, !covered)
+            }
+            other => {
+                if let Some((_, l)) = &other {
+                    // It waits on another screen.
+                    self.turn_back(l);
+                }
+                return self.comes_beside(h, monitor, at, effect, id.as_deref());
+            }
+        };
+        self.fx.follow.push(Follow { window: h, monitor, ticket, at, when: now + SETTLE, behind });
+        self.plan_effects();
+    }
+    /// The effect for a window that can be seen already. It comes out of the bar all the same, and goes in behind the window.
+    fn comes_beside(&mut self, h: isize, monitor: isize, at: Rect, effect: WindowEffect, id: Option<&str>) {
+        let icon = self.screen(monitor).unwrap().icon(&self.st, id);
+        let (ticket, rail, badge) = (self.fx.ticket(), self.rail_on(monitor, at), self.badge(id));
+        let ok = match effect {
+            WindowEffect::None => false,
+            WindowEffect::Halo => self.play(monitor, ticket, false, |st, _| st.halo(Some(icon.center_point()), at, false).map(Some)),
+            WindowEffect::Mist => self.play(monitor, ticket, false, |st, t| st.beside(t, Beside::Fog, h, icon, at, None)),
+            WindowEffect::Drop => self.play(monitor, ticket, false, |st, t| st.beside(t, Beside::Glass, h, icon, at, badge.as_deref())),
+            WindowEffect::Blind => self.play(monitor, ticket, false, |st, t| st.beside(t, Beside::Glass, h, rail, at, None)),
+            WindowEffect::Flight => self.play(monitor, ticket, false, |st, t| st.beside(t, Beside::Picture, h, icon, at, None)),
+            WindowEffect::Funnel => self.play(monitor, ticket, false, |st, t| st.beside(t, Beside::Funnel, h, icon, at, None)),
+        };
+        // A protected window may refuse a thumbnail. Glass needs no access to its contents.
+        let ok = ok || matches!(effect, WindowEffect::Flight | WindowEffect::Funnel) && self.play(monitor, ticket, false, |st, t| st.beside(t, Beside::Glass, h, icon, at, None));
+        self.reveal(Instant::now());
+        if ok && effect != WindowEffect::Halo {
+            self.fx.follow.push(Follow { window: h, monitor, ticket, at, when: Instant::now() + SETTLE, behind: true });
             self.plan_effects();
+        }
+    }
+
+    /// A window of our file manager is open, and as good as clear until its picture is there.
+    pub fn arrives(&mut self, h: isize, alpha: u8) {
+        if !arrive::waits(h) {
+            // The file manager's timeout may have won the race.
+            if wins::stands(h) && matches!(wins::class(util::hwnd(h)).as_str(), "RustExplorer" | "RxBin") {
+                self.opened(h, false);
+            }
+            return;
+        }
+        let now = Instant::now();
+        self.fx.recent.retain(|r| now < r.1);
+        self.fx.recent.push((h, now + TWICE));
+        let ticket = self.fx.ticket();
+        // Acknowledge before asking DWM for the picture. Files still recovers if the compositor stalls.
+        arrive::answer(h, 400 * MS);
+        match self.comes_out(h, ticket, alpha as f32 / 255.0) {
+            Some((monitor, _)) if !arrive::waits(h) => {
+                // Files recovered while DWM was preparing the picture. Never cover it again.
+                if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == monitor) {
+                    s.discard_passage(ticket);
+                }
+                if let Some((m, at)) = self.spot_of(h).filter(|_| wins::stands(h)) {
+                    if let Some(effect) = self.opening(m) {
+                        let id = self.st.owner.get(&h).cloned();
+                        self.comes_beside(h, m, at, effect, id.as_deref());
+                    }
+                }
+            }
+            Some((monitor, wait)) => {
+                arrive::answer(h, wait);
+                self.fx.waiting.push(Waiting { window: h, when: Instant::now() + wait, alpha, monitor, ticket });
+            }
+            None => arrive::reveal(h, alpha),
+        }
+        self.reveal(Instant::now());
+        self.plan_effects();
+    }
+    fn comes_out(&mut self, h: isize, ticket: u32, solid: f32) -> Option<(isize, Duration)> {
+        if wins::minimized(h) || wins::fullscreen(h).is_some() {
+            return None;
+        }
+        let (monitor, at) = self.spot_of(h)?;
+        let effect = self.opening(monitor)?;
+        let id = self.st.owner.get(&h).or_else(|| self.st.pins().iter().find(|id| smooth_platform::apps::folder_launcher(id))).cloned();
+        if let Some(l) = self.fx.launches.take(id.as_deref(), Instant::now()) {
+            self.turn_back(&l);
+        }
+        let icon = self.screen(monitor)?.icon(&self.st, id.as_deref());
+        let (rail, badge) = (self.rail_on(monitor, at), self.badge(id.as_deref()));
+        let mut wait = Duration::ZERO;
+        let mut there = |p: Option<(smooth_compose::Passage, Duration)>| {
+            p.map(|(p, t)| {
+                wait = t;
+                p
+            })
+        };
+        let ok = match effect {
+            WindowEffect::None => false,
+            WindowEffect::Halo => self.play(monitor, ticket, false, |st, _| st.halo(Some(icon.center_point()), at, false).map(Some)),
+            WindowEffect::Mist => self.play(monitor, ticket, false, |st, t| Ok(there(st.turning(solid).condense(t, h, at)?))),
+            WindowEffect::Drop => self.play(monitor, ticket, false, |st, t| Ok(there(st.turning(solid).fly(t, h, icon, at, false, true, badge.as_deref())?))),
+            WindowEffect::Blind => self.play(monitor, ticket, false, |st, t| Ok(there(st.turning(solid).fly(t, h, rail, at, false, true, None)?))),
+            WindowEffect::Flight => self.play(monitor, ticket, false, |st, t| Ok(there(st.turning(solid).fly(t, h, icon, at, false, false, None)?))),
+            WindowEffect::Funnel => {
+                self.play(monitor, ticket, false, |st, t| Ok(there(st.turning(solid).funnel(t, h, icon, at, false)?)))
+                    || self.play(monitor, ticket, false, |st, t| Ok(there(st.turning(solid).fly(t, h, icon, at, false, false, None)?)))
+            }
+        };
+        let when = Instant::now() + wait;
+        (ok && !wait.is_zero() && self.screens.iter_mut().any(|s| s.m.id == monitor && s.keep_through(ticket, when))).then_some((monitor, wait))
+    }
+    /// Windows of ours whose picture is there, or has had to make way for others.
+    fn reveal(&mut self, now: Instant) {
+        let gone = |w: &Waiting| !self.screens.iter().any(|s| s.m.id == w.monitor && s.plays(w.ticket));
+        let (due, later) = std::mem::take(&mut self.fx.waiting).into_iter().partition::<Vec<_>, _>(|w| w.when <= now || gone(w));
+        self.fx.waiting = later;
+        for w in due {
+            arrive::reveal(w.window, w.alpha);
         }
     }
 
@@ -322,7 +495,7 @@ impl App {
                 self.play(monitor, ticket, false, |st, _| st.halo(Some(icon.center_point()), at, true).map(Some));
                 return false;
             }
-            WindowEffect::Mist => self.play(monitor, ticket, false, |st, t| st.dissolve(t, h, at)),
+            WindowEffect::Mist => self.play(monitor, ticket, false, |st, t| st.dissolve(t, h, at, true)),
             WindowEffect::Drop => self.play(monitor, ticket, false, |st, t| Ok(st.fly(t, h, icon, at, true, true, badge.as_deref())?.map(|p| p.0))),
             WindowEffect::Blind => self.play(monitor, ticket, false, |st, t| Ok(st.fly(t, h, rail, at, true, true, None)?.map(|p| p.0))),
             WindowEffect::Flight => self.play(monitor, ticket, false, |st, t| Ok(st.fly(t, h, icon, at, true, false, None)?.map(|p| p.0))),
@@ -345,9 +518,9 @@ impl App {
             return;
         }
         match self.play_back(h) {
-            Some(wait) if !wait.is_zero() => {
+            Some(when) if when > Instant::now() => {
                 let front = wins::root_owner(wins::foreground());
-                self.fx.coming = Some(Coming::new(h, Instant::now() + wait, front, ours(front)));
+                self.fx.coming = Some(Coming::new(h, when, front, ours(front)));
                 still::coming(h, true);
                 // Only what is pressed from now on counts.
                 for k in [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_TAB] {
@@ -358,7 +531,7 @@ impl App {
             _ => wins::activate(h),
         }
     }
-    fn play_back(&mut self, h: isize) -> Option<Duration> {
+    fn play_back(&mut self, h: isize) -> Option<Instant> {
         if !self.goes_with_the_bar() || !wins::minimized(h) {
             return None;
         }
@@ -381,7 +554,7 @@ impl App {
                 self.play(monitor, ticket, false, |st, _| st.halo(Some(icon.center_point()), at, false).map(Some));
                 return None;
             }
-            WindowEffect::Mist => self.play(monitor, ticket, false, |st, _| st.mist(at).map(Some)),
+            WindowEffect::Mist => self.play(monitor, ticket, false, |st, t| st.dissolve(t, h, at, false)),
             WindowEffect::Drop => self.play(monitor, ticket, false, |st, t| Ok(there(st.fly(t, h, icon, at, false, true, badge.as_deref())?))),
             WindowEffect::Blind => self.play(monitor, ticket, false, |st, t| Ok(there(st.fly(t, h, rail, at, false, true, None)?))),
             WindowEffect::Flight => self.play(monitor, ticket, false, |st, t| Ok(there(st.fly(t, h, icon, at, false, false, None)?))),
@@ -390,12 +563,13 @@ impl App {
                     || self.play(monitor, ticket, false, |st, t| Ok(there(st.fly(t, h, icon, at, false, false, None)?)))
             }
         };
-        if !ok {
+        let when = Instant::now() + wait;
+        if !ok || !self.screens.iter_mut().any(|s| s.m.id == monitor && s.keep_through(ticket, when)) {
             self.move_again(h);
             return None;
         }
         self.hold_still(h);
-        Some(wait)
+        Some(when)
     }
     /// Another window has come to the front.
     pub fn front_changed(&mut self) {
@@ -502,7 +676,15 @@ impl App {
     /// One appointment for whatever comes first, and none when there is nothing to do.
     fn plan_effects(&mut self) {
         let fx = &self.fx;
-        let times = fx.coming.iter().map(|c| c.when).chain(fx.still.iter().map(|s| s.1)).chain(fx.follow.iter().map(|f| f.when)).chain(fx.closing.iter().map(|c| c.1)).chain(fx.launches.next());
+        let times = fx
+            .coming
+            .iter()
+            .map(|c| c.when)
+            .chain(fx.still.iter().map(|s| s.1))
+            .chain(fx.follow.iter().map(|f| f.when))
+            .chain(fx.closing.iter().map(|c| c.1))
+            .chain(fx.launches.next())
+            .chain(fx.waiting.iter().map(|w| w.when));
         if let Some(t) = times.min() {
             self.cancel(Tick::Effects);
             self.at(Tick::Effects, t);
@@ -519,6 +701,7 @@ impl App {
         if self.fx.coming.as_ref().is_some_and(|c| c.when <= now) {
             self.finish_coming();
         }
+        self.reveal(now);
         self.fx.still.retain(|(h, t)| {
             if *t <= now {
                 still::release(*h);
@@ -532,9 +715,9 @@ impl App {
         self.fx.follow = later;
         for f in due {
             // It was maximised, or put where it had been the last time.
-            if let Some((_, at)) = self.spot_of(f.window).filter(|(m, at)| *m == f.monitor && *at != f.at) {
-                self.steer(f.monitor, f.ticket, |p, st| p.arrive(st, at));
-            }
+            let Some((_, at)) = self.spot_of(f.window).filter(|(m, at)| *m == f.monitor && *at != f.at) else { continue };
+            let fog = self.st.cfg.look.window_effect == WindowEffect::Mist;
+            self.steer(f.monitor, f.ticket, |p, st| if f.behind { p.slip_behind(st, at, fog) } else { p.arrive(st, at) });
         }
         self.fx.closing.retain(|c| now < c.1);
         self.plan_effects();
@@ -545,10 +728,16 @@ impl App {
         for (h, _) in std::mem::take(&mut self.fx.still) {
             still::release(h);
         }
+        for w in std::mem::take(&mut self.fx.waiting) {
+            arrive::reveal(w.window, w.alpha);
+        }
         wins::OPENED.store(false, Relaxed);
+        arrive::listen(self.host, false);
     }
 }
 
+#[cfg(test)]
+mod film;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,18 +887,30 @@ mod tests {
                     let _ = ShowWindow(hwnd(h), SW_HIDE);
                     a.windows();
                     a.fx.recent.clear();
+                    // The window is faster than the glass, and has its effect all the same.
+                    let waits = matches!(effect, WindowEffect::Mist | WindowEffect::Drop | WindowEffect::Blind | WindowEffect::Flight);
                     a.launching("app", true, None);
-                    let card = playing(&a);
-                    assert!(card == 0 || matches!(effect, WindowEffect::Drop | WindowEffect::Blind), "{effect:?}");
+                    assert_eq!(playing(&a), waits as usize, "{effect:?}");
                     let _ = ShowWindow(hwnd(h), SW_SHOWNOACTIVATE);
                     let t = Instant::now();
                     a.opened(h, false);
                     let took = t.elapsed();
-                    let quiet = none || effect == WindowEffect::Funnel;
-                    assert_eq!(playing(&a) == 0, quiet, "{effect:?}");
+                    assert_eq!(playing(&a), !none as usize, "{effect:?}");
+                    let beside = !none && effect != WindowEffect::Halo;
+                    assert!(a.fx.follow.len() == beside as usize && a.fx.follow.iter().all(|f| f.behind), "{effect:?} goes in behind it");
                     a.opened(h, false);
                     assert!(playing(&a) <= 1, "once is enough");
                     println!("{hide:?} {effect:?}: opened in {:.2} ms", took.as_secs_f32() * 1000.0);
+                    settle(&mut a);
+                    // And the glass that is.
+                    let _ = ShowWindow(hwnd(h), SW_HIDE);
+                    a.windows();
+                    a.fx.recent.clear();
+                    a.launching("app", true, None);
+                    std::thread::sleep(350 * MS);
+                    let _ = ShowWindow(hwnd(h), SW_SHOWNOACTIVATE);
+                    a.opened(h, false);
+                    assert!(a.fx.follow.len() == beside as usize && a.fx.follow.iter().all(|f| f.behind != waits), "{effect:?} arrives");
                     settle(&mut a);
                     // Away and back.
                     let t = Instant::now();
@@ -720,13 +921,13 @@ mod tests {
                     settle(&mut a);
                     let t = Instant::now();
                     a.bring(h);
-                    println!(
-                        "  away {:.2} ms, back {:.2} ms, the window follows after {:?}",
-                        took.as_secs_f32() * 1000.0,
-                        t.elapsed().as_secs_f32() * 1000.0,
-                        a.fx.coming.as_ref().map(|c| c.when - t)
-                    );
-                    assert_eq!(playing(&a) == 0, none, "{effect:?} back");
+                    // On a busy computer the picture may come too late, and then the window comes back without.
+                    let (back, late) = (t.elapsed(), t.elapsed() > 150 * MS && playing(&a) == 0);
+                    println!("  away {:.2} ms, back {:.2} ms, the window follows after {:?}", took.as_secs_f32() * 1000.0, back.as_secs_f32() * 1000.0, a.fx.coming.as_ref().map(|c| c.when - t));
+                    assert_eq!(playing(&a) == 0, none || late, "{effect:?} back");
+                    // Only a picture travelling from the bar needs a head start. Mist must restore immediately.
+                    let travels = matches!(effect, WindowEffect::Drop | WindowEffect::Blind | WindowEffect::Flight | WindowEffect::Funnel);
+                    assert_eq!(a.fx.coming.is_some(), travels && !late, "{effect:?}");
                     if !none {
                         settle(&mut a);
                     }
