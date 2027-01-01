@@ -1554,8 +1554,9 @@ mod tests {
         }
         /// Left, top, right and bottom of what has the colour.
         fn inside(v: &[u32], w: i32) -> (i32, i32, i32, i32) {
-            // Clear as it may be, over nothing: as much red as blue, and no green.
-            let ours = |c: u32| c & 0xff00 == 0 && c >> 16 & 255 == c & 255 && c & 255 > 40;
+            // Clear as it may be, over nothing: as much red as blue, and hardly any green. The frame next to it is grey. A picture
+            // that is a fortieth of a pixel off has a trace of that in its first row, which nobody sees. A whole pixel is all grey.
+            let ours = |c: u32| (c >> 8 & 255) * 16 <= c & 255 && c >> 16 & 255 == c & 255 && c & 255 > 40;
             let hits = v.iter().enumerate().filter(|(_, c)| ours(**c)).map(|(i, _)| (i as i32 % w, i as i32 / w));
             hits.fold((i32::MAX, i32::MAX, 0, 0), |b, (x, y)| (b.0.min(x), b.1.min(y), b.2.max(x + 1), b.3.max(y + 1)))
         }
