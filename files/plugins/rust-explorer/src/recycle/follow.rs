@@ -6,7 +6,8 @@ use std::{collections::HashSet, time::Duration};
 use windows_sys::Win32::UI::{Controls::*, WindowsAndMessaging::{IsIconic, IsWindow, PostMessageW}};
 
 pub(super) const WM_BIN_CHANGED: u32 = WM_APP + 51; // watcher -> UI: a bin folder was written to
-pub(super) const WM_BIN_NEWS: u32 = WM_APP + 52; // worker -> UI: wp = generation, lp = Box<News>
+pub(super) const WM_BIN_NEWS: u32 = WM_APP + 52; // worker -> UI: wp = Box<(generation, News)>
+pub(super) const NEWS: crate::wm::Msg<(u64, News)> = crate::wm::Msg::new(WM_BIN_NEWS);
 
 /// The `$I` files there are now, and the items of those the window did not know.
 pub(super) struct News { there: HashSet<PathBuf>, new: Vec<Item> }
@@ -43,8 +44,7 @@ pub(super) unsafe fn refresh(h: HWND) {
         let found: Vec<Found> = drives().iter().flat_map(|root| collect_root(root, &sid)).collect();
         let there = found.iter().map(|f| f.info.clone()).collect();
         let new = read_items(found.into_iter().filter(|f| !known.contains(&f.info)).collect(), None, false);
-        let p = Box::into_raw(Box::new(News { there, new }));
-        if PostMessageW(hw as HWND, WM_BIN_NEWS, era as usize, p as isize) == 0 { drop(Box::from_raw(p)); }
+        let _ = NEWS.post(hw as isize, (era, News { there, new }));
     });
 }
 

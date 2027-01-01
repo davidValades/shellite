@@ -71,7 +71,7 @@ pub(super) fn tell() -> bool {
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if m == WM_COPYDATA {
-            let c = &*(lp as *const COPYDATASTRUCT);
+            let Some(c) = (lp as *const COPYDATASTRUCT).as_ref() else { return 0 };
             if c.dwData != TOLD || c.lpData.is_null() || LINE.with_borrow(Option::is_some) { return 0; }
             let t: Vec<u16> = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize).as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
             LINE.set(Some(String::from_utf16_lossy(&t).trim_end_matches('\0').split('\u{1}').map(str::to_string).collect()));

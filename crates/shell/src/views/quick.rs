@@ -10,6 +10,16 @@ use std::rc::Rc;
 const W: f32 = 384.0;
 const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
+const DRIVE: f32 = 56.0;
+
+/// The way to them stands in the main panel only while there are any.
+fn drives_height(st: &State) -> f32 {
+    if st.drives.is_empty() {
+        0.0
+    } else {
+        44.0
+    }
+}
 
 fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
@@ -55,9 +65,10 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + drives_height(st) + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
+        Quick::Drives => (PAD * 2.0 + 48.0 + st.drives.len().max(1) as f32 * DRIVE).min(500.0),
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
@@ -88,6 +99,15 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
         }
         Quick::Power => power(ui, a),
+        Quick::Drives => {
+            let mut a = a;
+            head(ui, &mut a, tr("Safely remove"), None);
+            if ui.st.drives.is_empty() {
+                ui.center(tr("Nothing to remove"), a, 13.0, 400, ui.c.dim);
+            } else {
+                ui.out.body = Some((a, ui.st.drives.len() as f32 * DRIVE));
+            }
+        }
     }
 }
 
@@ -224,6 +244,12 @@ fn main(ui: &mut Ui, mut a: Rect) {
                 tray_icon(ui, *i, r.center(38.0, 38.0));
             }
         }
+        a.cut_top(8.0);
+    }
+    if !st.drives.is_empty() {
+        let names = st.drives.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
+        let s = ui.button(a.cut_top(36.0), Some(g::USB), tr("Safely remove"), Kind::Normal, Act::Open(What::Quick(Quick::Drives)));
+        s.tip = Some(names);
         a.cut_top(8.0);
     }
     let mut foot = a.cut_top(36.0);
@@ -431,6 +457,28 @@ pub fn body(ui: &mut Ui, q: Quick) {
             ui.text(tr("Apps"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
             a.cut_top(4.0);
             sessions(ui, a);
+        }
+        Quick::Drives => {
+            for d in &st.drives {
+                let r = a.cut_top(DRIVE).inset(0.0, 3.0);
+                ui.p.fill(r, 13.0, c.card);
+                let mut row = r.inset(12.0, 0.0);
+                ui.glyph(g::USB, row.cut_left(22.0), 16.0, c.text);
+                row.cut_left(10.0);
+                let button = row.cut_right(36.0).center(34.0, 34.0);
+                row.cut_right(8.0);
+                let going = st.removing.contains(&d.id);
+                if !going {
+                    ui.icon_button(button, g::EJECT, &format!("{}: {}", tr("Safely remove"), d.name), Act::RemoveDrive(d.id.clone()));
+                }
+                let below = if going { tr("Removing…").to_string() } else { d.places() };
+                if below.is_empty() {
+                    ui.text(&d.name, row, 13.0, 500, c.text);
+                } else {
+                    ui.text(&d.name, rect(row.x, row.cy() - 18.0, row.w, 18.0), 13.0, 500, c.text);
+                    ui.text(&below, rect(row.x, row.cy() + 1.0, row.w, 16.0), 11.5, 400, c.dim);
+                }
+            }
         }
         Quick::Main if st.mixer => sessions(ui, a),
         _ => {}

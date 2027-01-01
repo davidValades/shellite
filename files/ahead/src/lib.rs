@@ -7,8 +7,10 @@ use windows::{core::{w, PWSTR}, Win32::{
     UI::{Shell::IsUserAnAdmin, WindowsAndMessaging::*},
 }};
 
+pub mod archive;
 pub mod namespace;
 pub mod route;
+pub mod search;
 
 pub const TOLD: usize = 0x5348_4C41;
 
@@ -96,6 +98,8 @@ fn arguments(exe: &Path, target: &Path, how: Open) -> Option<Vec<String>> {
     let path = target.to_str()?;
     // Only the ordinary filesystem and This PC bypass startup's namespace and option handling.
     if !target.is_absolute() && path != "shell:MyComputerFolder" { return None; }
+    // An archive may belong to the view of Windows, which has a window of its own. Only an ordinary start tells.
+    if how != Open::Select && archive::may_need_windows(target) { return None; }
     let mut args = vec![exe.to_str()?.to_owned()];
     match how {
         Open::Folder => args.push(path.to_owned()),
@@ -142,6 +146,9 @@ mod tests {
             assert!(arguments(exe, Path::new(target), Open::Folder).is_none());
         }
         assert!(arguments(exe, Path::new("shell:MyComputerFolder"), Open::Folder).is_some());
+        let archive = Path::new(r"C:\a.7z");
+        assert!(arguments(exe, archive, Open::Folder).is_none() && arguments(exe, archive, Open::Select).is_some());
+        assert!(arguments(exe, Path::new(r"C:\a.zip"), Open::Folder).is_some());
         assert!(encode(&["bad\x01field".to_owned()], "").is_none());
         assert!(encode(&[], "bad\0dir").is_none());
     }

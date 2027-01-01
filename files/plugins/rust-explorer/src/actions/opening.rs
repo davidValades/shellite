@@ -14,7 +14,7 @@ pub(crate) unsafe fn open_row(h: HWND, i: i32, keys: u32) {
     let row = ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| (exact::row_path(&st.dir, &r.name), r.dir)));
     let Some(row) = row else { return };
     if keys & LVKF_ALT != 0 {
-        unsafe { PostMessageW(h, WM_NAV, 3, 0) };
+        unsafe { crate::wm::order(h, WM_NAV, 3, 0) };
         return;
     }
     // with the mouse only the row under it: a click with Ctrl has just changed the selection

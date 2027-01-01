@@ -144,6 +144,8 @@ fn main() {
         if let Some(name) = namespace_target().filter(|s| !is_this_pc_address(s) && !is_network_address(s)) {
             return namespace::run(&name, false, None);
         }
+        // before a window made ahead gets it: that one only shows folders and .zip
+        if let Some(name) = startup::archive_arg() { return namespace::run(&name, false, None); }
     }
     let _desktop_guard = if desktop {
         match claim_desktop_instance() {

@@ -243,6 +243,8 @@ fn shell_open(h: HWND, p: PathBuf) {
     let (on_desk, request) = (desk(), wm::NETWORK_NAV.current());
     std::thread::spawn(move || unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        // Windows would show it in its own Explorer; with another program for archives it is a file like any other
+        if shellite_ahead::archive::needs_windows(&path) { let _ = ahead::open(&path, shellite_ahead::Open::Folder); return; }
         let lnk = open::is_lnk(&path);
         let run_as = lnk && open::link_runas(&path);
         // a normal shortcut to a folder is that folder: Windows would open it in its own Explorer (#2455)

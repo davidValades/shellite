@@ -14,10 +14,14 @@ use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use smooth_platform::util::{data_dir, hwnd, thread, to_local};
 use smooth_platform::Post;
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{
+    AtomicBool, AtomicU64,
+    Ordering::{Relaxed, SeqCst},
+};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -36,7 +40,10 @@ pub enum Msg {
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
+    Usb(os::usb::Event),
     Notes(os::notify::Event),
+    /// The program behind a notification took the answer, or did not. The last one: was it written?
+    Answered(u32, bool, bool),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     /// Latest completed sensor sample, if any.
@@ -63,6 +70,10 @@ pub enum Msg {
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
+    /// What the menu of an app adds from its jump list.
+    Jumps(String, os::jumps::Found),
+    /// Pictures for that, a few at a time.
+    JumpIcons(String, Vec<(String, Pixels)>),
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
@@ -349,6 +360,55 @@ pub fn describe(link: &Link, exe: String) {
         let name = os::wins::describe(&exe);
         link.send(Msg::Name(exe, name));
     });
+}
+/// `open` ends with the menu.
+pub fn jumps(link: &Link, id: String, names: Vec<String>, open: Weak<()>) {
+    let link = link.clone();
+    thread("jump list", move || {
+        let found = os::jumps::read(&names);
+        if !found.groups.is_empty() {
+            show_jumps(&link, id, found, Default::default(), open);
+        }
+    });
+}
+/// Pin something to the jump list of an app or take it off, and show what came of it. `list` is what the pins go by.
+pub fn jump_pin(link: &Link, id: String, names: Vec<String>, (list, what, on): (String, Arc<os::jumps::Jump>, bool), have: HashSet<String>, open: Weak<()>) {
+    let link = link.clone();
+    thread("jump pin", move || {
+        if let Err(e) = os::jumps::pin(&list, &what, on) {
+            eprintln!("cannot change the pins of {id}: {e}");
+        }
+        let mut found = os::jumps::read(&names);
+        // The last pin may have been all there was.
+        found.pins.get_or_insert(list);
+        show_jumps(&link, id, found, have, open);
+    });
+}
+/// The lines first, and then the pictures that are not there yet.
+fn show_jumps(link: &Link, id: String, found: os::jumps::Found, mut have: HashSet<String>, open: Weak<()>) {
+    // More than fit on any screen.
+    const MOST: usize = 48;
+    let items: Vec<_> = found.groups.iter().flat_map(|g| g.items.iter().cloned()).take(MOST).collect();
+    link.send(Msg::Jumps(id.clone(), found));
+    let px = crate::icons::SIZE.load(Relaxed) / 2;
+    let (mut ready, mut since) = (vec![], Instant::now());
+    for j in items {
+        if open.strong_count() == 0 {
+            return;
+        }
+        let key = j.key();
+        if have.insert(key.clone()) {
+            ready.extend(os::jumps::icon(&j, &id, px).map(|p| (key, p)));
+        }
+        // One repaint for many, without waiting for a slow one.
+        if since.elapsed() > Duration::from_millis(30) && !ready.is_empty() {
+            link.send(Msg::JumpIcons(id.clone(), std::mem::take(&mut ready)));
+            since = Instant::now();
+        }
+    }
+    if !ready.is_empty() {
+        link.send(Msg::JumpIcons(id, ready));
+    }
 }
 pub fn recent(link: &Link) {
     let link = link.clone();

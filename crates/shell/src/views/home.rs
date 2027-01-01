@@ -1,5 +1,5 @@
 //! The pill's main panel: music, timer, things kept, the day.
-use super::bar::{greeting, music_color};
+use super::bar::{greeting, music_color, note_buttons, note_row, NOTE_ROW};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
@@ -120,7 +120,8 @@ pub fn draw(ui: &mut Ui) {
             }
         } else {
             let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+            let more = if on == Tab::Notes { st.notes.iter().map(|n| note_height(st, n) - row_height(on)).sum() } else { 0.0 };
+            ui.out.body = Some((list, rows as f32 * row_height(on) + more + extra));
         }
     }
     if h.calendar {
@@ -268,6 +269,10 @@ fn row_height(t: Tab) -> f32 {
         Tab::Notes => 62.0,
     }
 }
+/// Taller with something to press under it.
+fn note_height(st: &State, n: &smooth_platform::notify::Note) -> f32 {
+    row_height(Tab::Notes) + if note_buttons(st, n).is_empty() { 0.0 } else { NOTE_ROW }
+}
 pub fn ago(st: &State, utc: i64) -> String {
     let s = (super::bar::utc(st) - utc).max(0);
     match s {
@@ -334,7 +339,21 @@ pub fn body(ui: &mut Ui) {
         }
         Tab::Notes => {
             for n in &st.notes {
-                let mut r = a.cut_top(h);
+                let mut under = a.cut_top(note_height(st, n));
+                let mut r = under.cut_top(h);
+                if under.h > 0.0 {
+                    let mut under = rect(under.x + 52.0, under.y, under.w - 60.0, 32.0);
+                    match n.answer.reply.as_ref().filter(|_| st.reply == Some(n.id)) {
+                        Some(reply) => {
+                            let send = if reply.label.is_empty() { tr("Send") } else { &reply.label };
+                            let kind = if st.answering.contains(&n.id) { Kind::Quiet } else { Kind::Primary };
+                            ui.button(under.cut_right(104.0), None, send, kind, Act::Submit(Field::Reply));
+                            under.cut_right(8.0);
+                            ui.field(under, Field::Reply, if reply.hint.is_empty() { tr("Reply") } else { &reply.hint }, None, 13.0);
+                        }
+                        None => note_row(ui, n, under),
+                    }
+                }
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
                 ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
                 r.cut_left(8.0);

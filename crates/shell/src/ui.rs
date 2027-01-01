@@ -94,6 +94,8 @@ pub mod g {
     pub const TODO: char = '\u{E9D5}';
     pub const STASH: char = '\u{F0E3}';
     pub const BOLT: char = '\u{E945}';
+    pub const EJECT: char = '\u{F847}';
+    pub const USB: char = '\u{E88E}';
     pub const SCREEN: char = '\u{E7F4}';
     pub const PLACE: char = '\u{E707}';
     pub const CAST: char = '\u{EC15}';

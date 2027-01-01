@@ -152,6 +152,14 @@ mod tests {
         }
     }
     #[test]
+    fn a_search_is_a_place_of_its_own() {
+        for link in ["search-ms:query=a b&crumb=location:C%3A%5CFotos%2C%20Jos%C3%A9", "SEARCH:query=x"] {
+            assert!(location(link));
+            assert_eq!(command("explorer.exe", link), Some(Route::Folder(link.into())));
+        }
+        assert!(!location("research:x") && !location("search") && !location("https://search-ms:1"));
+    }
+    #[test]
     fn preserve_application_activation_and_other_commands() {
         for args in ["/factory,{abc} -Embedding", "/select,", "ms-settings:", "https://example.com", r"shell:AppsFolder\Vendor!App", r#""C:\a" "D:\b""#, "--desktop"] {
             assert_eq!(command("explorer.exe",args), None, "{args}");

@@ -10,7 +10,7 @@
 
 <p align="center">Development preview · 25 seconds · <a href="docs/images/dark.jpg">Still image</a> · <a href="docs/demo/README.md">How it was made</a></p>
 
-> **State: 0.3.8, an experiment.** It is one person's daily computer so far. Expect rough edges.
+> **State: 0.3.9, an experiment.** It is one person's daily computer so far. Expect rough edges.
 > It starts next to Explorer. Doing without Explorer is a switch, and it is off.
 > The programs are not signed yet ([code signing policy](docs/CODE-SIGNING.md)). Windows Defender has stopped one while it took the place of Explorer.
 

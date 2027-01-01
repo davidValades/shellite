@@ -277,7 +277,7 @@ impl App {
             // Nothing else has changed, so there is no need to look at everything.
             self.aside();
             for s in &mut self.screens {
-                if s.haul(&self.st, self.motion, Some(&c), 0).is_err() {
+                if s.haul(&self.st, self.motion, Some(&c), None, 0).is_err() {
                     self.dirty |= topic::VIEW;
                 }
             }
@@ -1060,6 +1060,11 @@ impl App {
                         self.dirty |= topic::EDIT;
                         self.edited(f);
                     }
+                    Some(Field::Reply) => {
+                        self.set_field(None);
+                        self.st.reply = None;
+                        self.dirty |= topic::VIEW;
+                    }
                     Some(Field::WifiPassword) => {
                         self.set_field(None);
                         self.forget_password();
@@ -1070,8 +1075,8 @@ impl App {
                 return;
             }
             _ if self.clips_key(k, ctrl) => return,
-            VK_TAB => return self.step(if shift { -1 } else { 1 }),
-            VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
+            VK_TAB => return self.step(if shift { -1 } else { 1 }, false),
+            VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }, true),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
                 let n = self.st.results.len().min(crate::views::start::ROWS);
                 if n > 0 {
@@ -1132,8 +1137,8 @@ impl App {
         let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
         Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar))?))
     }
-    /// Move the focus along the reading order.
-    fn step(&mut self, by: isize) {
+    /// Move the focus along the reading order. `lines`: past the pins at the end of the lines of a menu.
+    fn step(&mut self, by: isize, lines: bool) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
         let all = s.page.order();
@@ -1141,7 +1146,7 @@ impl App {
             return;
         }
         let now = self.focus.filter(|f| f.1 == slot).and_then(|f| all.iter().position(|p| *p == f.2));
-        let next = match now {
+        let mut next = match now {
             Some(i) => (i as isize + by).rem_euclid(all.len() as isize) as usize,
             None if by < 0 => all.len() - 1,
             // From a field to what comes after it.
@@ -1150,6 +1155,13 @@ impl App {
                 field.map_or(0, |i| (i + 1) % all.len())
             }
         };
+        let past = |p: Place| lines && s.page.spot(p).is_some_and(|s| matches!(s.act, Act::JumpPin(..)));
+        for _ in 0..all.len() {
+            if !past(all[next]) {
+                break;
+            }
+            next = (next as isize + by).rem_euclid(all.len() as isize) as usize;
+        }
         self.focus_on(n, slot, all[next]);
     }
     /// Move the focus to the nearest place in a direction.
@@ -1161,7 +1173,7 @@ impl App {
             Some(r) => r,
             None => match self.st.field.and_then(|f| s.page.edit(f)) {
                 Some((r, _)) => r,
-                None => return self.step(1),
+                None => return self.step(1, false),
             },
         };
         let best = all
@@ -1329,7 +1341,7 @@ impl App {
             Key::Snap(a) => {
                 let h = wins::foreground();
                 if self.st.wins.iter().any(|w| w.hwnd == h) {
-                    wins::snap(h, a);
+                    smooth_platform::tiles::snap(h, a);
                 }
             }
             Key::Desktop => self.show_desktop(),

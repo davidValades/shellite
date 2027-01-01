@@ -58,7 +58,7 @@ La documentación describe el estado técnico y las pruebas; las sub-issues son 
 | Decisiones | `crates/core/src/session.rs` | Reglas de reinicio, líneas de comando, iconos visibles y medidas, con pruebas unitarias |
 | Carpetas que abren otros programas | `crates/platform/src/folders.rs` | Asocia las carpetas a `shellite-files.exe` mientras dura la sesión. Si aun así aparece una ventana de Explorer, la cierra y abre la misma carpeta con `shellite-files.exe` |
 | Teclas | `crates/platform/src/keys.rs` | `Win` con `E`, `R`, `D`, `I`, `X`, `P`, `Tab`, `Mayús+S`, flechas y `Mayús` con flechas, solo sin Explorer |
-| Bandeja | `crates/platform/src/tray.rs` | Ofrece la ventana de tareas que buscan los programas que usan `ITaskbarList` |
+| Bandeja | `crates/platform/src/tray.rs` | Ofrece la ventana de tareas que buscan los programas que usan `ITaskbarList`. Muestra su progreso e insignias en la barra y sus botones en la vista previa |
 | Comprobación | `crates/platform/examples/isolated.rs` | Ejecuta el modo en un escritorio Win32 aislado, sin afectar a la sesión |
 
 ## Iniciar sesión sin Explorer
@@ -168,7 +168,9 @@ Las dos vistas de iconos usan esa copia solo si `desktop.json` no tiene una disp
 
 ### Cuándo se sigue usando Explorer
 
-Con Shellite como escritorio, las carpetas se abren en Shellite Files. También los accesos directos a carpetas, las órdenes `explorer.exe` con una ubicación o `/select`, «Abrir en ventana nueva», «Abrir ubicación del archivo» y los `.zip` cuando Windows los tiene asociados a sus carpetas comprimidas. Si otro programa abre los `.zip`, se respeta.
+Con Shellite como escritorio, las carpetas se abren en Shellite Files. También los accesos directos a carpetas, las órdenes `explorer.exe` con una ubicación o `/select`, «Abrir en ventana nueva», «Abrir ubicación del archivo» y los `.zip` cuando Windows los tiene asociados a sus carpetas comprimidas.
+
+Lo mismo vale para `.7z`, `.rar`, `.tar`, `.gz`, `.bz2`, `.xz`, `.zst`, `.cab`, las búsquedas guardadas y los enlaces `search-ms:` y `search:`. Se ven en una ventana de Shellite Files con la vista de Windows. Si has elegido otro programa para un tipo de archivo, se abre con ese programa. Si hay varios y no has elegido ninguno, Windows pregunta. Mientras dura la sesión, Shellite atiende estos tipos solo si iban a Explorer, y los devuelve al salir.
 
 - Si falta `shellite-files.exe`, se usa Explorer.
 - Si está pero no arranca o termina con un error en los primeros cinco segundos, Shellite avisa una vez por intento y no abre Explorer. No detecta un proceso que se queda bloqueado sin mostrar su ventana.
@@ -181,7 +183,8 @@ Con Shellite como escritorio, las carpetas se abren en Shellite Files. También 
 - Vuelta tras un cierre forzado y salida ordenada.
 - Fondo extendido en dos pantallas y los mismos 13 iconos que muestra Explorer.
 - Un programa WPF con progreso en la barra de tareas funciona.
-- Acople a la mitad izquierda y derecha, maximizar, restaurar y minimizar.
+- Acople a mitades y cuartos con `Win` y las flechas, maximizar, restaurar y minimizar, también con una ventana que no admite un tamaño tan pequeño.
+- Acople al soltar una ventana en un borde o una esquina, con un puntero simulado.
 - La disposición de iconos guardada en el registro no cambia.
 - Un icono movido conserva su sitio tras un cierre forzado.
 - Abrir un acceso directo a una carpeta, Este equipo y la papelera muestra las ventanas de `shellite-files.exe`.
@@ -206,6 +209,9 @@ En la sesión real, con el valor `Shell` puesto y Explorer cerrado a mano: arran
 
 ## Sin comprobar
 
+- Progreso, insignias y botones de vista previa con programas reales. La prueba usa un programa propio en un escritorio privado.
+- Abrir un `.7z` o un enlace `search-ms:` desde un navegador en la sesión real, con Shellite como escritorio.
+- El aviso al conectar un dispositivo USB y «Quitar con seguridad» con dispositivos reales. Las pruebas usan datos simulados y no expulsan nada.
 - Mayús al iniciar sesión.
 
 - Juegos, en especial los que llevan antitrampas.
@@ -222,6 +228,7 @@ En la sesión real, con el valor `Shell` puesto y Explorer cerrado a mano: arran
 - Faltan `Win+.` y `Win+;` (panel de emojis) y `Win+Mayús+M`: los registra `explorer.exe`, que no está en marcha. `Win+M` ya lo atiende Shellite; queda por probar en una sesión real.
 - La selección de carpetas conserva el diálogo de Windows.
 - Comprobar en un inicio real que los iconos copiados de Explorer quedan en su sitio. La lectura desde Explorer ya se ha comprobado.
+- Probar en una sesión real el arrastre de ventanas a bordes y esquinas, y los cuartos entre pantallas con escalas distintas.
 - Probar [Win+Tab](escritorios-virtuales.md) en una sesión real con varias pantallas, con especial atención al foco, las miniaturas y el arrastre entre escritorios.
 - Medir en la misma máquina el coste de los dos procesos del selector, la latencia hasta ver el contenido y la actividad de disco en reposo. Repetir con el selector desactivado y con varias ventanas.
 - Verificar inicio directo, actualizaciones interrumpidas y vuelta de emergencia sin duplicar los programas de inicio. Contrastar el registro con los resultados de la sesión real.

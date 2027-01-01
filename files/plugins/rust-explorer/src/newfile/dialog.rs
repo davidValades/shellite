@@ -112,7 +112,7 @@ unsafe fn dlg_submit() {
 pub(super) unsafe extern "system" fn dlg_edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, id: usize, _data: usize) -> LRESULT {
     match m {
         WM_KEYDOWN if matches!(wp as u16, VK_RETURN | VK_ESCAPE | VK_TAB) => {
-            SendMessageW(GetParent(h), WM_DLG_KEY, wp, id as isize);
+            crate::wm::order_now(GetParent(h), WM_DLG_KEY, wp, id as isize);
             return 0;
         }
         WM_CHAR if wp == 9 || wp == 13 || wp == 27 => return 0, // no beep; the parent handles the key
@@ -138,7 +138,7 @@ unsafe extern "system" fn dlg_proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> 
             if had { InvalidateRect(hw, ptr::null(), 0); }
             0
         }
-        WM_DLG_KEY => {
+        WM_DLG_KEY if crate::wm::ordered(hw, msg, wp, lp) => {
             match wp as u16 {
                 VK_RETURN => dlg_submit(),
                 VK_ESCAPE => DLG.with_borrow_mut(|d| if let Some(d) = d { d.done = true; }),

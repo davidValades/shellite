@@ -94,9 +94,18 @@ appointment for what comes next (`Tick::Effects`) and none when nothing plays.
 A minimised window has to stay hidden until its picture is there, or both would be seen. It is brought back after about 205 ms, and
 after 394 ms with the funnel. Any other action on a window brings it back at once.
 
+Somebody may go to another window in that time, and then that one keeps the keyboard. A change of the window in front does not say so:
+Windows makes one by itself when the one in front closes. `Coming::look` wants a click on that very window or the Tab key as well.
+
+Both states are marked on the window itself (`platform::still`), with the process that did it. When that process is gone, the guard, the
+supervisor or the next start undoes them. Marks of a copy that still runs are left alone. A window that takes no mark, such as one of
+a program that runs as administrator, keeps the movement of Windows.
+
 The whole of it runs in a test that starts the shell on a private desktop. It needs an empty folder:
 `SMOOTH_HOME=<folder> cargo test -p smooth-shell every_effect -- --ignored`.
 `measure_shell` in the examples of `platform` compares what builds and settings cost at rest.
+It names the thread behind every read and write. Now and then there are some: 23 reads of 90 KB in all by `notifications`, each time
+Windows has written to its own list of them (`notify::listed`). That happens with and without effects.
 
 ## Painting
 
@@ -233,6 +242,19 @@ Windows keeps it on its screen otherwise. Everything is posted, never sent, so a
 
 The live picture is moved, not registered again, or it would blink with every step of the mouse.
 
+## Halves and quarters
+
+Without Explorer, Win and the arrows are ours. `core/tiles.rs` has the rules: from a half to a quarter and back, over the edge to the screen
+beside it, up to maximised and down to minimised. Where a window is now is read from its place, not remembered, so it does not matter who put it
+there. Remembered is the size it had before, to give it back.
+
+`platform/tiles.rs` places it like any other window, by a request it may take its time for. A few looks follow, 30 ms apart and at most 12: a window that
+changed its size on its way to a screen with another scale is put right, and one that cannot be that small is moved in until all of it is on the screen.
+
+Windows reports when somebody begins and ends to move a window. In between, and only then, a timer looks at the pointer every 30 ms. An edge
+shows the outline of the place, the first and the last sixth of a side count as corners, and letting go puts the window there. If Windows turns out to have
+done that by itself, the outline is left to Windows from then on. Its own settings for snapping are respected.
+
 ## Notification-area icons
 
 Programs send their icons to the window of class `Shell_TrayWnd`. Smooth has one of the same name in front of Explorer's, reads each request, and
@@ -244,6 +266,44 @@ Nothing is looked at periodically (`tray/watch.rs`). Windows reports when a proc
 window with an icon or a place at the edge is gone, and when a taskbar appears, and each report leads to one look. Listening is limited to
 those threads and processes. A timer runs only while something is unfinished: a new taskbar of Explorer that has no list of tasks yet, programs
 that may still bring their icon back, or a window that takes its time to close. It gives up after 15 looks, until there is news.
+
+### What other programs send
+
+Any program can send any number to our windows, so a message is never believed. What it points to is copied through
+`foreign::peek`, where Windows does the reading and only says no. Shared memory goes through `foreign::Shared`: `SHLockShared` takes
+every number that is no atom for an address of ours and reads there, which ended the whole shell. An address is good only for a
+block that this process made itself. In the file manager a payload is unboxed only if `Msg::post` really sent it (`wm.rs`).
+`tray::quiet` has a second process that sends all kinds of nonsense, with and without Explorer.
+
+Orders inside of the file manager, such as deleting what is selected or opening a console, travel as plain numbers. `wm::order` notes each one it sends and
+the window obeys only what `wm::ordered` finds there. Back, forward, up and the list of projects are open to everybody, because they only change what is shown and
+the measurements use them. Windows itself keeps programs without its rights from sending anything to a file manager that runs as administrator.
+Among equals a program can still pretend to be the keyboard or the mouse; nothing in a window can tell those apart.
+
+Notices of the shell between programs (`SHChangeNotify`) go through one relay window for the whole desktop, which belongs to the program that owns the desktop
+window: Explorer, or `ShellAppRuntime.exe` under Shellite. The file manager needs them for pictures OneDrive finishes later (`sh/later.rs`). A relay that starts
+again forgets its listeners, so every listing registers anew. Folder contents do not depend on it; those are watched through the file system.
+
+## What programs put on their buttons
+
+Without Explorer the list of tasks is ours (`tray/tasks.rs`). `ITaskbarList3` sends it progress, a small picture with a text, and buttons for the
+preview. The messages are not documented by Microsoft; they were read off by calling every method on a private desktop, and a check does so again
+with a real program. Each window is told `TaskbarButtonCreated` when it appears, because many programs wait for that. Progress is only passed on
+when the percentage changes, and work without a measure is a still line, so nothing moves on the bar for it. For several windows of one app
+an error comes first, then a pause, then the one with most left to do. An app that Shellite already shows player keys for keeps those instead of its own.
+
+Shared memory between processes is named by an atom. Any other number is refused: Windows would read it as an address and crash.
+Next to Explorer its own list gets all this, and the bar shows none of it.
+
+## Removable drives
+
+One thread (`platform/src/usb.rs`) sleeps until Windows reports that a USB device, a disk or a volume came or went
+(`CM_Register_Notification`). Only then are the drives listed, after a short pause, because one stick is reported several times. Nothing is
+looked at periodically and nothing is read from the drives themselves. `core/src/usb.rs` decides what is one drive, leaves out the disk of
+Windows and gives each device one message.
+
+“Safely remove” asks Windows once with `CM_Request_Device_EjectW`. A program with a file open there may object, and then the drive stays and the
+message says that it is in use. Nothing is forced or closed. A run with `SMOOTH_TEST` set never sends the request.
 
 ## Limits and faces
 
@@ -265,6 +325,35 @@ is shown instead.
 
 The same text can say where a click leads. An address that anybody can open is opened; what only the sender understands is not guessed at, and the app
 comes forward instead. A message never puts a window away, as a click on the icon does.
+
+Its buttons and its field for an answer are in there too. Windows has no call to press them for somebody else, but it documents what it does itself:
+`INotificationActivationCallback`, an interface of a class that each program declares, in the registry, on its shortcut in the Start menu or in the
+description of its package. Any program of the same user may ask for that class, so `platform/activator.rs` does, starts the program if need be and hands
+it the words. Only classes that run as a program of their own are asked for; nothing is loaded into Smooth. The search happens once for each sender, on the
+thread for notifications. Without such a class only buttons that open an address are shown and the rest is done in the app. Choices from a list are not shown, and
+neither are the buttons that would send one. A notification stays until its program has taken the answer, and so does a text that nobody took.
+
+Balloons of the notification area are older and need none of that: the program hears through its icon that one was shown, clicked or is over.
+Next to Explorer the first and the last come from there.
+
+## Jump lists
+
+The menu of an app opens at once. A thread then reads the two files Windows keeps for that app (`core/jumps.rs`), and what it finds
+is added on the far side of the menu, so no line moves away from under the pointer. Nothing is read before a menu asks for it, nothing is watched, and
+the list is forgotten when the menu closes. Reading takes a few milliseconds, or some 50 for the list of Explorer.
+
+The files are named after a checksum of the id of the app. A program without an id goes by its path, in which Windows writes the well-known folders
+as ids. A document opens in the app whose list it is from, if that app has told Windows that it opens such files, and otherwise in the usual one. A task is
+started the way its shortcut says. Those of Store apps have a made-up path, so there the app is activated with what the task has to tell it.
+
+The same thread then loads the pictures (`platform/jumps/icons.rs`), and until one arrives its line has a symbol in the same place. Files on other computers get
+the picture of their kind, because asking a computer that is off would hold up the rest. At most 48 are kept, they go when the menu
+closes, and the thread stops with it.
+
+The pin at the end of a line changes the list of Windows itself, and the menu stays open and shows what came of it. Windows does the
+writing, through the class its own taskbar uses (`platform/jumps/pins.rs`). That class is not documented and its id changes between versions, so
+where it is missing there are no pins to press. A list that cannot be read is never handed to it, and one that comes back damaged or
+without what was in it is put back as it was. The tests give Windows a profile of its own, so no real list is written.
 
 ## Uninstalling
 

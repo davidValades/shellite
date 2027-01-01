@@ -270,16 +270,6 @@ pub fn beside(screens: &[Rect], now: usize, right: bool) -> Option<usize> {
     (n > 1).then(|| order[(i + if right { 1 } else { n - 1 }) % n])
 }
 
-/// The left or the right half of it.
-pub fn half(work: Rect, left: bool) -> Rect {
-    let w = (work.w / 2.0).floor();
-    if left {
-        crate::rect(work.x, work.y, w, work.h)
-    } else {
-        crate::rect(work.x + w, work.y, work.w - w, work.h)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,11 +466,6 @@ if (!(NeedsRescue)) {{ throw 'folder' }}"#,
         let s = [rect(0.0, 0.0, 2560.0, 1440.0), rect(2560.0, -197.0, 1080.0, 1920.0), rect(-800.0, 0.0, 800.0, 600.0)];
         assert_eq!([beside(&s, 0, true), beside(&s, 0, false), beside(&s, 1, true), beside(&s, 2, false)], [Some(1), Some(2), Some(2), Some(1)]);
         assert_eq!((beside(&s[..1], 0, true), beside(&s, 9, true)), (None, None));
-    }
-    #[test]
-    fn halves_leave_no_gap() {
-        let (l, r) = (half(rect(-5.0, 3.0, 1081.0, 700.0), true), half(rect(-5.0, 3.0, 1081.0, 700.0), false));
-        assert_eq!((l.right(), l.w + r.w, r.right(), l.h, r.h), (r.x, 1081.0, 1076.0, 700.0, 700.0));
     }
     #[test]
     fn room_for_the_bar() {

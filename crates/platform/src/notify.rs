@@ -2,12 +2,12 @@
 use crate::sqlite::{stamp as file_stamp, Db};
 use crate::Post;
 use smooth_core::looks::{Listed, Looks, NotificationPoll};
-use smooth_core::toast::{face, lines, link, Face};
-use std::collections::HashSet;
+use smooth_core::toast::{answer, face, lines, link, Answer, Face};
+use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::*;
 use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
@@ -24,6 +24,8 @@ pub struct Note {
     pub face: Option<Face>,
     /// Where a click leads, when the notification says so itself.
     pub link: Option<String>,
+    /// What else can be done with it.
+    pub answer: Answer,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -66,11 +68,36 @@ fn listed(db: &Db) -> Option<Vec<Vec<String>>> {
     db.rows(ALL, (crate::util::now() + 11_644_473_600) * 10_000_000)
 }
 
+/// The classes that take answers, by sender. Looking for one goes through the Start menu, so even that there is none is
+/// remembered, for as long as it takes to install or update a program.
+#[derive(Default)]
+struct Takers(HashMap<String, (Option<u128>, Instant)>);
+impl Takers {
+    fn of(&mut self, aumid: &str, find: impl FnOnce(&str) -> Option<u128>) -> Option<u128> {
+        if let Some((class, _)) = self.0.get(aumid).filter(|(class, since)| class.is_some() || since.elapsed() < Duration::from_secs(600)) {
+            return *class;
+        }
+        let class = find(aumid);
+        self.0.insert(aumid.into(), (class, Instant::now()));
+        class
+    }
+    /// What can really be done with a notification of this sender.
+    fn check(&mut self, aumid: &str, a: Answer) -> Answer {
+        if !a.needs_program() {
+            return a;
+        }
+        match self.of(aumid, crate::activator::find) {
+            Some(activator) => Answer { activator, ..a },
+            None => a.without_program(),
+        }
+    }
+}
+
 /// Read them from the list that Windows itself keeps. The official way to the words of a notification brings
 /// some builds of Windows 11 down, along with whoever asked, as soon as there are three of them. It also leaves
 /// out the pictures. `None` when the list cannot be read or looks different than expected. `known` are those
 /// from the last time.
-fn read(ids: &[u32], known: &[Note]) -> Option<Vec<Note>> {
+fn read(ids: &[u32], known: &[Note], takers: &mut Takers) -> Option<Vec<Note>> {
     const ONE: &CStr = c"SELECT n.Payload, h.PrimaryId, n.ArrivalTime FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Id = ?1 ORDER BY n.ArrivalTime DESC LIMIT 1";
     let db = Db::open(&database()?)?;
     let mut out = vec![];
@@ -78,6 +105,7 @@ fn read(ids: &[u32], known: &[Note]) -> Option<Vec<Note>> {
         let Some([xml, sender, at]) = db.rows(ONE, *id as i64)?.pop().and_then(|r| <[String; 3]>::try_from(r).ok()) else { continue };
         let mut lines = lines(&xml);
         let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
+        let answer = takers.check(&sender, answer(&xml));
         out.push(Note {
             id: *id,
             app: known.iter().find(|n| n.aumid == sender).map_or_else(|| crate::apps::sender_name(&sender), |n| n.app.clone()),
@@ -87,6 +115,7 @@ fn read(ids: &[u32], known: &[Note]) -> Option<Vec<Note>> {
             at: at.parse::<i64>().unwrap_or(0) / 10_000_000 - 11_644_473_600,
             face: face(&xml),
             link: link(&xml),
+            answer,
         });
     }
     Some(out)
@@ -114,6 +143,7 @@ fn ask(n: &UserNotification) -> Result<Note> {
         at: n.CreationTime()?.UniversalTime / 10_000_000 - 11_644_473_600,
         face: None,
         link: None,
+        answer: Answer::default(),
     })
 }
 
@@ -150,6 +180,7 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         let mut turn = TURN;
         let mut fallback = NotificationPoll::default();
         let mut listener_only = false;
+        let mut takers = Takers::default();
         loop {
             // Every notification there is costs several calls into another process, so ask first whether
             // anything was written, and then whether it was one of them.
@@ -211,7 +242,7 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 continue;
             }
             fallback.reset();
-            let mut now = match read(&ids, &last) {
+            let mut now = match read(&ids, &last, &mut takers) {
                 Some(v) => v,
                 None if !listener_only && late < 5 => {
                     late += 1;
@@ -268,6 +299,15 @@ mod tests {
             )
             .is_some());
         assert_eq!(listed(&db).unwrap(), [["1", "5"], ["2", "6"], ["6", "10"]]);
+    }
+
+    #[test]
+    fn a_sender_is_looked_up_once() {
+        let mut t = Takers::default();
+        assert_eq!(t.of("a", |_| Some(5)), Some(5));
+        assert_eq!(t.of("a", |_| panic!("known already")), Some(5));
+        assert_eq!(t.of("b", |_| None), None);
+        assert_eq!(t.of("b", |_| panic!("known not to be there")), None);
     }
 
     #[test]

@@ -4,9 +4,15 @@
 //!
 //! Every run has an empty folder for its settings, with nothing in it that reads the clipboard or goes to the network.
 //! With an effect, windows open and close as well before the quiet part, to see whether anything of it stays behind.
-use std::time::{Duration, Instant};
+//!
+//! A line of its own for every moment with reads or writes says how many, how much, and which threads of Shellite were at work.
+//! It also says when Windows wrote to its list of notifications, which every program on this computer shares: Shellite reads the
+//! ones that are there again then.
+use std::collections::HashMap;
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::StationsAndDesktops::*;
 use windows::Win32::System::Threading::*;
@@ -21,7 +27,9 @@ struct Cost {
     mcycles: f64,
     private_mib: f64,
     handles: u32,
-    io: u64,
+    io: Io,
+    /// How busy the whole computer was, in percent.
+    load: f64,
 }
 fn time(f: FILETIME) -> u64 {
     (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64
@@ -32,15 +40,106 @@ fn cpu(p: HANDLE) -> f64 {
     (time(k) + time(u)) as f64 / 1e4
 }
 windows::core::link!("kernel32.dll" "system" fn QueryProcessCycleTime(p: HANDLE, cycles: *mut u64) -> BOOL);
+windows::core::link!("kernel32.dll" "system" fn QueryThreadCycleTime(t: HANDLE, cycles: *mut u64) -> BOOL);
 fn cycles(p: HANDLE) -> f64 {
     let mut c = 0;
     unsafe { QueryProcessCycleTime(p, &mut c).unwrap() };
     c as f64 / 1e6
 }
-fn io(p: HANDLE) -> u64 {
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Io {
+    reads: u64,
+    read: u64,
+    writes: u64,
+    written: u64,
+}
+impl Io {
+    fn since(self, b: Io) -> Io {
+        Io { reads: self.reads - b.reads, read: self.read - b.read, writes: self.writes - b.writes, written: self.written - b.written }
+    }
+}
+impl std::fmt::Display for Io {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} reads ({} bytes), {} writes ({} bytes)", self.reads, self.read, self.writes, self.written)
+    }
+}
+fn io(p: HANDLE) -> Io {
     let mut c = IO_COUNTERS::default();
     unsafe { GetProcessIoCounters(p, &mut c).unwrap() };
-    c.ReadOperationCount + c.WriteOperationCount
+    Io { reads: c.ReadOperationCount, read: c.ReadTransferCount, writes: c.WriteOperationCount, written: c.WriteTransferCount }
+}
+/// Idle, and all of it, in time of all processors together.
+fn system() -> (u64, u64) {
+    let (mut i, mut k, mut u) = Default::default();
+    unsafe { GetSystemTimes(Some(&mut i), Some(&mut k), Some(&mut u)).unwrap() };
+    // The time of the kernel includes the idle one.
+    (time(i), time(k) + time(u))
+}
+fn load(a: (u64, u64), b: (u64, u64)) -> f64 {
+    100.0 - 100.0 * (b.0 - a.0) as f64 / (b.1 - a.1).max(1) as f64
+}
+/// The threads of a process by number: what they are called, and what they have used so far.
+fn threads(pid: u32) -> HashMap<u32, (String, u64)> {
+    let mut all = HashMap::new();
+    unsafe {
+        let list = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).unwrap());
+        let mut e = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+        let mut more = Thread32First(*list, &mut e).is_ok();
+        while more {
+            if e.th32OwnerProcessID == pid {
+                if let Ok(t) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, e.th32ThreadID) {
+                    let t = Owned::new(t);
+                    let name = GetThreadDescription(*t).map(|n| {
+                        let text = n.to_string().unwrap_or_default();
+                        LocalFree(Some(HLOCAL(n.0 as _)));
+                        text
+                    });
+                    let mut used = 0;
+                    let _ = QueryThreadCycleTime(*t, &mut used);
+                    all.insert(e.th32ThreadID, (name.unwrap_or_default(), used));
+                }
+            }
+            more = Thread32Next(*list, &mut e).is_ok();
+        }
+    }
+    all
+}
+/// Changes whenever Windows writes to its list of notifications. Asking for it reads nothing.
+fn listed() -> [Option<(u64, SystemTime)>; 2] {
+    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join(r"Microsoft\Windows\Notifications");
+    ["wpndatabase.db", "wpndatabase.db-wal"].map(|f| std::fs::metadata(dir.join(f)).ok().and_then(|m| Some((m.len(), m.modified().ok()?))))
+}
+/// Wait, and note every moment in which something is read or written.
+fn quiet(p: HANDLE, pid: u32) -> Vec<String> {
+    let (start, mut moments) = (Instant::now(), vec![]);
+    let (mut last, mut known, mut seen) = (io(p), threads(pid), Instant::now());
+    let (mut list, mut looked) = (listed(), Instant::now());
+    while start.elapsed() < QUIET {
+        pump(Duration::from_millis(5));
+        let now = io(p);
+        if looked.elapsed() > Duration::from_millis(50) {
+            looked = Instant::now();
+            let now = listed();
+            if std::mem::replace(&mut list, now) != now {
+                moments.push(format!("after {:.2} s: Windows wrote to its list of notifications", start.elapsed().as_secs_f32()));
+            }
+        }
+        if now != last {
+            let current = threads(pid);
+            let mut busy: Vec<_> = current
+                .iter()
+                .map(|(id, (name, used))| (used - known.get(id).map_or(0, |k| k.1.min(*used)), if name.is_empty() { format!("thread {id}") } else { name.clone() }))
+                .filter(|b| b.0 > 0)
+                .collect();
+            busy.sort_by_key(|b| std::cmp::Reverse(b.0));
+            let who: Vec<_> = busy.into_iter().take(4).map(|b| format!("{} ({:.1} million cycles)", b.1, b.0 as f64 / 1e6)).collect();
+            moments.push(format!("after {:.2} s: {}; at work: {}", start.elapsed().as_secs_f32(), now.since(last), who.join(", ")));
+            (last, known, seen) = (now, current, Instant::now());
+        } else if seen.elapsed() > Duration::from_millis(250) {
+            (known, seen) = (threads(pid), Instant::now());
+        }
+    }
+    moments
 }
 fn pump(time: Duration) {
     let since = Instant::now();
@@ -76,12 +175,17 @@ fn run(desk: &str, exe: &str, effect: Option<&str>) -> Cost {
         }
         pump(Duration::from_secs(6));
         let (c, y, i) = (cpu(pi.hProcess), cycles(pi.hProcess), io(pi.hProcess));
-        pump(QUIET);
+        let busy = system();
+        let moments = quiet(pi.hProcess, pi.dwProcessId);
+        let load = load(busy, system());
+        for m in moments {
+            println!("  {m}");
+        }
         let mut m = PROCESS_MEMORY_COUNTERS_EX::default();
         GetProcessMemoryInfo(pi.hProcess, &mut m as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32).unwrap();
         let mut handles = 0;
         GetProcessHandleCount(pi.hProcess, &mut handles).unwrap();
-        let out = Cost { cpu_ms: cpu(pi.hProcess) - c, mcycles: cycles(pi.hProcess) - y, private_mib: m.PrivateUsage as f64 / 1048576.0, handles, io: io(pi.hProcess) - i };
+        let out = Cost { cpu_ms: cpu(pi.hProcess) - c, mcycles: cycles(pi.hProcess) - y, private_mib: m.PrivateUsage as f64 / 1048576.0, handles, io: io(pi.hProcess).since(i), load };
         let _ = TerminateProcess(pi.hProcess, 0);
         WaitForSingleObject(pi.hProcess, 5000);
         let _ = (CloseHandle(pi.hProcess), CloseHandle(pi.hThread));
@@ -114,7 +218,10 @@ fn main() {
     for _ in 0..rounds {
         for (w, list) in what.iter().zip(&mut all) {
             let c = run(&name, w.1, w.2);
-            println!("{:<12} cpu {:6.1} ms and {:6.1} million cycles in 12 s, private {:6.2} MiB, handles {}, reads and writes {}", w.0, c.cpu_ms, c.mcycles, c.private_mib, c.handles, c.io);
+            println!(
+                "{:<12} cpu {:6.1} ms and {:6.1} million cycles in 12 s, private {:6.2} MiB, handles {}, {}, computer {:.0} % busy",
+                w.0, c.cpu_ms, c.mcycles, c.private_mib, c.handles, c.io, c.load
+            );
             list.push(c);
         }
     }
@@ -122,13 +229,16 @@ fn main() {
     for (w, list) in what.iter().zip(&all) {
         let m = |f: fn(&Cost) -> f64| median(list.iter().map(f).collect());
         println!(
-            "{:<12} cpu {:6.1} ms, {:6.1} million cycles, private {:6.2} MiB, handles {:.0}, reads and writes {:.0}",
+            "{:<12} cpu {:6.1} ms, {:6.1} million cycles, private {:6.2} MiB, handles {:.0}, reads {:.0}, writes {:.0}, rounds with any {} of {}",
             w.0,
             m(|c| c.cpu_ms),
             m(|c| c.mcycles),
             m(|c| c.private_mib),
             m(|c| c.handles as f64),
-            m(|c| c.io as f64)
+            m(|c| c.io.reads as f64),
+            m(|c| c.io.writes as f64),
+            list.iter().filter(|c| c.io != Io::default()).count(),
+            list.len()
         );
     }
 }

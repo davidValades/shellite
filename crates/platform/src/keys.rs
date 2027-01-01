@@ -1,7 +1,7 @@
 //! The keys the shell answers instead of Windows. The hook has a thread to itself: whatever the
 //! rest of the program does, typing stays immediate.
-use crate::wins::Arrow;
 use crate::Post;
+use smooth_core::tiles::Arrow;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
@@ -46,7 +46,7 @@ pub enum Key {
     /// Win+Shift+S.
     Snip,
     /// Win and an arrow.
-    Snap(crate::wins::Arrow),
+    Snap(Arrow),
     /// Win+Shift and an arrow: to the screen on the right, or on the left.
     Throw(bool),
     /// Win+Tab, Win+X and Win+P.

@@ -25,12 +25,14 @@ pub(super) unsafe fn make(f: &IShellItemImageFactory, t: i32, main: isize, era: 
 }
 
 /// `main` gets WM_PICTURE when a picture in the folder of `path` is there. Only folders with such pictures are listened to.
+/// One program passes these on for the whole desktop: Explorer, or ShellAppRuntime.exe under Shellite. It forgets everyone when it
+/// starts again, so each listing registers anew. The old number goes first, for the new one can be the same.
 fn listen(main: isize, era: u32, path: &Path) {
     let Some(dir) = path.parent() else { return };
     let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
     if heard.era != era {
         heard.era = era;
-        heard.dirs.retain(|(d, id)| d == dir || unsafe { !SHChangeNotifyDeregister(*id).as_bool() });
+        for (_, id) in heard.dirs.drain(..) { let _ = unsafe { SHChangeNotifyDeregister(id) }; }
     }
     if heard.dirs.iter().any(|(d, _)| d == dir) { return; }
     let mut pidl = std::ptr::null_mut();
@@ -43,8 +45,18 @@ fn listen(main: isize, era: u32, path: &Path) {
     }
 }
 
+/// Between processes shared memory goes by the number of an atom, and inside of one by its address. The shell takes any
+/// other number for an address too and reads there, whoever sent it. Is this really a block of this process?
+fn own_block(at: usize) -> bool {
+    use windows::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
+    let (mut head, me) = ([0u32; 4], std::process::id()); // not documented, read off one: size, mark, owner, owner
+    let read = unsafe { ReadProcessMemory(GetCurrentProcess(), at as _, head.as_mut_ptr().cast(), size_of_val(&head), None) };
+    read.is_ok() && head[1..] == [0xBAFF_1AFF, me, me]
+}
+
 /// The file a WM_PICTURE is about.
 pub unsafe fn picture_path(wp: usize, lp: isize) -> Option<PathBuf> {
+    if lp == 0 || !(0xC000..=0xFFFF).contains(&wp) && !own_block(wp) { return None; }
     unsafe {
         let mut items: *mut *mut ITEMIDLIST = std::ptr::null_mut();
         let lock = SHChangeNotification_Lock(HANDLE(wp as _), lp as u32, Some(&mut items), None);
@@ -55,5 +67,57 @@ pub unsafe fn picture_path(wp: usize, lp: isize) -> Option<PathBuf> {
         let path = name.to_string().ok().map(PathBuf::from);
         CoTaskMemFree(Some(name.0 as _));
         path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    static SAID: Mutex<Vec<Option<PathBuf>>> = Mutex::new(Vec::new());
+
+    /// The shell sends the message rather than posting it, so only a window procedure sees it.
+    unsafe extern "system" fn hears(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if m == crate::wm::WM_PICTURE { SAID.lock().unwrap().push(unsafe { picture_path(wp.0, lp.0) }); }
+        unsafe { DefWindowProcW(h, m, wp, lp) }
+    }
+
+    #[test]
+    fn a_message_of_the_shell_names_the_file_and_nonsense_none() {
+        let stack = [7u32; 8];
+        for wp in [0, 1, 0x1234, 0xBFFF, 0xC000, 0xFFFF, 0x1_0000, 0x7FFF_FFFF, usize::MAX, stack.as_ptr() as usize] {
+            for lp in [0, 4, std::process::id() as isize, -1] { assert_eq!(unsafe { picture_path(wp, lp) }, None, "{wp:#x} {lp}"); }
+        }
+        let dir = std::env::temp_dir().join(format!("shellite-later-{}", std::process::id()));
+        let file = dir.join("picture.txt");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        let mut told = Vec::new();
+        unsafe {
+            let class = WNDCLASSW { lpfnWndProc: Some(hears), lpszClassName: w!("ShelliteLaterTest"), ..Default::default() };
+            RegisterClassW(&class);
+            let h = CreateWindowExW(Default::default(), class.lpszClassName, None, WS_POPUP, 0, 0, 0, 0, None, None, None, None).unwrap();
+            // The second listing of the same folder listens anew and still hears.
+            for era in [u32::MAX - 1, u32::MAX] {
+                let (main, asked) = (h.0 as isize, file.clone());
+                std::thread::spawn(move || listen(main, era, &asked)).join().unwrap(); // from a worker, as the pictures are read
+                let ours = HEARD.lock().unwrap().dirs.iter().filter(|(d, _)| *d == dir).count();
+                SAID.lock().unwrap().clear();
+                SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, Some(wide(&file).as_ptr() as _), None);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while ours > 0 && SAID.lock().unwrap().is_empty() && std::time::Instant::now() < until {
+                    let mut m = MSG::default();
+                    while PeekMessageW(&mut m, Some(h), 0, 0, PM_REMOVE).as_bool() { DispatchMessageW(&m); }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                told.push((ours, SAID.lock().unwrap().first().cloned()));
+            }
+            for (_, id) in HEARD.lock().unwrap().dirs.drain(..) { let _ = SHChangeNotifyDeregister(id); }
+            let _ = DestroyWindow(h);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Without a desktop of a user (a service) the shell registers nobody.
+        for (ours, said) in told { if ours > 0 { assert_eq!((ours, said), (1, Some(Some(file.clone())))); } }
     }
 }

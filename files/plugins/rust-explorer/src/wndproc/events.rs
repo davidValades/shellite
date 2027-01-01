@@ -31,7 +31,7 @@ pub(crate) unsafe fn dispatch_loop_key(msg: &MSG, list: HWND) -> bool {
             use winrust_common::shortcuts::{ALL, get, Action, Tool, MOD_ALT};
             let alt_up_free = !ALL.iter().any(|&a| a.tool() == Tool::Explorer && get(a).matches(MOD_ALT, 0x26));
             if !get(Action::ExplorerParent).is_none() && mods == MOD_ALT && alt_up_free {
-                PostMessageW(GetAncestor(msg.hwnd, GA_ROOT), WM_NAV, 4, 0);
+                crate::wm::order(GetAncestor(msg.hwnd, GA_ROOT), WM_NAV, 4, 0);
                 return true;
             }
         }
@@ -54,7 +54,7 @@ pub(crate) unsafe fn dispatch_loop_key(msg: &MSG, list: HWND) -> bool {
         } else {
             0
         };
-        if act != 0 { PostMessageW(GetAncestor(msg.hwnd, GA_ROOT), WM_NAV, act, 0); return true; }
+        if act != 0 { crate::wm::order(GetAncestor(msg.hwnd, GA_ROOT), WM_NAV, act, 0); return true; }
     }
     false
 }
@@ -74,7 +74,7 @@ pub(super) unsafe fn on_nav(h: HWND, wp: WPARAM) -> LRESULT {
 }
 
 pub(super) unsafe fn on_dirsize(h: HWND, wp: WPARAM) -> LRESULT {
-    let (era, name, walked_time, n) = wm::DIRSIZE.take(wp);
+    let Some((era, name, walked_time, n)) = wm::DIRSIZE.take(wp) else { return 0 };
     if !ui::searching() && era == dir_size_era() {
         let (list, main, row, known) = ST.with_borrow_mut(|st| {
             let dir = st.dir.clone();

@@ -199,7 +199,7 @@ fn main() {
             println!("base {}", title());
             let _ = MoveWindow(win, 50, 50, 1120, 760, true);
             wait(350);
-            action(20, 2);
+            action(31, 0);
             wait(if filming { 6500 } else { 3100 });
             let page = child().expect("inline panel");
             let list = FindWindowExW(Some(win), None, w!("SysListView32"), None).unwrap();

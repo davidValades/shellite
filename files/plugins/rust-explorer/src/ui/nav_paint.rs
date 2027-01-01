@@ -234,7 +234,7 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
                     icon_motion::RAIL.with(|rail| rail.restart());
                     PRESS.set((5000 + i as i32, now()));
                     InvalidateRect(h, ptr::null(), 0);
-                    PostMessageW(GetParent(h), WM_UI, 30, i as isize);
+                    crate::wm::order(GetParent(h), WM_UI, 30, i as isize);
                 }
             }
         }
@@ -263,7 +263,7 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
                         NAVDRAG.set(Some((i, y, false)));
                         SetCapture(h);
                     } else {
-                        PostMessageW(GetParent(h), WM_UI, 20, i as isize);
+                        crate::wm::order(GetParent(h), WM_UI, 20, i as isize);
                     }
                 }
             }

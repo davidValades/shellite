@@ -32,13 +32,11 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
         WM_CREATE => { create(h); follow::watch(h); 0 }
         follow::WM_BIN_CHANGED => { follow::refresh(h); 0 }
         follow::WM_BIN_NEWS => {
-            let news = *Box::from_raw(lp as *mut follow::News);
-            if wp as u64 == GEN.get() { follow::show(h, news); }
+            if let Some((era, news)) = follow::NEWS.take(wp) && era == GEN.get() { follow::show(h, news); }
             0
         }
         WM_BIN_LOADED => {
-            let mut all = *Box::from_raw(lp as *mut Vec<Item>);
-            if wp as u64 == GEN.get() {
+            if let Some((era, mut all)) = LOADED.take(wp) && era == GEN.get() {
                 sort(&mut all, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
                 ALL.set(all);
                 LOADING.set(false);

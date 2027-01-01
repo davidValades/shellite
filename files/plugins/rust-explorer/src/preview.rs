@@ -127,7 +127,7 @@ unsafe fn ask(list: HWND) {
                     continue;
                 }
                 if let Some(bmp) = super::sh::image(&path, SIZE) {
-                    if !should_decode(asked, &LATEST) || PostMessageW(to as HWND, WM_IMAGE, asked, bmp) == 0 {
+                    if !should_decode(asked, &LATEST) || !crate::wm::order(to as HWND, WM_IMAGE, asked, bmp) {
                         DeleteObject(bmp as _);
                     }
                 }
@@ -199,6 +199,8 @@ unsafe extern "system" fn list_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id
             ask(h);
             return 0;
         }
+        // the number of a picture that somebody else sends is not ours to show, nor to free
+        WM_IMAGE if !crate::wm::ordered(h, m, wp, lp) => return 0,
         WM_IMAGE => {
             if wp == ASKED.get() && ROW.get() >= 0 {
                 show(h, lp);

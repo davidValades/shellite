@@ -79,6 +79,143 @@ fn is_link(s: &str) -> bool {
     named && !["file", "shell"].iter().any(|n| scheme.eq_ignore_ascii_case(n))
 }
 
+/// What a notification offers besides reading it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answer {
+    /// The class of the program that takes answers, once it is known.
+    pub activator: u128,
+    /// What it wants to hear when the notification itself is clicked.
+    pub launch: Option<String>,
+    pub buttons: Vec<Button>,
+    pub reply: Option<Reply>,
+    /// Every field for text, by name, with what is in it from the start. They go along with each answer.
+    pub inputs: Vec<(String, String)>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Button {
+    pub label: String,
+    pub to: Press,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Press {
+    /// An address anybody can open.
+    Link(String),
+    /// Words only the program understands.
+    Program(String),
+}
+/// A field to write an answer in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reply {
+    /// Its name in `inputs`.
+    pub field: String,
+    pub hint: String,
+    /// The button that sends it. The label may be empty.
+    pub label: String,
+    pub arguments: String,
+}
+impl Answer {
+    /// Whether anything here is of use only with the program that sent it.
+    pub fn needs_program(&self) -> bool {
+        self.launch.is_some() || self.reply.is_some() || self.buttons.iter().any(|b| matches!(b.to, Press::Program(_)))
+    }
+    /// What is left when that program cannot be reached.
+    pub fn without_program(mut self) -> Answer {
+        self.buttons.retain(|b| matches!(b.to, Press::Link(_)));
+        Answer { buttons: self.buttons, ..Answer::default() }
+    }
+    /// The fields as they are sent, with this written in the one for a reply.
+    pub fn filled(&self, text: Option<&str>) -> Vec<(String, String)> {
+        let field = self.reply.as_ref().map(|r| r.field.as_str());
+        self.inputs.iter().map(|(k, v)| (k.clone(), text.filter(|_| field == Some(k)).unwrap_or(v).to_string())).collect()
+    }
+}
+
+/// The buttons and the field of a notification. Putting it off and choosing from a list are left out: nothing is
+/// decided for somebody who cannot see the choice.
+pub fn answer(xml: &str) -> Answer {
+    let mut out = Answer::default();
+    let Some((_, root, rest)) = tags(xml).find(|t| t.0 == "toast") else { return out };
+    if !attr(root, "activationType").is_some_and(|t| t.eq_ignore_ascii_case("protocol")) {
+        out.launch = Some(attr(root, "launch").unwrap_or_default());
+    }
+    let (mut choice, mut hints, mut actions) = (false, vec![], vec![]);
+    // The words may hold anything, so what looks like a button there is none.
+    for (name, tag, _) in tags(rest).skip_while(|t| t.0 != "actions").take_while(|t| t.0 != "/actions") {
+        let get = |n| attr(tag, n).unwrap_or_default();
+        match name {
+            "input" if get("type").eq_ignore_ascii_case("text") => {
+                out.inputs.push((get("id"), get("defaultInput")));
+                hints.push(get("placeHolderContent"));
+            }
+            "input" => choice = true,
+            "action" if !get("placement").eq_ignore_ascii_case("contextMenu") => actions.push(tag),
+            _ => {}
+        }
+    }
+    let field = out.inputs.first().map(|i| i.0.clone());
+    let to = |tag: &str| {
+        let arguments = attr(tag, "arguments").unwrap_or_default();
+        match attr(tag, "activationType").unwrap_or_default().to_ascii_lowercase().as_str() {
+            "protocol" => is_link(&arguments).then_some(Press::Link(arguments)),
+            "" | "foreground" | "background" if !choice => Some(Press::Program(arguments)),
+            _ => None,
+        }
+    };
+    // The one that belongs to the field, or else the first one the program gets.
+    let ours = |tag: &&str| matches!(to(tag), Some(Press::Program(_)));
+    let sends = field.as_ref().and_then(|f| {
+        let named = actions.iter().position(|t| ours(t) && attr(t, "hint-inputId").as_ref() == Some(f));
+        named.or_else(|| actions.iter().position(|t| ours(t) && attr(t, "hint-inputId").is_none()))
+    });
+    for (i, tag) in actions.into_iter().enumerate() {
+        let label = attr(tag, "content").unwrap_or_default().trim().to_string();
+        match (to(tag), &field) {
+            (Some(Press::Program(arguments)), Some(field)) if sends == Some(i) => {
+                out.reply = Some(Reply { field: field.clone(), hint: std::mem::take(&mut hints[0]), label, arguments });
+            }
+            // Some have only a picture.
+            (Some(to), _) if !label.is_empty() && out.buttons.len() < 5 => out.buttons.push(Button { label, to }),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The class that takes answers for an app of a package, from the description of the package.
+pub fn activator<'a>(manifest: &'a str, app: &str) -> Option<&'a str> {
+    let mut inside = false;
+    for (name, tag, _) in tags(manifest) {
+        match name {
+            "Application" => inside = attr(tag, "Id").as_deref() == Some(app),
+            "/Application" => inside = false,
+            // The part before the colon can be anything.
+            _ if inside && name.ends_with(":ToastNotificationActivation") => {
+                let at = tag.find("ToastActivatorCLSID")?;
+                return tag[at..].split(['"', '\'']).nth(1);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The name, the attributes and what follows, for each tag that is not in a comment or in quoted text.
+fn tags(xml: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+    let mut rest = xml;
+    std::iter::from_fn(move || loop {
+        rest = &rest[rest.find('<')? + 1..];
+        if let Some((_, end)) = [("!--", "-->"), ("![CDATA[", "]]>")].into_iter().find(|(start, _)| rest.starts_with(start)) {
+            rest = &rest[rest.find(end)? + end.len()..];
+            continue;
+        }
+        let end = end_of_tag(rest)?;
+        let tag = &rest[..end];
+        rest = &rest[end + 1..];
+        let n = tag.find(|c: char| c.is_whitespace()).unwrap_or(tag.len());
+        return Some((tag[..n].trim_end_matches('/'), &tag[n..], rest));
+    })
+}
+
 fn attr(tag: &str, name: &str) -> Option<String> {
     let mut at = 0;
     loop {
@@ -192,6 +329,50 @@ mod tests {
         ] {
             assert_eq!(link(x), None, "{x}");
         }
+    }
+    #[test]
+    fn finds_what_can_be_answered() {
+        let program = |label: &str, args: &str| Button { label: label.into(), to: Press::Program(args.into()) };
+        let a = answer(
+            r#"<toast launch="chat=1&amp;b"><visual><binding><text><![CDATA[<actions><action content="no" arguments="x"/>]]></text></binding></visual><!-- <actions> -->
+            <actions><input id="t" type="text" placeHolderContent="Write &gt;" defaultInput="Hi"/>
+            <action content="Like" arguments="like" activationType="background"/>
+            <action content="Send" arguments="send=1" hint-inputId="t" activationType='background'/>
+            <action content="Web" arguments="https://example.com" activationType="protocol"/>
+            <action content="Run" arguments="C:\a.exe" activationType="protocol"/>
+            <action content="Later" arguments="snooze" activationType="system"/>
+            <action content="Mute" arguments="mute" placement="contextMenu"/>
+            <action content="" imageUri="a.png" arguments="picture"/></actions></toast>"#,
+        );
+        assert_eq!(a.launch.as_deref(), Some("chat=1&b"));
+        assert_eq!(a.buttons, [program("Like", "like"), Button { label: "Web".into(), to: Press::Link("https://example.com".into()) }]);
+        assert_eq!(a.reply, Some(Reply { field: "t".into(), hint: "Write >".into(), label: "Send".into(), arguments: "send=1".into() }));
+        assert_eq!((a.filled(Some("ok")), a.filled(None)), (vec![("t".into(), "ok".into())], vec![("t".into(), "Hi".into())]));
+        assert!(a.needs_program());
+        let left = a.without_program();
+        assert_eq!((left.buttons.len(), left.needs_program()), (1, false));
+        // Without a name for its button, the first one sends the text.
+        let a = answer(r#"<toast><actions><input id="t" type="text"/><action content="A" arguments="a"/><action content="B" arguments="b"/></actions></toast>"#);
+        assert_eq!((a.reply.unwrap().arguments, a.buttons), ("a".into(), vec![program("B", "b")]));
+    }
+    #[test]
+    fn decides_nothing_that_is_not_shown() {
+        let a = answer(
+            r#"<toast activationType="protocol" launch="https://example.com"><actions><input id="when" type="selection" defaultInput="5"><selection id="5" content="5 min"/></input><action content="Move" arguments="move"/></actions></toast>"#,
+        );
+        assert_eq!(a, Answer::default());
+        // Text with nothing to send it.
+        assert_eq!(answer(r#"<toast><actions><input id="t" type="text"/></actions></toast>"#).reply, None);
+        for x in ["", "<", "<toast", "<!--", "<![CDATA[", "<toast><actions><action content='", "<toast><actions><action content='ą'", "<toasts/>"] {
+            assert!(answer(x).buttons.is_empty(), "{x}");
+        }
+    }
+    #[test]
+    fn finds_the_class_of_an_app() {
+        let m = r#"<Package><!-- <Application Id="App"> --><Applications><Application Id="Other"><desktop:ToastNotificationActivation ToastActivatorCLSID="1"/></Application>
+            <Application Id="App" Executable="a.exe"><Extensions><desktop:Extension Category="windows.toastNotificationActivation"><desktop:ToastNotificationActivation ToastActivatorCLSID="{2}" /></desktop:Extension></Extensions></Application>
+            <Application Id="None"/></Applications></Package>"#;
+        assert_eq!((activator(m, "App"), activator(m, "Other"), activator(m, "None"), activator(m, "x"), activator("<", "x")), (Some("{2}"), Some("1"), None, None, None));
     }
     #[test]
     fn leaves_the_rest_alone() {

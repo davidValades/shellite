@@ -130,6 +130,8 @@ pub struct Shown {
     /// An island under the pointer while it is being dragged, and the pointer's place.
     pub held: Option<(Island, f32)>,
     pub cargo: Option<Cargo>,
+    /// A window of another program is dragged to an edge of this screen, and would get this part of the desktop.
+    pub edge: Option<(isize, Rect)>,
 }
 
 /// The layers of a screen, from the top.
@@ -534,7 +536,7 @@ impl Overlay {
             }
             (None, false) => {}
         }
-        self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
+        self.haul(st, motion, shown.cargo.as_ref(), shown.edge, dirty)?;
         if self.cargo.is_none() {
             self.pictures(motion);
         }
@@ -554,8 +556,8 @@ impl Overlay {
     }
     /// The pointer moves with a window, or without one again. Screens next to each other each show
     /// their part of the picture.
-    pub fn haul(&mut self, st: &State, motion: Motion, cargo: Option<&Cargo>, dirty: u32) -> Result<()> {
-        if cargo.is_none() && self.cargo.is_none() && self.target.is_none() {
+    pub fn haul(&mut self, st: &State, motion: Motion, cargo: Option<&Cargo>, edge: Option<(isize, Rect)>, dirty: u32) -> Result<()> {
+        if cargo.is_none() && edge.is_none() && self.cargo.is_none() && self.target.is_none() {
             return Ok(());
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
@@ -587,7 +589,7 @@ impl Overlay {
         }
 
         let k = self.scale;
-        let to = cargo.and_then(|c| c.to).filter(|l| l.monitor == self.m.id).map(|l| l.seen.offset(-self.m.x as f32, -self.m.y as f32).inset(3.0 * k, 3.0 * k));
+        let to = cargo.and_then(|c| c.to).map(|l| (l.monitor, l.seen)).or(edge).filter(|l| l.0 == self.m.id).map(|l| l.1.offset(-self.m.x as f32, -self.m.y as f32).inset(3.0 * k, 3.0 * k));
         match (to, &self.target) {
             (Some(to), t) => {
                 if t.is_none() {
@@ -1347,7 +1349,7 @@ mod tests {
                 let at = wins::seen(h).unwrap().1;
                 assert!(at.w > 600.0 && at.h > 300.0);
                 // Minimised, it still says where it will be.
-                wins::still(h, true);
+                smooth_platform::still::hold(h);
                 let _ = ShowWindow(source, SW_MINIMIZE);
                 assert!(wins::minimized(h) && !wins::goes_to_the_bar(h));
                 let back = wins::seen(h).unwrap().1;
@@ -1355,7 +1357,7 @@ mod tests {
                 let picture = s.play(&st, motion, 90, false, |s, t| s.dissolve(t, h, at));
                 assert!(picture, "minimised windows keep their picture");
                 let _ = ShowWindow(source, SW_RESTORE);
-                wins::still(h, false);
+                smooth_platform::still::release(h);
                 assert!(wins::goes_to_the_bar(h));
                 s.end_passages();
 

@@ -405,6 +405,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.tab = Tab::Notes;
             What::Home
         }
+        "notes-reply" => {
+            (st.tab, st.reply) = (Tab::Notes, Some(1));
+            What::Home
+        }
         "start" => What::Start,
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
@@ -542,6 +546,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Switcher
         }
         "windows" => What::Windows("Notes".into()),
+        // What programs put on their buttons: every kind of progress and a picture; and buttons in the previews.
+        "marks" | "marks-windows" => {
+            use smooth_core::badges::{Button, Phase, Progress};
+            let picture = |color: [u8; 4], inside: fn(i32, i32) -> bool| Bitmap::new(32, 32, (0..1024).flat_map(|i| if inside(i % 32 - 16, i / 32 - 16) { color } else { [0; 4] }).collect());
+            let red = picture([60, 60, 230, 255], |x, y| x * x + y * y < 240);
+            let play = picture([240; 4], |x, y| x > -9 && x + 2 * y.abs() < 12);
+            let bars = picture([240; 4], |x, y| y.abs() < 11 && (3..9).contains(&x.abs()));
+            let kinds = [(Phase::Normal, 60), (Phase::Paused, 70), (Phase::Error, 40), (Phase::Busy, 0)];
+            let open: Vec<isize> = st.tasks.iter().filter_map(|t| t.windows.first().copied()).collect();
+            for (i, h) in open.into_iter().enumerate() {
+                let (phase, percent) = kinds[i % kinds.len()];
+                let badge = (i % 2 == 0).then(|| red.clone());
+                st.marks.insert(h, crate::marks::Mark { progress: Some(Progress { phase, percent }), badge, ..Default::default() });
+            }
+            if name == "marks" {
+                return Some(vec![]);
+            }
+            st.marks.entry(61).or_default().buttons = vec![Button::new(1, "Play", Some(play.clone()), 0), Button::new(2, "Pause", Some(bars), 0), Button::new(3, "Next", Some(play), 1)];
+            What::Windows("Notes".into())
+        }
         "media-preview" | "media-paused" => {
             let id = "MSEdge";
             st.players.push(os::media::Player { key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
@@ -597,8 +621,27 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
+        "drives" | "quick-drives" => {
+            let drive = |id: &str, name: &str, letters: &str| smooth_core::usb::Drive { id: id.into(), name: name.into(), letters: letters.chars().collect() };
+            st.drives = vec![drive("a", "Kingston DataTraveler 3.0", "E"), drive("b", "Samsung Portable SSD T7", "FG")];
+            st.removing.insert("b".into());
+            What::Quick(if name == "drives" { Quick::Drives } else { Quick::Main })
+        }
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu-jump" => {
+            use smooth_core::jumps::{Group, Title};
+            let group = |title, names: &[&str]| Group {
+                title,
+                items: names.iter().map(|n| Arc::new(os::jumps::Jump { title: n.to_string(), path: n.to_string(), folder: !n.contains('.'), ..Default::default() })).collect(),
+            };
+            st.jumps.pins = Some(String::new());
+            st.jumps.groups =
+                vec![group(Title::Pinned, &["Ideas.txt"]), group(Title::Recent, &["Letter to the landlord, second version.txt", "Shopping.txt", "Holidays"]), group(Title::Tasks, &["New note"])];
+            let items = st.jumps.groups.iter().flat_map(|g| &g.items);
+            st.jump_icons = items.filter_map(|j| Some((j.key(), os::jumps::icon(j, "", 64)?))).map(|(k, p)| (k, Bitmap::new(p.w, p.h, p.bgra))).collect();
+            What::Menu(Menu::App("Notes".into()))
+        }
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
@@ -1067,11 +1110,15 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         at: utc - ago,
         face: None,
         link: None,
+        answer: Default::default(),
     };
     st.notes = vec![
         note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
         note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
     ];
+    st.notes[0].answer = smooth_core::toast::answer(
+        r#"<toast><actions><input id="r" type="text" placeHolderContent="Write to Olek"/><action content="Send" arguments="r" hint-inputId="r"/><action content="Mark as read" arguments="m"/></actions></toast>"#,
+    );
     st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
     for (t, k) in [
         (500, StashKind::Text("https://www.rust-lang.org/learn".into())),

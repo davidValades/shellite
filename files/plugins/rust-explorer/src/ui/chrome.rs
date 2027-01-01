@@ -119,7 +119,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                         return 0;
                     }
                     PRESS.set((CRUMB + i as i32, now()));
-                    PostMessageW(GetParent(h), WM_UI, 21, i as isize); // a path part: go there
+                    crate::wm::order(GetParent(h), WM_UI, 21, i as isize); // a path part: go there
                 } else if inside(&l.pill, x, y) {
                     // the rest of the pill: type a path (or refine the active search)
                     if searching() {
@@ -162,7 +162,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                 k if (TAB..CLOSE).contains(&k) => (if m == WM_MBUTTONDOWN { 2 } else { 1 }, (k - TAB) as isize), // middle click on a tab closes it
                 _ => return 0,
             };
-            PostMessageW(GetParent(h), WM_UI, act, idx);
+            crate::wm::order(GetParent(h), WM_UI, act, idx);
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             if wp & 0x0008 != 0 { return 0; } // Ctrl+wheel zooms the folder view
@@ -195,7 +195,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                     let dir = ST.with_borrow(|st| st.tabs.get(d.from).map(|t| t.dir.clone()));
                     if let (Some(slot), Some(dir)) = (slot, dir) {
                         if send_tab_move(d.target, slot, &dir) {
-                            PostMessageW(GetParent(h), WM_UI, 29, d.from as isize);
+                            crate::wm::order(GetParent(h), WM_UI, 29, d.from as isize);
                             return 0;
                         }
                     }
@@ -208,10 +208,10 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                 let outside = x < 0 || x >= cr.right || y < 0 || y >= sc(40);
                 if outside {
                     // pulled out of the tab bar: the tab opens in a new explorer window
-                    if l.tabs.len() > 1 { PostMessageW(GetParent(h), WM_UI, 28, d.from as isize); }
+                    if l.tabs.len() > 1 { crate::wm::order(GetParent(h), WM_UI, 28, d.from as isize); }
                 } else {
                     let to = crate::navigate::tab_drop_index(d.from, tab_gap(&l.tabs, x));
-                    if to != d.from && to < l.tabs.len() { PostMessageW(GetParent(h), WM_UI, 27, (d.from | (to << 16)) as isize); }
+                    if to != d.from && to < l.tabs.len() { crate::wm::order(GetParent(h), WM_UI, 27, (d.from | (to << 16)) as isize); }
                 }
             }
             return 0;
@@ -230,7 +230,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             // unused toolbar space (not a button, a tab or the address pill): the current folder's own menu
             let l = layout_now();
             if y >= sc(40) && hit(&l, x, y) == NONE && !inside(&l.pill, x, y) {
-                PostMessageW(GetParent(h), WM_UI, 23, 0);
+                crate::wm::order(GetParent(h), WM_UI, 23, 0);
             }
         }
         WM_COMMAND if (wp >> 16) == 0x0100 || (wp >> 16) == 0x0200 => {

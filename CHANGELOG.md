@@ -3,6 +3,35 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.9
+
+### On the bar
+
+- Right-click an app to see its pinned and recent documents and its own tasks. The pin at the end of a line keeps a document in the list, and Windows shows it there too.
+- Without Explorer, apps show their progress, their badges and the buttons of their previews on the bar.
+- Shellite tells you when a USB device arrives, and you can remove a drive safely from the bar. A drive that is still in use stays, and Shellite says so.
+
+### Notifications
+
+- The buttons of a notification work, and so does its text field, so you can answer a message right there. A click on a notification reaches its app.
+- Some apps do not offer this to other programs. Theirs only show buttons that open an address. Lists to choose from, such as the times to snooze, are not shown.
+- Without Explorer, programs hear when their balloon was shown, clicked or is over.
+
+### Windows
+
+- Without Explorer, drag a window to a corner to give it a quarter of the screen, or use Win and the arrows one after the other. An outline shows where it will go.
+- If you go to another window while one is still on its way back from the bar, the one you went to keeps the keyboard. The other one comes back behind it.
+- If Shellite ends in the middle of an effect, the windows it was playing with are put right again.
+
+### Files
+
+- Without Explorer, 7z, RAR, TAR, GZ and CAB archives, saved searches and search links open in Files. A program you chose for one of them keeps it.
+- Pictures that OneDrive makes later arrive again once you reopen or refresh a folder, if the part of Windows that announces them has started anew.
+
+### Safer
+
+- Several kinds of wrong messages from other programs that could end Shellite or Files are now refused. Other programs can no longer give Files its internal orders to delete, open a console or close a tab.
+
 ## 0.3.8
 
 ### Effects for windows

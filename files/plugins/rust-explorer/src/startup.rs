@@ -31,6 +31,14 @@ pub(crate) fn namespace_arg(args: impl Iterator<Item = String>) -> Option<String
     namespace::address(name).then(|| name.to_owned())
 }
 
+/// An archive, cabinet or saved search that Windows would show in Explorer.
+pub(super) fn archive_arg() -> Option<String> {
+    let (path, select) = parse_start_path_with(start_args(), Path::new(""));
+    if select || path.as_os_str().is_empty() { return None; }
+    let path = std::path::absolute(&path).ok().filter(|p| shellite_ahead::archive::handed(p))?;
+    path.to_str().map(str::to_owned)
+}
+
 pub(crate) fn selecting() -> bool { parse_start_path_with(start_args(), Path::new("")).1 }
 
 fn start_args() -> impl Iterator<Item = String> { winrust_common::launch::args().skip(1).filter(|a| a != FORWARDED) }

@@ -239,7 +239,7 @@ mod tests {
         while received.lock().unwrap().is_none() && std::time::Instant::now() < deadline {
             while unsafe { PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) } != 0 {
                 if msg.message == wm::WM_SHELL_TRANSFER {
-                    *received.lock().unwrap() = Some(unsafe { wm::SHELL_TRANSFER.take(msg.wParam) });
+                    *received.lock().unwrap() = wm::SHELL_TRANSFER.take(msg.wParam);
                 } else {
                     unsafe { TranslateMessage(&msg); DispatchMessageW(&msg); }
                 }

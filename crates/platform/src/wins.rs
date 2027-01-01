@@ -214,6 +214,28 @@ pub fn activate(h: isize) {
     }
     front(h);
 }
+/// Bring a minimised window back without the keyboard, behind the one that has it. A program that runs as administrator does
+/// not take this from us, and stays in the bar: the only other way would give it the keyboard.
+pub fn restore_behind(h: isize, front: isize) {
+    let (w, front) = (hwnd(h), hwnd(front));
+    unsafe {
+        if IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_SHOWNOACTIVATE).as_bool() {
+            return;
+        }
+        // One that stays on top is above it anyway.
+        if GetWindowLongW(front, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
+            let _ = SetWindowPos(w, Some(front), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+    }
+}
+/// Whether it can be seen, as far as the window itself has a say in it.
+pub fn stands(h: isize) -> bool {
+    unsafe { IsWindowVisible(hwnd(h)).as_bool() && !IsIconic(hwnd(h)).as_bool() }
+}
+/// The whole window a click at this point goes to.
+pub fn at(x: i32, y: i32) -> isize {
+    unsafe { id(GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT)) }
+}
 /// Give it the keyboard, whatever state it is in.
 pub fn front(h: isize) {
     // Bring its open dialog, if there is one.
@@ -234,11 +256,30 @@ pub struct Landing {
     /// What will be seen of it, on the desktop.
     pub seen: Rect,
     /// Its real place, which includes the invisible edges that are there to be grabbed.
-    place: Rect,
-    maximized: bool,
+    pub(crate) place: Rect,
+    pub(crate) maximized: bool,
 }
-fn from(r: RECT) -> Rect {
+pub(crate) fn from(r: RECT) -> Rect {
     rect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)
+}
+/// The whole of a screen, the part windows may use, and its scale.
+pub(crate) fn info(m: HMONITOR) -> Option<(Rect, Rect, u32)> {
+    let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let (mut x, mut y) = (96, 96);
+    unsafe {
+        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        GetMonitorInfoW(m, &mut i).as_bool().then(|| (from(i.rcMonitor), from(i.rcWork), x))
+    }
+}
+/// The place of a window, and how much of its frame nobody sees: left, top, right, bottom.
+pub(crate) fn frame(w: HWND) -> Option<(Rect, [f32; 4])> {
+    let (mut r, mut q) = (RECT::default(), RECT::default());
+    unsafe {
+        GetWindowRect(w, &mut r).ok()?;
+        let known = DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_ok();
+        let edges = if known { [q.left - r.left, q.top - r.top, r.right - q.right, r.bottom - q.bottom] } else { [0; 4] };
+        Some((from(r), edges.map(|e| e.max(0) as f32)))
+    }
 }
 /// Where window `h` goes when it is dropped at that point of the desktop. A maximised one stays
 /// maximised and a full-screen one full-screen, so on the screen they are on they go nowhere.
@@ -318,52 +359,6 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
 fn id_of(m: HMONITOR) -> isize {
     m.0 as isize
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Arrow {
-    Left,
-    Up,
-    Right,
-    Down,
-}
-/// What Win and an arrow do: half of the screen, all of it, or one step back.
-pub fn snap(h: isize, a: Arrow) {
-    unsafe {
-        let w = hwnd(h);
-        let big = IsZoomed(w).as_bool();
-        let show = |how| {
-            let _ = ShowWindowAsync(w, how);
-        };
-        match a {
-            Arrow::Up => show(SW_MAXIMIZE),
-            Arrow::Down if big => show(SW_RESTORE),
-            Arrow::Down => minimize(h),
-            Arrow::Left | Arrow::Right => {
-                // What cannot change its size would only hang over the edge.
-                if GetWindowLongPtrW(w, GWL_STYLE) as u32 & WS_THICKFRAME.0 == 0 {
-                    return;
-                }
-                let m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
-                let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-                if !GetMonitorInfoW(m, &mut i).as_bool() {
-                    return;
-                }
-                // The part of the frame that nobody sees. A maximised window hides all of it, so there it is worked out.
-                let (mut r, mut q) = (RECT::default(), RECT::default());
-                let seen = GetWindowRect(w, &mut r).is_ok() && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_ok();
-                let edges = if seen && !big {
-                    [q.left - r.left, q.top - r.top, r.right - q.right, r.bottom - q.bottom].map(|e| e.max(0) as f32)
-                } else {
-                    let dpi = GetDpiForWindow(w);
-                    let e = (GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) - 1).max(0) as f32;
-                    [e, 0.0, e, e]
-                };
-                let half = smooth_core::session::half(from(i.rcWork), a == Arrow::Left);
-                let place = rect(half.x - edges[0], half.y - edges[1], half.w + edges[0] + edges[2], half.h + edges[1] + edges[3]);
-                move_to(h, &Landing { monitor: id_of(m), seen: half, place, maximized: false });
-            }
-        }
-    }
-}
 /// Move it to the screen beside the one it is on.
 pub fn throw(h: isize, right: bool) {
     let all = crate::util::monitors();
@@ -440,14 +435,6 @@ pub fn seen(h: isize) -> Option<(isize, Rect)> {
         let (dx, dy) = if tool { (0, 0) } else { (i.rcWork.left - i.rcMonitor.left, i.rcWork.top - i.rcMonitor.top) };
         let r = from(p.rcNormalPosition).offset(dx as f32, dy as f32);
         Some((id_of(m), rect(r.x + edge, r.y, r.w - 2.0 * edge, r.h - edge)))
-    }
-}
-/// Without the movement Windows gives a window that is minimised or comes back, because ours takes its place. This does not
-/// wait for the program. Whoever turns it off turns it on again.
-pub fn still(h: isize, on: bool) {
-    let v = on as i32;
-    unsafe {
-        let _ = DwmSetWindowAttribute(hwnd(h), DWMWA_TRANSITIONS_FORCEDISABLED, &v as *const _ as _, 4);
     }
 }
 pub fn close(h: isize) {
@@ -661,6 +648,8 @@ pub enum Change {
     Moved,
     /// A taskbar window of Explorer was shown.
     Taskbar,
+    /// A window is being dragged to an edge: the screen, and the part of the desktop it would get there. `None`: no longer.
+    Edge(Option<(isize, Rect)>),
     /// A window like the one Windows shows the volume in; which one.
     Bubble(isize),
     /// A window of a program was shown, or (`true`) uncovered, as Windows does with apps from the Store; only with `OPENED`.
@@ -681,6 +670,19 @@ thread_local! {
     static SHOWN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
+#[cfg(test)]
+pub(crate) fn hear(post: Post<Change>) {
+    POST.set(Some(post));
+}
+/// Only on the thread of `watch`.
+pub(crate) fn tell(what: Change) {
+    POST.with_borrow(|p| {
+        if let Some(p) = p {
+            p(what)
+        }
+    });
+}
+
 /// Watch for what the shell hook does not report. Runs on its own thread; costs nothing while nothing happens.
 pub fn watch(post: Post<Change>) {
     unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
@@ -692,8 +694,12 @@ pub fn watch(post: Post<Change>) {
                 follow(h);
                 Change::Foreground
             }
+            EVENT_SYSTEM_MOVESIZESTART => return crate::tiles::begin(h),
             // It may be on another screen now, which changes the list.
-            EVENT_SYSTEM_MOVESIZEEND => Change::List,
+            EVENT_SYSTEM_MOVESIZEEND => {
+                crate::tiles::end(h);
+                Change::List
+            }
             EVENT_OBJECT_LOCATIONCHANGE => {
                 let now = Instant::now();
                 if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|t| now - t < MOVES) {
@@ -730,13 +736,6 @@ pub fn watch(post: Post<Change>) {
     fn opened(h: HWND) -> bool {
         OPENED.load(Relaxed) && unsafe { GetAncestor(h, GA_ROOT) } == h && on_taskbar(h)
     }
-    fn tell(what: Change) {
-        POST.with_borrow(|p| {
-            if let Some(p) = p {
-                p(what)
-            }
-        });
-    }
     /// Places are reported for everything that moves, the pointer included, so listen to one thread only.
     fn follow(h: HWND) {
         unsafe {
@@ -757,7 +756,7 @@ pub fn watch(post: Post<Change>) {
         for (a, b) in [
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
-            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
         ] {
@@ -797,7 +796,7 @@ pub fn describe(exe: &str) -> String {
     read().unwrap_or_else(|| file_stem(exe))
 }
 
-fn started(p: HANDLE) -> Option<u64> {
+pub(crate) fn started(p: HANDLE) -> Option<u64> {
     let (mut created, mut exit, mut kernel, mut user) = Default::default();
     unsafe { GetProcessTimes(p, &mut created, &mut exit, &mut kernel, &mut user).ok()? };
     Some((created.dwHighDateTime as u64) << 32 | created.dwLowDateTime as u64)
@@ -827,6 +826,10 @@ pub fn current(w: &Window, for_close: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, SetActiveWindow};
+
+    /// Without it a label lets clicks through.
+    const SS_NOTIFY: u32 = 0x100;
 
     #[test]
     fn only_a_live_window_with_the_same_process_start_matches() {
@@ -853,6 +856,59 @@ mod tests {
             assert!(icon(id(w)).is_none(), "gone");
         }
     }
+    #[test]
+    fn a_window_comes_back_behind_the_one_in_front_on_a_private_desktop() {
+        use windows::Win32::System::StationsAndDesktops::*;
+        std::thread::spawn(|| unsafe {
+            let desk = CreateDesktopW(&HSTRING::from(format!("ShelliteBehind-{}", std::process::id())), None, None, Default::default(), GENERIC_ALL.0, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            let make = |ex| CreateWindowExW(ex, w!("STATIC"), w!("behind"), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WINDOW_STYLE(SS_NOTIFY), 100, 100, 500, 400, None, None, None, None).unwrap();
+            let pump = || {
+                let since = Instant::now();
+                let mut m = MSG::default();
+                while since.elapsed() < Duration::from_millis(100) {
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&m);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            let above = |a: HWND, b: HWND| std::iter::successors(Some(a), |h| GetWindow(*h, GW_HWNDNEXT).ok()).any(|h| h == b);
+            for (ex, first) in [(WINDOW_EX_STYLE(0), SW_SHOWNORMAL), (WINDOW_EX_STYLE(0), SW_MAXIMIZE), (WS_EX_TOPMOST, SW_SHOWNORMAL)] {
+                let asked = make(WINDOW_EX_STYLE(0));
+                let _ = ShowWindow(asked, first);
+                let mut before = RECT::default();
+                GetWindowRect(asked, &mut before).unwrap();
+                let _ = ShowWindow(asked, SW_MINIMIZE);
+                let chosen = make(ex);
+                let _ = SetActiveWindow(chosen);
+                assert!(!stands(id(asked)) && stands(id(chosen)));
+                // As in Shellite, the windows belong to somebody else. That decides in which order Windows does the two.
+                let (to, a, c) = (desk.0 as usize, id(asked), id(chosen));
+                let shell = std::thread::spawn(move || {
+                    SetThreadDesktop(HDESK(to as _)).unwrap();
+                    restore_behind(a, c);
+                });
+                pump();
+                shell.join().unwrap();
+                pump();
+                let mut after = RECT::default();
+                GetWindowRect(asked, &mut after).unwrap();
+                assert!(stands(id(asked)));
+                assert_eq!((after, IsZoomed(asked).as_bool()), (before, first == SW_MAXIMIZE), "as it was before");
+                assert!(above(chosen, asked), "{first:?}");
+                assert_eq!(GetActiveWindow(), chosen);
+                assert_eq!(GetWindowLongW(asked, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0, 0);
+                assert_eq!(at(300, 300), id(chosen));
+                DestroyWindow(asked).unwrap();
+                DestroyWindow(chosen).unwrap();
+            }
+            let _ = CloseDesktop(desk);
+        })
+        .join()
+        .unwrap();
+    }
+
     #[test]
     fn a_program_windows_never_saw_as_a_game_is_not_listed() {
         assert!(!listed_game(""));

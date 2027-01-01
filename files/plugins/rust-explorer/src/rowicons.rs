@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, OnceLock};
 
 pub(super) const WM_ICON: u32 = WM_APP + 15; // worker -> window: wp = Box<Found>
+const FOUND: wm::Msg<Found> = wm::Msg::new(WM_ICON);
 /// `Row.icon` of a row whose icon the worker is reading (-1 = nobody asked yet).
 pub(super) const ICON_ASKED: i32 = -2;
 
@@ -205,15 +206,13 @@ fn ask(a: Ask) -> bool {
                 Ask::Type { epoch, hwnd, key } => {
                     let icon = general_icon(&format!("x{key}"), false);
                     if epoch == TYPE_GEN.load(Relaxed) {
-                        let found = Box::into_raw(Box::new(Found::Type { epoch, key, icon }));
-                        if PostMessageW(hwnd as HWND, WM_ICON, found as usize, 0) == 0 { drop(Box::from_raw(found)); }
+                        let _ = FOUND.post(hwnd, Found::Type { epoch, key, icon });
                     }
                 }
                 Ask::Row { era, hwnd, dir, i, name, is_dir } => {
                     let icon = icon_of(&dir.join(&name), is_dir);
                     if wm::LISTING.is_live(era) {
-                        let found = Box::into_raw(Box::new(Found::Row(FoundRow { era, dir, i, name, is_dir, icon })));
-                        if PostMessageW(hwnd as HWND, WM_ICON, found as usize, 0) == 0 { drop(Box::from_raw(found)); }
+                        let _ = FOUND.post(hwnd, Found::Row(FoundRow { era, dir, i, name, is_dir, icon }));
                     }
                 }
             }
@@ -258,7 +257,8 @@ fn apply_type_icon(st: &mut State, key: &str, icon: i32, base: i32, before: &Has
 
 /// WM_ICON.
 pub(super) unsafe fn on_found(wp: WPARAM) {
-    match *unsafe { Box::from_raw(wp as *mut Found) } {
+    let Some(found) = FOUND.take(wp) else { return };
+    match found {
         Found::Type { epoch, key, icon } => {
             if epoch != TYPE_GEN.load(Relaxed) { return; }
             TYPE_ASKED.with_borrow_mut(|s| { s.remove(&key); });

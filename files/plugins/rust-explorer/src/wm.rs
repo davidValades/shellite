@@ -3,15 +3,17 @@
 //! Every `WM_APP + N` ID in rust-explorer is declared once here so IDs cannot collide across modules.
 //! Boxed cross-thread and deferred UI payloads travel through `Msg<T>`, which boxes on post, reclaims
 //! the allocation automatically if `PostMessageW` fails, and unboxes with the matching type on receipt.
+//! Any program can post these numbers to our windows, so only what was really sent is unboxed.
 
 use std::{
+    collections::{HashMap, HashSet},
     marker::PhantomData,
     path::PathBuf,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{LazyLock, Mutex, MutexGuard, atomic::{AtomicU32, Ordering}},
 };
 use windows_sys::Win32::{
     Foundation::HWND,
-    UI::WindowsAndMessaging::{PostMessageW, WM_APP},
+    UI::WindowsAndMessaging::{PostMessageW, SendMessageW, WM_APP},
 };
 
 pub(crate) const WM_GO: u32 = WM_APP + 1; // address bar: Enter (wp 13) / Esc (wp 27)
@@ -57,6 +59,48 @@ pub(crate) const WM_SIZE_RESULTS: u32 = WM_APP + 58; // a batch of folder sizes 
 pub(crate) const WM_PORTABLE_READY: u32 = WM_APP + 59; // device discovery -> navigation pane
 pub(crate) const WM_SHELL_LOCATIONS: u32 = WM_APP + 60; // initial folder identifiers -> UI
 
+/// The payloads on their way: message and address.
+fn sent() -> MutexGuard<'static, HashSet<(u32, usize)>> {
+    static SENT: LazyLock<Mutex<HashSet<(u32, usize)>>> = LazyLock::new(Default::default);
+    SENT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Orders of ours on their way, and how often each: window, message and both parameters.
+type Order = (usize, u32, usize, isize);
+fn orders() -> MutexGuard<'static, HashMap<Order, u32>> {
+    static ORDERS: LazyLock<Mutex<HashMap<Order, u32>>> = LazyLock::new(Default::default);
+    ORDERS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Posts an order such as deleting what is selected. The window obeys only those that `ordered` finds. `false`: it was
+/// not sent.
+pub(crate) unsafe fn order(h: HWND, m: u32, wp: usize, lp: isize) -> bool {
+    if h.is_null() { return false; }
+    *orders().entry((h as usize, m, wp, lp)).or_default() += 1;
+    let sent = unsafe { PostMessageW(h, m, wp, lp) != 0 };
+    if !sent { ordered(h, m, wp, lp); }
+    sent
+}
+
+/// The same for a window of this thread that is to obey before this returns.
+pub(crate) unsafe fn order_now(h: HWND, m: u32, wp: usize, lp: isize) {
+    *orders().entry((h as usize, m, wp, lp)).or_default() += 1;
+    unsafe { SendMessageW(h, m, wp, lp) };
+}
+
+/// Whether this process sent the order, which counts once. Any other program can post the same numbers.
+pub(crate) fn ordered(h: HWND, m: u32, wp: usize, lp: isize) -> bool {
+    let (mut all, key) = (orders(), (h as usize, m, wp, lp));
+    let Some(n) = all.get_mut(&key) else { return false };
+    *n -= 1;
+    if *n == 0 { all.remove(&key); }
+    true
+}
+
+/// Orders that anybody may give, as our own measurements do: back, forward, up and the list of projects. They change
+/// what the window shows and nothing else.
+pub(crate) fn only_shows(m: u32, wp: usize) -> bool { m == WM_UI && matches!(wp, 4..=6 | 31 | 32) }
+
 /// Typed handle for a `WM_APP` message whose `WPARAM` carries an owned `Box<T>`.
 pub(crate) struct Msg<T> {
     pub(crate) id: u32,
@@ -84,20 +128,22 @@ impl<T> Msg<T> {
 
     /// Core delivery seam: boxes `payload`, invokes `send(id, raw)`, and reclaims the box on failure.
     fn post_with<F: FnOnce(u32, usize) -> bool>(self, payload: T, send: F) -> Result<(), T> {
+        const { assert!(size_of::<T>() > 0, "without a size every payload has the same address") };
         let raw = Box::into_raw(Box::new(payload));
+        sent().insert((self.id, raw as usize));
         if send(self.id, raw as usize) {
             Ok(())
         } else {
+            sent().remove(&(self.id, raw as usize));
             Err(unsafe { *Box::from_raw(raw) })
         }
     }
 
-    /// Reclaims the `Box<T>` posted via `self.post(...)` from the message handler's `WPARAM`.
-    ///
-    /// # Safety
-    /// `raw` must be the exact `WPARAM` delivered by a matching `self.post` call and must be taken once.
-    pub(crate) unsafe fn take(self, raw: usize) -> T {
-        unsafe { *Box::from_raw(raw as *mut T) }
+    /// Reclaims the `Box<T>` posted via `self.post(...)` from the message handler's `WPARAM`, once.
+    /// `None`: another program sent this message.
+    pub(crate) fn take(self, raw: usize) -> Option<T> {
+        let ours = sent().remove(&(self.id, raw));
+        ours.then(|| unsafe { *Box::from_raw(raw as *mut T) })
     }
 }
 
@@ -107,6 +153,7 @@ pub(crate) const SHELL_LOCATIONS: Msg<crate::shellwin::Locations> = Msg::new(WM_
 pub(crate) const DIRSIZE: Msg<(u32, String, u64, u64)> = Msg::new(WM_DIRSIZE);
 pub(crate) const SELECT: Msg<String> = Msg::new(WM_SELECT);
 pub(crate) const TAB: Msg<String> = Msg::new(WM_TAB);
+pub(crate) const TAB_MOVE: Msg<(usize, PathBuf)> = Msg::new(WM_TAB_MOVE);
 pub(crate) const RENAMED: Msg<(usize, String)> = Msg::new(WM_RENAMED);
 pub(crate) const SEARCH: Msg<crate::finding::SearchStep> = Msg::new(WM_SEARCH);
 pub(crate) const GONE: Msg<std::collections::HashSet<PathBuf>> = Msg::new(WM_GONE);
@@ -149,7 +196,6 @@ pub(crate) static LISTING_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::ne
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
     use std::sync::{Arc, atomic::AtomicUsize};
 
     #[test]
@@ -214,8 +260,39 @@ mod tests {
         assert!(res.is_ok());
         let (id, raw) = delivered.expect("sink should receive message");
         assert_eq!(id, WM_SELECT);
-        let got = unsafe { SELECT.take(raw) };
-        assert_eq!(got, "hello.txt");
+        assert_eq!(TAB.take(raw), None, "it belongs to another message");
+        assert_eq!(SELECT.take(raw).as_deref(), Some("hello.txt"));
+        assert_eq!(SELECT.take(raw), None, "it comes once");
+    }
+
+    #[test]
+    fn an_order_counts_once_and_only_from_here() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW};
+        let class: Vec<u16> = "Static\0".encode_utf16().collect();
+        unsafe {
+            let h = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            assert!(!h.is_null());
+            // Deleting, as another program would ask for it.
+            assert!(!ordered(h, WM_UI, 14, 0));
+            assert!(order(h, WM_UI, 14, 0) && order(h, WM_UI, 14, 0));
+            let mut m: MSG = std::mem::zeroed();
+            for _ in 0..2 { assert_ne!(PeekMessageW(&mut m, h, WM_UI, WM_UI, PM_REMOVE), 0); }
+            assert!(!ordered(h, WM_UI, 16, 0) && !ordered(h, WM_NAV, 14, 0) && !ordered(h, WM_UI, 14, 1), "another order");
+            assert!(ordered(h, WM_UI, 14, 0) && ordered(h, WM_UI, 14, 0));
+            assert!(!ordered(h, WM_UI, 14, 0), "each counts once");
+            DestroyWindow(h);
+            assert!(!order(h, WM_UI, 14, 0) && !ordered(h, WM_UI, 14, 0), "one that was not sent is not kept");
+        }
+        for act in 0..64 { assert_eq!(only_shows(WM_UI, act), [4, 5, 6, 31, 32].contains(&act)); }
+        assert!(!only_shows(WM_NAV, 4) && !only_shows(WM_GO, 13));
+    }
+
+    #[test]
+    fn numbers_of_another_program_are_no_payload() {
+        for raw in [0, 1, 8, 0x1234, 0x7FFF_FFFF_0000, usize::MAX] {
+            assert_eq!(SELECT.take(raw), None);
+            assert!(ROWS.take(raw).is_none() && JOB.take(raw).is_none());
+        }
     }
 
     #[test]

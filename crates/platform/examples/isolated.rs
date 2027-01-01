@@ -7,8 +7,10 @@
 //! --native uses Shellite's own view of the files with large icons and takes a picture of it.
 //! With `--folders` after it, other programs open folders there as well. For that, folders belong to `shellite-files.exe` in
 //! all of the user's session until the check is over.
+use smooth_core::tiles::Arrow;
+use smooth_platform::tiles::snap;
 use smooth_platform::util::{hwnd, id, text};
-use smooth_platform::wins::{snap, throw, Arrow};
+use smooth_platform::wins::throw;
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::*;

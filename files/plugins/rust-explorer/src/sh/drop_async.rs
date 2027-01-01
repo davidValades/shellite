@@ -134,7 +134,7 @@ mod async_drop_tests {
 
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         assert_ne!(unsafe { PeekMessageW(&mut msg, hwnd, crate::wm::WM_DROP_TRANSFER, crate::wm::WM_DROP_TRANSFER, PM_REMOVE) }, 0);
-        let drop_req = unsafe { crate::wm::DROP_TRANSFER.take(msg.wParam) };
+        let drop_req = crate::wm::DROP_TRANSFER.take(msg.wParam).unwrap();
         assert!(drop_req.cut);
         assert!(drop_req.async_drop.is_some());
         end_async_drop(drop_req.async_drop, true);

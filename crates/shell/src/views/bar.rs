@@ -4,6 +4,7 @@ use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
+use smooth_core::badges;
 use smooth_core::color::rgb;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
@@ -67,15 +68,37 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
 pub fn toast_size(st: &State, sh: &Shared) -> (f32, f32) {
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: TOAST_H };
     toast_flow(&mut f, st, None);
-    (f.x.ceil().max(1.0), TOAST_H)
+    let n = st.toast.as_ref().map_or(0, |t| note_buttons(st, &t.note).len()) as f32;
+    let row = if n > 0.0 { NOTE_ROW } else { 0.0 };
+    (f.x.ceil().max(n * 108.0 + 28.0).max(1.0), TOAST_H + row)
+}
+/// The height of a row of buttons under a notification.
+pub const NOTE_ROW: f32 = 40.0;
+/// What can be done with a notification: a glyph, the words and the act.
+pub fn note_buttons(st: &State, n: &smooth_platform::notify::Note) -> Vec<(Option<char>, String, Act)> {
+    // Writing needs the list in the panel, which can be switched off.
+    let reply = n.answer.reply.iter().filter(|_| st.cfg.home.notifications).map(|_| (Some(g::EDIT), tr("Reply").to_string(), Act::NoteReply(n.id)));
+    reply.chain(n.answer.buttons.iter().enumerate().map(|(i, b)| (None, b.label.clone(), Act::NotePress(n.id, i)))).collect()
+}
+pub fn note_row(ui: &mut Ui, n: &smooth_platform::notify::Note, r: Rect) {
+    let buttons = note_buttons(ui.st, n);
+    let busy = ui.st.answering.contains(&n.id);
+    for ((glyph, label, act), r) in buttons.iter().zip(r.columns(buttons.len(), 8.0)) {
+        ui.button(r, *glyph, label, if busy { Kind::Quiet } else { Kind::Normal }, act.clone());
+    }
 }
 pub fn toast_draw(ui: &mut Ui) {
     let Some(t) = &ui.st.toast else { return };
-    let a = ui.p.area();
+    let mut a = ui.p.area();
+    let mut row = a;
+    let head = a.h.min(TOAST_H);
+    a = row.cut_top(head);
     let act = match &t.to {
         To::Sender => Act::NoteOpen(t.note.id),
         To::Thread(id) => Act::Agent(id.clone()),
         To::Update => Act::Open(What::Update),
+        To::Drives => Act::Open(What::Quick(Quick::Drives)),
+        To::Balloon(_) => Act::BalloonOpen,
     };
     let label = format!("{}: {}. {}", t.note.app, t.note.title, t.note.body);
     let s = ui.spot(a, &label, a.h / 2.0, act);
@@ -84,6 +107,9 @@ pub fn toast_draw(ui: &mut Ui) {
     let (st, c, h) = (ui.st, ui.c, a.h);
     let sh = ui.p.shared();
     toast_flow(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, Some(a.w));
+    if row.h > 0.0 {
+        note_row(ui, &t.note, rect(row.x + 14.0, row.y - 4.0, row.w - 28.0, 32.0));
+    }
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
@@ -648,7 +674,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
             let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows")) };
-            let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
+            let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}{}", st.mark_text(t)), 11.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
             s.drag = Some(t.id.clone());
@@ -660,7 +686,26 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 None => Drawn::Letter(name),
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
-            if !t.windows.is_empty() {
+            if let Some(b) = st.badge(t).and_then(|m| m.badge.clone()) {
+                let side = (icon.w * 0.56).round();
+                ui.out.sprites.push(Sprite { key: format!("badge:{}", t.id), r: rect(icon.right() - side * 0.72, icon.bottom() - side * 0.78, side, side), draw: Drawn::Icon(b, 1.0), magnify: false });
+            }
+            if let Some(p) = st.progress(t) {
+                // It takes the place of the dot. Work without a measure is a full line in a weak colour: nothing moves for it.
+                let line = rect(r.cx() - 12.0, r.bottom() - 6.0, 24.0, 3.4);
+                let col = match p.phase {
+                    badges::Phase::Error => c.bad,
+                    badges::Phase::Paused => c.warn,
+                    _ => c.accent,
+                };
+                let track = if p.phase == badges::Phase::Busy { col.alpha(0.5) } else { c.track };
+                let key = |part: &str| format!("{part}:{}", t.id);
+                // Later dots go below earlier ones.
+                if p.percent > 0 {
+                    ui.out.sprites.push(Sprite { key: key("done"), r: rect(line.x, line.y, (line.w * p.percent as f32 / 100.0).max(line.h), line.h), draw: Drawn::Dot(col), magnify: false });
+                }
+                ui.out.sprites.push(Sprite { key: key("track"), r: line, draw: Drawn::Dot(track), magnify: false });
+            } else if !t.windows.is_empty() {
                 let w = if on {
                     16.0
                 } else if t.windows.len() > 1 {

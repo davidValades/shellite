@@ -175,7 +175,7 @@ pub(super) unsafe fn on_ui(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 let hw = h as usize; // HWND is not Send
                 std::thread::spawn(move || {
                     map_drive_dialog(hw as HWND);
-                    unsafe { PostMessageW(hw as HWND, wm::WM_UI, 7, 0) };
+                    unsafe { crate::wm::order(hw as HWND, wm::WM_UI, 7, 0) };
                 });
             }
             20 if ui::nav_path(lp as usize).is_some_and(|p| p.as_os_str() == ui::RECENT) => show_recent(h),

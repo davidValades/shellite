@@ -328,6 +328,7 @@ pub fn watch(mode: Start) -> i32 {
         // Do this before either a retry or the handoff to Explorer.
         smooth_platform::taskbar::recover_work_areas();
         smooth_platform::desktops::recover_for("workspace-supervisor");
+        smooth_platform::still::recover("effects-supervisor");
         let exit = ended.ok().flatten().map(|c| c as u32);
         let code = exit.unwrap_or(guard::PANIC);
         fresh = code == UPDATED as u32;

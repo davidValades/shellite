@@ -175,12 +175,19 @@ fn premultiply(p: &mut Pixels) {
         }
     }
 }
+/// Other programs hand us icons too. No real one is bigger, and memory for one that says it is may not be there.
+const BIGGEST_ICON: i32 = 1024;
 pub fn from_hicon(icon: HICON) -> Option<Pixels> {
     unsafe {
         let mut i = ICONINFO::default();
         GetIconInfo(icon, &mut i).ok()?;
-        let color = (!i.hbmColor.is_invalid()).then(|| from_hbitmap(i.hbmColor)).flatten();
-        let mask = from_hbitmap(i.hbmMask);
+        let read = |b: HBITMAP| {
+            let mut m = BITMAP::default();
+            let known = !b.is_invalid() && GetObjectW(b.into(), size_of::<BITMAP>() as i32, Some(&mut m as *mut _ as _)) != 0;
+            // The mask of an icon without colours is twice as high.
+            (known && m.bmWidth <= BIGGEST_ICON && m.bmHeight.unsigned_abs() <= 2 * BIGGEST_ICON as u32).then(|| from_hbitmap(b)).flatten()
+        };
+        let (color, mask) = (read(i.hbmColor), read(i.hbmMask));
         let _ = DeleteObject(i.hbmColor.into());
         let _ = DeleteObject(i.hbmMask.into());
         let mut p = color?;
@@ -233,6 +240,18 @@ pub fn trim(p: Pixels) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_icon_too_big_to_be_one() {
+        let icon = |side: i32| unsafe {
+            let (color, mask) = (CreateBitmap(side, side, 1, 32, None), CreateBitmap(side, side, 1, 1, None));
+            let i = CreateIconIndirect(&ICONINFO { fIcon: true.into(), hbmColor: color, hbmMask: mask, ..Default::default() }).unwrap();
+            let p = from_hicon(i).map(|p| p.w);
+            let _ = (DestroyIcon(i), DeleteObject(color.into()), DeleteObject(mask.into()));
+            p
+        };
+        assert_eq!((icon(256), icon(3000)), (Some(256), None));
+        assert!(from_hicon(HICON(0x1234 as _)).is_none());
+    }
     #[test]
     fn trimming_keeps_the_drawing() {
         let mut p = Pixels { w: 32, h: 32, bgra: vec![0; 32 * 32 * 4] };

@@ -14,6 +14,7 @@ mod install;
 mod jobs;
 mod lasso;
 mod layout;
+mod marks;
 mod monitor;
 mod overlay;
 mod pick;
@@ -27,6 +28,7 @@ mod telemetry;
 mod ui;
 mod uia;
 mod update;
+mod usb;
 mod views;
 mod win;
 
@@ -189,6 +191,7 @@ fn run(trial: bool) {
     // Only the instance that owns the data folder may undo a previous hide.
     if !trial {
         smooth_platform::desktops::recover();
+        smooth_platform::still::recover("effects-start");
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));

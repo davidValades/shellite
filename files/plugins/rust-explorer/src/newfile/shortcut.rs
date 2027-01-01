@@ -173,7 +173,7 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: usize, lp: isize) -> LRE
             if DLG.with_borrow_mut(|d| d.as_mut().is_some_and(|d| !std::mem::take(&mut d.error).is_empty())) { InvalidateRect(win, ptr::null(), 0); }
             0
         }
-        WM_DLG_KEY => {
+        WM_DLG_KEY if crate::wm::ordered(win, msg, wp, lp) => {
             match wp as u16 {
                 VK_RETURN => submit(),
                 VK_ESCAPE => close(),
@@ -187,8 +187,9 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: usize, lp: isize) -> LRE
         }
         wm::WM_LINK_MADE => {
             match wm::LINK_MADE.take(wp) {
-                Ok(lnk) => DLG.with_borrow_mut(|d| if let Some(d) = d { d.made = Some(lnk); d.done = true; }),
-                Err(e) => fail(win, e),
+                Some(Ok(lnk)) => DLG.with_borrow_mut(|d| if let Some(d) = d { d.made = Some(lnk); d.done = true; }),
+                Some(Err(e)) => fail(win, e),
+                None => {}
             }
             0
         }

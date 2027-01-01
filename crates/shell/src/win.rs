@@ -127,6 +127,12 @@ fn call_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("SmoothShellCall")) }
 }
 
+/// Whether the screen is on, if that is what the message is about.
+fn display_state(at: isize) -> Option<bool> {
+    let s = unsafe { smooth_platform::foreign::peek::<POWERBROADCAST_SETTING>(at) }?;
+    (s.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE).then_some(s.Data[0] != 0)
+}
+
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         let me = id(h);
@@ -247,9 +253,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_POWERBROADCAST => match w.0 as u32 {
                 PBT_APMRESUMEAUTOMATIC => push(Ev::Resumed),
                 PBT_POWERSETTINGCHANGE => {
-                    let s = &*(l.0 as *const POWERBROADCAST_SETTING);
-                    if s.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE {
-                        push(Ev::Visible(s.Data[0] != 0));
+                    // Any program can post this with any number.
+                    if let Some(on) = display_state(l.0) {
+                        push(Ev::Visible(on));
                     }
                 }
                 _ => push(Ev::Power),
@@ -554,6 +560,17 @@ fn call_at(home: &HSTRING, c: Call) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_wrong_message_about_the_power_says_nothing() {
+        for at in [0, 1, 0x1234, -1, isize::MAX] {
+            assert_eq!(super::display_state(at), None);
+        }
+        use windows::Win32::System::Power::POWERBROADCAST_SETTING;
+        let mut s = POWERBROADCAST_SETTING { PowerSetting: windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DataLength: 4, Data: [1] };
+        assert_eq!(super::display_state(&raw const s as isize), Some(true));
+        s.PowerSetting = Default::default();
+        assert_eq!(super::display_state(&raw const s as isize), None);
+    }
     #[test]
     fn utf16_cursor_handles_cjk_and_surrogates() {
         assert_eq!(utf16_to_char_offset("hai'hao", 3), 3);

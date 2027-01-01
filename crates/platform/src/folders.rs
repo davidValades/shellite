@@ -22,6 +22,9 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const KINDS: [&str; 3] = ["Directory", "Drive", "Folder"];
+/// Archives that Windows shows like folders, and searches. Taken only while they lead to Explorer: whoever chose another
+/// program for `.7z` has another name here, and one that put itself behind these names stays there.
+const LIKE_FOLDERS: [&str; 5] = ["CompressedFolder", "ArchiveFolder", "CABFolder", "search-ms", "search"];
 
 /// A tiny per-user snapshot for the independent file manager. No TOML parser or idle polling there.
 /// See files/plugins/rust-explorer/src/ownstyle.rs.
@@ -55,10 +58,10 @@ pub fn dress_as_before() {
 fn verb(kind: &str) -> String {
     format!(r"Software\Classes\{kind}\shell")
 }
-fn make(path: &str, how: REG_OPEN_CREATE_OPTIONS) -> bool {
+fn make(root: HKEY, path: &str, how: REG_OPEN_CREATE_OPTIONS) -> bool {
     unsafe {
         let mut k = HKEY::default();
-        let r = RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(path), None, None, how, KEY_WRITE, None, &mut k, None);
+        let r = RegCreateKeyExW(root, &HSTRING::from(path), None, None, how, KEY_WRITE, None, &mut k, None);
         r.is_ok() && RegCloseKey(k).is_ok()
     }
 }
@@ -68,34 +71,49 @@ fn changed() {
 /// Open folders with this program. The entries are gone by themselves when the user signs out, whatever happens to us, and
 /// those of another file manager stay as they are. Returns for how many kinds of folders it is so.
 pub fn take_over(exe: &Path) -> usize {
-    let exe = exe.to_string_lossy();
-    let mut n = 0;
-    for kind in KINDS {
-        let shell = verb(kind);
-        let command = format!(r"{shell}\open\command");
-        if util::reg_keys(HKEY_CURRENT_USER, &shell).iter().any(|k| k.eq_ignore_ascii_case("open")) {
-            if !util::reg_text(HKEY_CURRENT_USER, &command, "").is_some_and(|c| session::same_program(&c, &exe)) {
-                continue;
-            }
-        } else if !make(&shell, REG_OPTION_NON_VOLATILE) || !make(&command, REG_OPTION_VOLATILE) {
-            continue;
-        }
-        // While there is a `DelegateExecute`, also the one for all users, Windows does not look at the command.
-        let set = |name, value: &str| util::reg_set_text(HKEY_CURRENT_USER, &command, name, value).is_ok();
-        n += usize::from(set("", &format!("\"{exe}\" \"%1\"")) && set("DelegateExecute", ""));
-    }
+    let n = take_in(HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, &exe.to_string_lossy());
     changed();
     n
 }
+fn take_in(user: HKEY, machine: HKEY, exe: &str) -> usize {
+    let mut n = 0;
+    for kind in KINDS.into_iter().chain(LIKE_FOLDERS) {
+        let shell = verb(kind);
+        let command = format!(r"{shell}\open\command");
+        if util::reg_keys(user, &shell).iter().any(|k| k.eq_ignore_ascii_case("open")) {
+            if !util::reg_text(user, &command, "").is_some_and(|c| session::same_program(&c, exe)) {
+                continue;
+            }
+        } else if KINDS.contains(&kind) {
+            if !make(user, &shell, REG_OPTION_NON_VOLATILE) || !make(user, &command, REG_OPTION_VOLATILE) {
+                continue;
+            }
+        } else if !util::reg_text(machine, &command, "").is_some_and(|c| explorers(&c)) || !make(user, &command, REG_OPTION_VOLATILE) {
+            // Of these not even an empty key stays behind after the user signs out.
+            continue;
+        }
+        // While there is a `DelegateExecute`, also the one for all users, Windows does not look at the command.
+        let set = |name, value: &str| util::reg_set_text(user, &command, name, value).is_ok();
+        n += usize::from(set("", &format!("\"{exe}\" \"%1\"")) && set("DelegateExecute", ""));
+    }
+    n
+}
+/// `%SystemRoot%\Explorer.exe /idlist,%I,%L`, whatever comes after the program.
+fn explorers(command: &str) -> bool {
+    shellite_ahead::route::command(&session::split(command).0, "").is_some()
+}
 /// As it was.
 pub fn give_back(exe: &Path) {
-    for kind in KINDS {
+    give_in(HKEY_CURRENT_USER, &exe.to_string_lossy());
+    changed();
+}
+fn give_in(user: HKEY, exe: &str) {
+    for kind in KINDS.into_iter().chain(LIKE_FOLDERS) {
         let open = format!(r"{}\open", verb(kind));
-        if util::reg_text(HKEY_CURRENT_USER, &format!(r"{open}\command"), "").is_some_and(|c| session::same_program(&c, &exe.to_string_lossy())) {
-            util::reg_delete_tree(HKEY_CURRENT_USER, &open);
+        if util::reg_text(user, &format!(r"{open}\command"), "").is_some_and(|c| session::same_program(&c, exe)) {
+            util::reg_delete_tree(user, &open);
         }
     }
-    changed();
 }
 
 /// Our file manager can make its next window before it is asked for one. It does so for as long as somebody has begun with it.
@@ -306,6 +324,52 @@ mod tests {
         for h in v {
             let s = look(h);
             println!("{h:x}: {s:?} -> {:?}", session::guest(s.as_ref(), 1500));
+        }
+    }
+
+    /// A registry in a file of its own. That of the user is never opened.
+    fn hive(name: &str) -> (HKEY, std::path::PathBuf) {
+        let file = std::env::temp_dir().join(format!("shellite-{name}-{}.hiv", std::process::id()));
+        let mut k = HKEY::default();
+        unsafe { RegLoadAppKeyW(&HSTRING::from(file.as_os_str()), &mut k, KEY_ALL_ACCESS.0, REG_PROCESS_APPKEY, None) }.ok().unwrap();
+        (k, file)
+    }
+    #[test]
+    fn archives_and_searches_are_taken_only_from_explorer() {
+        let ((user, a), (machine, b)) = (hive("user"), hive("machine"));
+        let command = |kind: &str| format!(r"{}\open\command", verb(kind));
+        for (kind, line) in [
+            ("CompressedFolder", r"%SystemRoot%\Explorer.exe /idlist,%I,%L"),
+            ("ArchiveFolder", r"%SystemRoot%\Explorer.exe /idlist,%I,%L"),
+            ("CABFolder", r#""C:\Program Files\Cabs\cabs.exe" "%1""#),
+            ("search-ms", r"%SystemRoot%\Explorer.exe /separate,/idlist,%I,%L"),
+            ("search", r"%SystemRoot%\Explorer.exe /separate,/idlist,%I,%L"),
+        ] {
+            util::reg_set_text(machine, &command(kind), "", line).unwrap();
+        }
+        // Somebody has another program for searches, for this user only.
+        let other = r#""C:\Everything\everything.exe" "%1""#;
+        util::reg_set_text(user, &command("search"), "", other).unwrap();
+        let exe = r"C:\Program Files\Shellite\shellite-files.exe";
+        let ours = |kind: &str| util::reg_text(user, &command(kind), "").is_some_and(|c| session::same_program(&c, exe));
+        for _ in 0..2 {
+            assert_eq!(take_in(user, machine, exe), KINDS.len() + 3);
+            for kind in ["Directory", "CompressedFolder", "ArchiveFolder", "search-ms"] {
+                assert!(ours(kind), "{kind}");
+                assert_eq!(util::reg_text(user, &command(kind), "DelegateExecute").as_deref(), Some(""), "{kind}");
+            }
+        }
+        assert_eq!(util::reg_text(user, &command("CABFolder"), ""), None);
+        give_in(user, exe);
+        for kind in KINDS.into_iter().chain(LIKE_FOLDERS).filter(|k| *k != "search") {
+            assert_eq!(util::reg_text(user, &command(kind), ""), None, "{kind}");
+        }
+        assert_eq!(util::reg_text(user, &command("search"), "").as_deref(), Some(other));
+        for (k, file) in [(user, a), (machine, b)] {
+            let _ = unsafe { RegCloseKey(k) };
+            for end in ["", ".LOG1", ".LOG2"] {
+                let _ = std::fs::remove_file(format!("{}{end}", file.display()));
+            }
         }
     }
 }

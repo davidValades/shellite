@@ -254,7 +254,7 @@ pub fn has_icon(exe: &str) -> bool {
 }
 /// The icon straight from the file it is in. The usual way leaves every icon it has touched in a
 /// list of the shell's, at 256×256 and for as long as the process lives: 48 MB for all apps here.
-fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
+pub(crate) fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
     unsafe {
         let x: IExtractIconW = it.BindToHandler(None, &BHID_SFUIObject).ok()?;
         let (mut path, mut index, mut flags) = ([0u16; 1024], 0, 0);
@@ -283,11 +283,52 @@ pub fn preview(path: &str, px: i32) -> Option<Pixels> {
 /// Open a file the way "Open with" does, in the program whose name has `part` in it. Newer versions of the Snipping
 /// Tool take files in no other way.
 fn open_with(path: &str, part: &str) -> bool {
-    let (path, part) = (path.to_string(), part.to_string());
+    let part = part.to_string();
+    hand(path, move |h| handler_name(h).contains(&part))
+}
+/// Open a file in a program that says it can: the one with this id, or at this path. False if it does not say so.
+pub fn open_in(path: &str, id: &str, exe: &str) -> bool {
+    let (id, exe) = (id.to_lowercase(), exe.to_lowercase());
+    let at = exe.clone();
+    let known = hand(path, move |h| {
+        let own = || h.cast::<IObjectWithAppUserModelID>().and_then(|h| unsafe { h.GetAppID() }).map(take).unwrap_or_default().to_lowercase();
+        !exe.is_empty() && handler_name(h) == exe || !id.is_empty() && own() == id
+    });
+    known || as_program(path, &at)
+}
+/// Some programs only say how they open files, and not which.
+fn as_program(path: &str, exe: &str) -> bool {
+    let Some(name) = Path::new(exe).file_name().filter(|n| Path::new(n).extension().is_some_and(|e| e == "exe")) else { return false };
+    let class = HSTRING::from(format!(r"Applications\{}", name.to_string_lossy()));
+    let (mut b, mut n) = ([0u16; 1024], 1024);
+    unsafe {
+        let found = AssocQueryStringW(ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE, &class, w!("open"), Some(PWSTR(b.as_mut_ptr())), &mut n);
+        // Another program may have the same name.
+        if found.is_err() || !crate::util::text(&b).eq_ignore_ascii_case(exe) {
+            return false;
+        }
+        let file = HSTRING::from(path);
+        let mut how = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_CLASSNAME | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpVerb: w!("open"),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpClass: PCWSTR(class.as_ptr()),
+            nShow: windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        ShellExecuteExW(&mut how).is_ok()
+    }
+}
+fn handler_name(h: &IAssocHandler) -> String {
+    unsafe { h.GetName() }.map(take).unwrap_or_default().to_lowercase()
+}
+fn hand(path: &str, fits: impl Fn(&IAssocHandler) -> bool + Send + 'static) -> bool {
+    let path = path.to_string();
     // The handlers refuse to work on a thread that shares its objects with others.
     let own = std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let done = invoke(&path, &part).is_ok();
+        let done = invoke(&path, fits).is_ok();
         if done {
             // Leaving at once would take the request along.
             std::thread::sleep(std::time::Duration::from_secs(2));
@@ -297,9 +338,9 @@ fn open_with(path: &str, part: &str) -> bool {
     });
     own.join().unwrap_or(false)
 }
-fn invoke(path: &str, part: &str) -> Result<()> {
+fn invoke(path: &str, fits: impl Fn(&IAssocHandler) -> bool) -> Result<()> {
     unsafe {
-        let ext = path.rfind('.').map(|i| &path[i..]).unwrap_or_default();
+        let ext = Path::new(path).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         let all: IEnumAssocHandlers = SHAssocEnumHandlers(&HSTRING::from(ext), ASSOC_FILTER_NONE)?;
         loop {
             let (mut one, mut n) = ([None], 0);
@@ -307,7 +348,7 @@ fn invoke(path: &str, part: &str) -> Result<()> {
                 return Err(E_FAIL.into());
             }
             let Some(h) = one[0].take() else { continue };
-            if h.GetName().map(take).is_ok_and(|name| name.to_lowercase().contains(part)) {
+            if fits(&h) {
                 let data: IDataObject = item(path)?.BindToHandler(None, &BHID_DataObject)?;
                 return h.Invoke(&data);
             }
@@ -374,31 +415,7 @@ pub(crate) fn file_route(id: &str) -> Option<shellite_ahead::route::Route> {
 /// An archive that Windows would show in a window of Explorer. Files shows it like a folder. With another program for
 /// archives it stays a file for that program.
 pub(crate) fn explorers_archive(path: &Path) -> bool {
-    archive_of(path, || unsafe {
-        let mut kind = [0u16; 128];
-        let mut n = kind.len() as u32;
-        AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_PROGID, w!(".zip"), None, Some(PWSTR(kind.as_mut_ptr())), &mut n).is_ok().then(|| crate::util::text(&kind))
-    })
-}
-fn archive_of(path: &Path, kind: impl FnOnce() -> Option<String>) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && path.is_file() && kind().is_some_and(|k| k.eq_ignore_ascii_case("CompressedFolder"))
-}
-#[test]
-fn only_archives_that_explorer_would_show_are_folders() {
-    let dir = std::env::temp_dir().join(format!("shellite-zip-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("folder.zip")).unwrap();
-    let (zip, text) = (dir.join("a, b.ZIP"), dir.join("a.txt"));
-    for file in [&zip, &text] {
-        std::fs::write(file, b"").unwrap();
-    }
-    let explorer = || Some("CompressedFolder".to_owned());
-    assert!(archive_of(&zip, explorer));
-    assert!(!archive_of(&zip, || Some("7-Zip.zip".into())));
-    assert!(!archive_of(&zip, || None));
-    for other in [&text, &dir.join("folder.zip"), &dir.join("gone.zip")] {
-        assert!(!archive_of(other, || panic!("nothing to ask")), "{other:?}");
-    }
-    std::fs::remove_dir_all(dir).unwrap();
+    shellite_ahead::archive::explorers(path)
 }
 
 pub(crate) fn shortcut_route(path: &Path) -> Option<shellite_ahead::route::Route> {
@@ -747,5 +764,56 @@ mod tests {
         let _ = std::fs::remove_file(&at);
         assert_eq!(target.to_lowercase(), format!(r"{windows}\System32\cmd.exe").to_lowercase());
         assert_eq!(args, format!(r#"/k dir "{windows}\Fonts""#));
+    }
+
+    /// The programs are copies of one that writes its name next to them, and the registry is a file that only this process has.
+    #[test]
+    fn a_document_opens_in_the_program_it_is_from() {
+        use windows::Win32::System::Registry::*;
+        if !crate::away::away("a_document_opens_in_the_program_it_is_from") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("shellite-own-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let mut hive = HKEY::default();
+        unsafe {
+            RegLoadAppKeyW(&HSTRING::from(at("hive")), &mut hive, (KEY_READ | KEY_WRITE).0, 0, None).ok().unwrap();
+            RegOverridePredefKey(HKEY_CLASSES_ROOT, Some(hive)).ok().unwrap();
+        }
+        let put = |key: &str, name: &str, v: &str| unsafe {
+            let mut k = HKEY::default();
+            RegCreateKeyW(hive, &HSTRING::from(key), &mut k).ok().unwrap();
+            let v: Vec<u8> = v.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            RegSetValueExW(k, &HSTRING::from(name), None, REG_SZ, Some(&v)).ok().unwrap();
+            RegCloseKey(k).ok().unwrap();
+        };
+        for (class, name) in [("Test.Usual", "usual"), ("Test.Other", "other"), (r"Applications\quiet.exe", "quiet"), ("Test.Unlisted", "unlisted")] {
+            let exe = at(&format!("{name}.exe"));
+            std::fs::copy(r"C:\Windows\System32\cmd.exe", &exe).unwrap();
+            put(&format!(r"{class}\shell\open\command"), "", &format!("\"{exe}\" /c echo \"%1\">\"{}\"", at(&format!("{name}.txt"))));
+        }
+        put(".shellitetest", "", "Test.Usual");
+        put(r".shellitetest\OpenWithProgids", "Test.Other", "");
+        let doc = at("a letter.shellitetest");
+        std::fs::write(&doc, "").unwrap();
+        for name in ["other", "quiet", "usual"] {
+            assert!(open_in(&doc, "", &at(&format!("{}.exe", name.to_uppercase()))), "{name}");
+            let since = std::time::Instant::now();
+            while std::fs::read_to_string(at(&format!("{name}.txt"))).unwrap_or_default().trim() != format!("\"{doc}\"") {
+                assert!(since.elapsed() < std::time::Duration::from_secs(10), "{name} did not get it");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let others = ["other", "quiet", "usual"].iter().filter(|n| Path::new(&at(&format!("{n}.txt"))).exists()).count();
+            assert_eq!(others, 1, "only {name}");
+            std::fs::remove_file(at(&format!("{name}.txt"))).unwrap();
+        }
+        // One that never said it can, one of the same name elsewhere, and none.
+        assert!(!open_in(&doc, "", &at("unlisted.exe")) && !open_in(&doc, "", r"C:\elsewhere\quiet.exe") && !open_in(&doc, "", ""));
+        unsafe {
+            RegOverridePredefKey(HKEY_CLASSES_ROOT, None).ok().unwrap();
+            RegCloseKey(hive).ok().unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

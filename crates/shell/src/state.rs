@@ -393,6 +393,8 @@ pub enum Quick {
     Bluetooth,
     Sound,
     Power,
+    /// What can be taken out.
+    Drives,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -456,6 +458,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// An answer to a notification.
+    Reply,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -498,6 +502,10 @@ pub enum Act {
     App(String),
     Windows(String),
     Launch(String),
+    /// Something from the jump list of an app.
+    Jump(String, std::sync::Arc<os::jumps::Jump>),
+    /// Pin it to that list, or take it off.
+    JumpPin(String, std::sync::Arc<os::jumps::Jump>, bool),
     Admin(String),
     NewWindow(String),
     Pin(String),
@@ -538,6 +546,11 @@ pub enum Act {
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
+    /// Press one of the buttons of a notification.
+    NotePress(u32, usize),
+    /// Write an answer to it, or stop doing so.
+    NoteReply(u32),
+    BalloonOpen,
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
@@ -560,6 +573,10 @@ pub enum Act {
     Mixer,
     Mute,
     MuteApp(String, bool),
+    /// Let go of a device that is plugged in.
+    /// A button that a program has in the preview of its window: window, button, and whether the preview goes away.
+    Press(isize, u32, bool),
+    RemoveDrive(String),
     Mode(os::power::Mode),
     Plan(u128),
     Tray(usize),
@@ -641,6 +658,10 @@ pub enum To {
     /// A thread of T3 Code.
     Thread(String),
     Update,
+    /// What can be taken out.
+    Drives,
+    /// The program behind an icon in the notification area.
+    Balloon(os::tray::Balloon),
 }
 
 /// What is known about new versions.
@@ -767,6 +788,8 @@ pub struct State {
     pub names: HashMap<String, String>,
     pub active: isize,
     pub attention: HashSet<isize>,
+    /// What programs put on their buttons, by window.
+    pub marks: HashMap<isize, crate::marks::Mark>,
     pub tasks: Vec<Task>,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
@@ -787,6 +810,9 @@ pub struct State {
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
+    pub drives: Vec<smooth_core::usb::Drive>,
+    /// Those Windows has been asked to let go of.
+    pub removing: HashSet<String>,
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
@@ -833,6 +859,11 @@ pub struct State {
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
+    /// The jump list of the app whose menu is open.
+    pub jumps: os::jumps::Found,
+    /// Pictures for it, by `Jump::key`. They go with the menu, and nothing is loaded for one that is gone.
+    pub jump_icons: HashMap<String, Rc<Bitmap>>,
+    pub jump_open: std::sync::Arc<()>,
     pub timer: Option<Timer>,
 
     // The interface itself.
@@ -849,6 +880,10 @@ pub struct State {
     pub selected: usize,
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
+    /// The notification that is being answered in words.
+    pub reply: Option<u32>,
+    /// Those whose program has an answer and has not taken it yet.
+    pub answering: Vec<u32>,
     pub switch: Vec<isize>,
     pub overview: Option<Overview>,
     pub monitor: isize,
@@ -878,6 +913,7 @@ impl State {
             names: Default::default(),
             active: 0,
             attention: Default::default(),
+            marks: Default::default(),
             agents: None,
             tasks: vec![],
             order: vec![],
@@ -897,6 +933,8 @@ impl State {
             mode: None,
             plans: vec![],
             in_use: Default::default(),
+            drives: vec![],
+            removing: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
             traffic: Default::default(),
@@ -938,6 +976,9 @@ impl State {
             wallpaper: None,
             wallpapers: vec![],
             recent: vec![],
+            jumps: Default::default(),
+            jump_icons: Default::default(),
+            jump_open: Default::default(),
             timer: None,
             tab: Tab::Stash,
             day: Date::of(now),
@@ -950,6 +991,8 @@ impl State {
             selected: 0,
             screen_day: 0,
             wifi_ask: None,
+            reply: None,
+            answering: vec![],
             switch: vec![],
             overview: None,
             monitor: 0,
@@ -1058,6 +1101,19 @@ impl State {
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
+    }
+    pub fn forget_jumps(&mut self) {
+        self.jumps = Default::default();
+        self.jump_icons = Default::default();
+        self.jump_open = Default::default();
+    }
+    /// What Windows may know an app by when it keeps its jump list.
+    pub fn jump_names(&self, id: &str) -> Vec<String> {
+        let windows = self.wins.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| w.aumid.clone());
+        let mut v: Vec<String> = [id.to_string()].into_iter().chain(windows).chain(self.app(id).map(|a| a.target.clone())).collect();
+        let mut seen = std::collections::HashSet::new();
+        v.retain(|n| !n.is_empty() && seen.insert(n.to_lowercase()));
+        v
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
@@ -1286,7 +1342,7 @@ mod tests {
     #[test]
     fn notifications_leave_the_pill_alone() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
-        let note = os::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: "Body".into(), at: 0, face: None, link: None };
+        let note = os::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: "Body".into(), at: 0, face: None, link: None, answer: Default::default() };
         st.toast = Some(Toast { note: note.clone(), until: Instant::now() + Duration::from_secs(10), to: To::Sender });
         assert!(st.has_toast());
         assert_eq!(st.pill(), Pill::Idle);

@@ -78,6 +78,8 @@ fn main() {
                 let _ = tx.send(net::Cmd::Devices);
                 wait(4000);
             }
+            // Only looks: nothing is asked to leave.
+            "usb" => println!("{:?} in {:?}", usb::scan(), t.elapsed()),
             "power" => {
                 println!("{:?} {:?}", power::battery(), power::mode());
                 println!("{:?}", power::plans());

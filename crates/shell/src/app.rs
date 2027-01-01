@@ -139,6 +139,7 @@ pub struct Services {
     pub power: Sender<power::Pick>,
     pub stats: Sender<StatsAsk>,
     pub clips: Sender<()>,
+    pub usb: Sender<os::usb::Cmd>,
     pub loader: Loader,
 }
 impl Services {
@@ -300,6 +301,7 @@ impl App {
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
+            usb: os::usb::start(link.post(Msg::Usb)),
             loader: Loader::new(&link),
         };
         let mut a = App {
@@ -1191,16 +1193,23 @@ impl App {
                 st.in_use = v;
                 self.dirty |= topic::PRIVACY;
             }
+            Msg::Usb(e) => self.usb(e),
             Msg::Notes(e) => self.notes(e),
+            Msg::Answered(id, taken, written) => self.answered(id, taken, written),
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
+                self.front_changed();
                 if self.game {
                     self.after(Tick::Windows, 40);
                 }
             }
             Msg::Windows(wins::Change::Opened(h, uncovered)) => self.opened(h, uncovered),
+            Msg::Windows(wins::Change::Edge(at)) => {
+                self.shown.edge = at;
+                self.dirty |= topic::VIEW;
+            }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
@@ -1418,6 +1427,24 @@ impl App {
             Msg::Name(exe, name) => {
                 st.names.insert(exe, name);
                 self.dirty |= topic::APPS | topic::STATS;
+            }
+            Msg::Jumps(id, found) => {
+                // Another menu may be open by now, or a button of this one held down.
+                let there = matches!(&self.shown.menu, Some(Panel { what: What::Menu(Menu::App(open)), .. }) if *open == id);
+                if there && !matches!(self.grab, crate::input::Grab::Press { slot: Slot::Menu, .. }) {
+                    let keys: std::collections::HashSet<_> = found.groups.iter().flat_map(|g| &g.items).map(|j| j.key()).collect();
+                    st.jump_icons.retain(|k, _| keys.contains(k));
+                    st.jumps = found;
+                    self.dirty |= topic::VIEW;
+                    // The lines have new numbers.
+                    self.show_focus(None);
+                }
+            }
+            Msg::JumpIcons(id, icons) => {
+                if matches!(&self.shown.menu, Some(Panel { what: What::Menu(Menu::App(open)), .. }) if *open == id) {
+                    st.jump_icons.extend(icons.into_iter().map(|(k, p)| (k, Bitmap::new(p.w, p.h, p.bgra))));
+                    self.dirty |= topic::VIEW;
+                }
             }
             Msg::Recent(v) => {
                 st.recent = v;
@@ -1965,6 +1992,7 @@ impl App {
         st.attention.retain(|h| owner.contains_key(h));
         let previous = std::mem::replace(&mut st.wins, list);
         (st.owner, st.tasks) = (owner, tasks);
+        st.follow_marks(&previous);
         if st.overview.is_some() {
             self.refresh_overview(&previous);
         }
@@ -2077,7 +2105,7 @@ impl App {
             }
             let s = &self.screens[n];
             let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what));
-            let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
+            let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at)) || self.shown.edge.is_some_and(|e| e.0 == id);
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
             // A screenshot preview can float above the pill while the other islands stay hidden.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
@@ -2395,6 +2423,7 @@ impl App {
     }
     pub fn close_menu(&mut self) {
         if self.shown.menu.take().is_some() {
+            self.st.forget_jumps();
             self.focus = None;
             self.dirty |= topic::VIEW;
         }
@@ -2404,6 +2433,12 @@ impl App {
         self.shown.tip = None;
         self.cancel(Tick::Tip);
         self.focus = None;
+        self.st.forget_jumps();
+        if let What::Menu(Menu::App(id)) = &what {
+            if !id.starts_with("steam:") {
+                jobs::jumps(&self.link, id.clone(), self.st.jump_names(id), std::sync::Arc::downgrade(&self.st.jump_open));
+            }
+        }
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
         self.dirty |= topic::VIEW;
         if !self.run.hands_off {
@@ -2477,7 +2512,7 @@ impl App {
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
-        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
+        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None, answer: Default::default() };
         self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
@@ -2558,12 +2593,18 @@ impl App {
                 self.st.tray = v;
                 self.dirty |= topic::TRAY;
             }
-            tray::Event::Balloon { hwnd, title, body } => {
-                let exe = self.st.tray.iter().find(|i| i.hwnd == hwnd).and_then(|i| util::process_path(tray::owner_pid(i))).unwrap_or_default();
+            tray::Event::Task(h, news) => self.mark(h, news),
+            tray::Event::Balloon { from, title, body } => {
+                let exe = util::process_path(wins::pid(util::hwnd(from.hwnd()))).unwrap_or_default();
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None });
+                    let note = notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None, answer: Default::default() };
+                    self.toast(note.clone());
+                    if let Some(t) = self.st.toast.as_mut().filter(|t| t.note == note) {
+                        from.shown();
+                        t.to = To::Balloon(from);
+                    }
                 }
             }
         }

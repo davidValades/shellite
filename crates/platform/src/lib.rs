@@ -2,9 +2,12 @@
 //!
 //! Slow or blocking calls run on worker threads and report back through a `Post` closure.
 //! Nothing here knows about the interface.
+pub mod activator;
 pub mod agents;
 pub mod apps;
 pub mod audio;
+#[cfg(test)]
+mod away;
 pub mod clipboard;
 mod desk_account;
 pub mod desk_drop;
@@ -18,7 +21,9 @@ pub mod desktop;
 pub mod desktops;
 pub mod files;
 pub mod folders;
+pub mod foreign;
 pub mod image;
+pub mod jumps;
 pub mod keys;
 pub mod media;
 pub mod net;
@@ -29,10 +34,13 @@ pub mod privacy;
 pub mod recovery;
 pub mod sqlite;
 pub mod stats;
+pub mod still;
 pub mod taskbar;
 pub mod thermal_service;
 pub mod thermal_setup;
+pub mod tiles;
 pub mod tray;
+pub mod usb;
 pub mod util;
 pub mod wallpaper;
 pub mod web;

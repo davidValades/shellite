@@ -110,7 +110,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     }
                 } else if (nm.code == NM_CLICK) == single_click() && !(nm.code == NM_CLICK && ui::in_grouped_margin_press()) {
                     // a double click on empty space (a single one in single-click mode) goes up one folder, like QTTabBar (#139)
-                    PostMessageW(h, WM_NAV, 4, 0);
+                    crate::wm::order(h, WM_NAV, 4, 0);
                 }
             }
             NM_RCLICK if nm.hwndFrom == list && !desk() => {

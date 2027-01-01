@@ -186,7 +186,7 @@ unsafe fn key(hw: HWND, vk: u16, from: HWND) {
 unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
     match m {
         WM_KEYDOWN if wp as u16 == VK_RETURN && lp & (1 << 30) != 0 => return 0, // still held from the menu that opened this window: not an answer
-        WM_KEYDOWN if matches!(wp as u16, VK_RETURN | VK_ESCAPE | VK_TAB | VK_PRIOR | VK_NEXT) => { SendMessageW(GetParent(h), WM_KEYSTEP, wp, h as isize); return 0; }
+        WM_KEYDOWN if matches!(wp as u16, VK_RETURN | VK_ESCAPE | VK_TAB | VK_PRIOR | VK_NEXT) => { crate::wm::order_now(GetParent(h), WM_KEYSTEP, wp, h as isize); return 0; }
         WM_CHAR if wp == 9 || wp == 13 || wp == 27 => return 0, // no beep; the parent handles the key
         WM_CHAR if wp == winrust_common::edits::CTRL_BACKSPACE => { winrust_common::edits::delete_word(h); return 0; }
         _ => {}
@@ -210,7 +210,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> LRES
         }
         WM_COMMAND if wp >> 16 == EN_CHANGE => refresh(hw),
         WM_SETFOCUS | WM_KILLFOCUS => _ = InvalidateRect(hw, ptr::null(), 0),
-        WM_KEYSTEP => key(hw, wp as u16, lp as HWND),
+        WM_KEYSTEP if crate::wm::ordered(hw, msg, wp, lp) => key(hw, wp as u16, lp as HWND),
         WM_KEYDOWN => key(hw, wp as u16, hw),
         WM_MOUSEWHEEL => {
             let turned = WHEEL.get() - i32::from((wp >> 16) as i16); // a touchpad sends many small parts of a notch

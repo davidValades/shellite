@@ -25,7 +25,8 @@ pub(super) const BTNS: [usize; 4] = [RESTORE, DELETE, RESTORE_ALL, EMPTY];
 pub(super) const HEAD_H: i32 = 136;
 pub(super) const EDIT_ID: usize = 200;
 pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
-pub(super) const WM_BIN_LOADED: u32 = WM_APP + 50; // loader worker -> UI: wp = generation, lp = Box<Vec<Item>>
+pub(super) const WM_BIN_LOADED: u32 = WM_APP + 50; // loader worker -> UI: wp = Box<(generation, items)>
+pub(super) const LOADED: crate::wm::Msg<(u64, Vec<Item>)> = crate::wm::Msg::new(WM_BIN_LOADED);
 pub(super) const TIMER_LOAD: usize = 1;
 
 // how far the background scan of `list()` is: the header shows it while the window is still responsive

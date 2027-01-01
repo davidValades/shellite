@@ -133,16 +133,12 @@ pub(super) unsafe fn receive(msg: &mut AppBarMsg) -> LRESULT {
         return LRESULT(0);
     }
     let output = matches!(msg.message, ABM_QUERYPOS | ABM_SETPOS | ABM_GETTASKBARPOS);
-    let shared = if output {
+    let answer = if output {
         if !appbar_needs_remarshal(size_of::<AppBarMsg>() as _, msg) {
             return LRESULT(0);
         }
-        let Some(api) = sh_shared() else { return LRESULT(0) };
-        let p = unsafe { (api.lock)(msg.shared as _, msg.source_pid) };
-        if p.is_null() {
-            return LRESULT(0);
-        }
-        Some((api, p))
+        let Some(s) = shared(msg) else { return LRESULT(0) };
+        Some(s)
     } else {
         None
     };
@@ -157,13 +153,8 @@ pub(super) unsafe fn receive(msg: &mut AppBarMsg) -> LRESULT {
     };
     let pid = window_pid(d.hwnd as i32 as isize);
     let result = target.map_or(0, |m| state().request(msg.message, d, m, pid));
-    if let Some((api, p)) = shared {
-        unsafe {
-            if result != 0 {
-                std::ptr::write_unaligned(p.cast::<AppBarDataV2>(), *d);
-            }
-            let _ = (api.unlock)(p);
-        }
+    if let Some(s) = answer.filter(|_| result != 0) {
+        unsafe { std::ptr::write_unaligned(s.at().cast::<AppBarDataV2>(), *d) };
     }
     LRESULT(result)
 }

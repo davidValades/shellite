@@ -14,6 +14,9 @@ use smooth_platform::wins::Win;
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
+/// The buttons that programs have in the previews of their windows.
+const OWN_BUTTONS: f32 = 34.0;
+const PREVIEW_ROW: f32 = 176.0;
 
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
@@ -26,7 +29,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             let n = st.windows_on(id, ctx.monitor).len().max(1);
             let cols = n.min(4) as f32;
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
+            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * preview_height(st, ctx, id) + 20.0 + keys).min(max))
         }
         What::Performance(i) => {
             let count = metric_rows(st, *i).count();
@@ -532,6 +535,12 @@ fn preview_player<'a>(st: &'a State, id: &str) -> Option<&'a Player> {
     (matches.next().is_none() && (p.can_prev || p.can_play_pause || p.can_next)).then_some(p)
 }
 
+/// Our own keys for a player do what its buttons would do, so there is only one of the two.
+fn preview_height(st: &State, ctx: Ctx, id: &str) -> f32 {
+    let own = preview_player(st, id).is_none() && st.windows_on(id, ctx.monitor).iter().any(|w| st.buttons(w.hwnd).next().is_some());
+    PREVIEW_ROW + if own { OWN_BUTTONS } else { 0.0 }
+}
+
 /// All windows of one app, as live pictures.
 fn app_windows(ui: &mut Ui, id: &str) {
     let (st, c) = (ui.st, ui.c);
@@ -545,7 +554,8 @@ fn app_windows(ui: &mut Ui, id: &str) {
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
     }
     let rows = list.len().div_ceil(4).max(1);
-    let step = ((area.h - 20.0) / rows as f32).min(176.0);
+    let step = ((area.h - 20.0) / rows as f32).min(preview_height(st, ui.ctx, id));
+    let own = preview_height(st, ui.ctx, id) > PREVIEW_ROW;
     for (n, w) in list.iter().enumerate() {
         let r = rect(13.0 + (n % 4) as f32 * 236.0, 13.0 + (n / 4) as f32 * step, PREVIEW.0, step - 6.0);
         let on = w.hwnd == st.active;
@@ -553,7 +563,24 @@ fn app_windows(ui: &mut Ui, id: &str) {
             ui.p.fill(r, 15.0, c.accent.alpha(0.18));
         }
         ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
-        preview(ui, w, r, true, player);
+        let mut shot = r;
+        if own {
+            own_buttons(ui, w.hwnd, shot.cut_bottom(OWN_BUTTONS));
+        }
+        preview(ui, w, shot, true, player);
+    }
+}
+fn own_buttons(ui: &mut Ui, h: isize, r: Rect) {
+    let st = ui.st;
+    let n = st.buttons(h).count() as f32;
+    for (i, b) in st.buttons(h).enumerate() {
+        let q = rect(r.cx() - n * 15.0 + i as f32 * 30.0, r.y, 30.0, r.h - 6.0);
+        if let Some(icon) = &b.icon {
+            ui.p.image_fit(icon, q.center(16.0, 16.0), if b.works() { 1.0 } else { 0.35 });
+        }
+        if b.works() {
+            ui.spot(q, &b.tip, 8.0, Act::Press(h, b.id, b.closes())).tip = (!b.tip.is_empty()).then(|| b.tip.clone());
+        }
     }
 }
 /// The name of a window and what it looks like now. `closes`: with a button for that.

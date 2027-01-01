@@ -120,7 +120,7 @@ pub(crate) unsafe fn finish_nav_drag(h: HWND, x: i32, y: i32, i: usize, moving: 
     InvalidateRect(h, ptr::null(), 0);
     if !moving {
         // a click: the pin or favorite opens, as other rows do on the press
-        if nav_hit(y) == Some(i) { PostMessageW(GetParent(h), crate::wm::WM_UI, 20, i as isize); }
+        if nav_hit(y) == Some(i) { crate::wm::order(GetParent(h), crate::wm::WM_UI, 20, i as isize); }
     } else if let (Some(gap), Some(sec), Some(path)) = (gap, drag_range(i), nav_path(i)) {
         let (from, to) = (i - sec.start, pins::drop_place(i - sec.start, gap));
         if to != from {

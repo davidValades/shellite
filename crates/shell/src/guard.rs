@@ -48,6 +48,8 @@ pub fn watch(pid: u32) {
         let _ = CloseHandle(p);
         (code, util::now() - started)
     };
+    // Only what that process left. A copy that is there already keeps its own.
+    smooth_platform::still::recover("effects-guard");
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
         restore("guard-exit", Some(code.0));

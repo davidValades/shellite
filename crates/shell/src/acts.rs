@@ -10,8 +10,9 @@ use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
+use smooth_core::toast::Press;
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{activator, apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -41,8 +42,8 @@ impl App {
         self.after(Tick::Windows, 80);
     }
     pub fn act(&mut self, a: Act, at: At) {
-        // A menu is gone once something was chosen from it.
-        if at.slot == Slot::Menu {
+        // A menu is gone once something was chosen from it. After a pin it shows the new list.
+        if at.slot == Slot::Menu && !matches!(a, Act::JumpPin(..)) {
             self.close_menu();
         }
         match a {
@@ -78,6 +79,21 @@ impl App {
             Act::App(id) => self.app(&id, at),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => self.launch(id, false, false, Some(at)),
+            Act::Jump(id, what) => {
+                self.expect();
+                self.close(false);
+                let exe = self.st.app(&id).map(|a| a.target.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| id.clone());
+                util::thread("jump", move || {
+                    smooth_platform::jumps::open(&what, &id, &exe);
+                });
+            }
+            Act::JumpPin(id, what, on) => {
+                if let Some(list) = self.st.jumps.pins.clone() {
+                    let names = self.st.jump_names(&id);
+                    let have = self.st.jump_icons.keys().cloned().collect();
+                    jobs::jump_pin(&self.link, id, names, (list, what, on), have, std::sync::Arc::downgrade(&self.st.jump_open));
+                }
+            }
             Act::Admin(id) => self.launch(id, true, false, None),
             Act::NewWindow(id) => self.launch(id, false, true, Some(at)),
             Act::Pin(id) => {
@@ -241,12 +257,60 @@ impl App {
                 }
             }
             Act::NoteOpen(id) => {
-                let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
+                let note = self.note(id);
+                if let Some(n) = note.as_ref().filter(|n| n.link.is_none()) {
+                    if let Some(launch) = n.answer.launch.clone() {
+                        self.expect();
+                        self.close(false);
+                        return self.answer(n, launch, None);
+                    }
+                }
                 self.dismiss(id);
                 match note {
                     Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
                     Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
                     _ => {}
+                }
+            }
+            Act::NotePress(id, i) => {
+                let Some(n) = self.note(id) else { return };
+                match n.answer.buttons.get(i).map(|b| b.to.clone()) {
+                    Some(Press::Link(l)) => {
+                        self.dismiss(id);
+                        self.act(Act::Url(l), at);
+                    }
+                    Some(Press::Program(arguments)) => {
+                        self.expect();
+                        self.answer(&n, arguments, None);
+                    }
+                    None => {}
+                }
+            }
+            Act::NoteReply(id) => {
+                let again = self.st.reply == Some(id);
+                if !again {
+                    self.st.drafts.remove(&Field::Reply);
+                }
+                let here = self.panel() == Some(&What::Home) && self.st.tab == Tab::Notes;
+                if again && here {
+                    self.st.reply = None;
+                    self.set_field(None);
+                } else {
+                    self.st.reply = Some(id);
+                    if !here {
+                        self.set_field(None);
+                        self.st.tab = Tab::Notes;
+                        self.open(What::Home, Some(at.monitor), None);
+                    }
+                    self.set_field(Some(Field::Reply));
+                }
+                self.dirty |= topic::VIEW | topic::NOTES;
+            }
+            Act::BalloonOpen => {
+                let Some(t) = self.st.toast.take() else { return };
+                self.dirty |= topic::NOTES;
+                if !matches!(&t.to, To::Balloon(b) if b.click()) && !t.note.aumid.is_empty() {
+                    self.show(&self.st.sender(&t.note));
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
@@ -332,6 +396,13 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Device(id));
                 self.dirty |= topic::SOUND;
             }
+            Act::Press(h, button, closes) => {
+                if closes {
+                    self.close(false);
+                }
+                tray::press(h, button);
+            }
+            Act::RemoveDrive(id) => self.remove_drive(&id),
             Act::Mixer => {
                 self.st.mixer ^= true;
                 let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
@@ -628,6 +699,43 @@ impl App {
             self.close(true);
         }
     }
+    /// One that is in the list, or only at the top of the screen.
+    fn note(&self, id: u32) -> Option<notify::Note> {
+        self.st.notes.iter().chain(self.st.toast.as_ref().map(|t| &t.note)).find(|n| n.id == id).cloned()
+    }
+    /// Hand an answer to the program that asked. The notification stays until it is taken.
+    fn answer(&mut self, n: &notify::Note, arguments: String, text: Option<String>) {
+        // A program that starts first takes a while, and one click is one answer.
+        if self.st.answering.contains(&n.id) {
+            return;
+        }
+        self.st.answering.push(n.id);
+        if self.st.toast.as_ref().is_some_and(|t| t.note.id == n.id) {
+            self.st.toast = None;
+        }
+        self.dirty |= topic::NOTES;
+        let (id, written, link) = (n.id, text.is_some(), self.link.clone());
+        activator::press(n.answer.activator, n.aumid.clone(), arguments, n.answer.filled(text.as_deref()), move |taken| link.send(jobs::Msg::Answered(id, taken, written)));
+    }
+    pub fn answered(&mut self, id: u32, taken: bool, written: bool) {
+        self.st.answering.retain(|a| *a != id);
+        let sender = self.note(id).filter(|n| !n.aumid.is_empty()).map(|n| self.st.sender(&n));
+        // What somebody wrote is not thrown away because nobody took it.
+        if taken || !written {
+            if self.st.reply == Some(id) {
+                self.st.reply = None;
+                self.st.drafts.remove(&Field::Reply);
+                if self.st.field == Some(Field::Reply) {
+                    self.set_field(None);
+                }
+            }
+            self.dismiss(id);
+        }
+        self.dirty |= topic::NOTES;
+        if let Some(s) = sender.filter(|_| !taken) {
+            self.show(&s);
+        }
+    }
     fn dismiss(&mut self, id: u32) {
         if id != 0 {
             self.to.notes(notify::Cmd::Remove(id));
@@ -713,6 +821,12 @@ impl App {
                 clear(self);
                 self.set_field(None);
                 self.dirty |= topic::VIEW;
+            }
+            Field::Reply => {
+                let note = self.st.reply.and_then(|id| self.note(id));
+                if let Some((n, r)) = note.as_ref().and_then(|n| Some((n, n.answer.reply.as_ref()?))).filter(|_| !text.is_empty()) {
+                    self.answer(n, r.arguments.clone(), Some(text));
+                }
             }
             Field::Town => {
                 if let Some(t) = self.st.towns.first().cloned() {

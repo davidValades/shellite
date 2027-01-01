@@ -123,7 +123,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             });
             InvalidateRect(h, ptr::null(), 0);
         }
-        WM_KEYSTEP => key(h, wp as u16),
+        WM_KEYSTEP if crate::wm::ordered(h, m, wp, lp) => key(h, wp as u16),
         WM_KEYDOWN => key(h, wp as u16),
         WM_MOUSEMOVE => {
             let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
@@ -183,7 +183,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
 /// The search field: the keys that move the list go to the window; typing stays here.
 unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
     match m {
-        WM_KEYDOWN if matches!(wp as u16, VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_RETURN | VK_ESCAPE) => { SendMessageW(GetParent(h), WM_KEYSTEP, wp, 0); return 0; }
+        WM_KEYDOWN if matches!(wp as u16, VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_RETURN | VK_ESCAPE) => { crate::wm::order_now(GetParent(h), WM_KEYSTEP, wp, 0); return 0; }
         WM_CHAR if wp == 13 || wp == 27 => return 0, // no beep
         WM_CHAR if wp == winrust_common::edits::CTRL_BACKSPACE => { winrust_common::edits::delete_word(h); return 0; }
         WM_MOUSEWHEEL => { SendMessageW(GetParent(h), m, wp, lp); return 0; }

@@ -61,7 +61,7 @@ pub(crate) unsafe fn empty_click(h: HWND, pt: POINT) {
     let near = |x: i32, y: i32| (x - pt.x).abs() <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 && (y - pt.y).abs() <= GetSystemMetrics(SM_CYDOUBLECLK) / 2;
     if !MARQUEE.with_borrow(|m| m.as_ref().is_some_and(|m| near(m.start.x, m.start.y))) { return; }
     if should_empty_click_go_up(desk(), is_touch(), hit_item(h, pt), false) && record_empty_click(h, pt, crate::actions::single_click()) {
-        PostMessageW(GetParent(h), WM_NAV, 4, 0);
+        crate::wm::order(GetParent(h), WM_NAV, 4, 0);
     }
 }
 
@@ -86,7 +86,7 @@ pub(crate) unsafe fn grouped_margin_press(list: HWND, wp: WPARAM, l: isize, pt: 
     if GetCursorPos(&mut end) == 0 { return; }
     ScreenToClient(list, &mut end);
     if grouped_margin_release_goes_up(list, pt, end, desk(), touch, crate::actions::single_click()) {
-        PostMessageW(GetParent(list), WM_NAV, 4, 0);
+        crate::wm::order(GetParent(list), WM_NAV, 4, 0);
     }
 }
 

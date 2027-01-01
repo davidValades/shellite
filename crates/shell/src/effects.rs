@@ -10,10 +10,11 @@ use smooth_compose::Bitmap;
 use smooth_core::config::{Edge, WindowEffect};
 use smooth_core::places::Places;
 use smooth_core::{rect, store, Rect};
-use smooth_platform::wins;
+use smooth_platform::{still, util, wins};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_TAB};
 
 const MS: Duration = Duration::from_millis(1);
 /// How long a drop waits above the icon for an app nobody knows the window of.
@@ -71,11 +72,55 @@ struct Follow {
     when: Instant,
 }
 
+/// What has happened since the last look, while a window is on its way.
+#[derive(Clone, Copy, Default)]
+struct Look {
+    clicked: bool,
+    tabbed: bool,
+    /// The window below the pointer, and the one in front.
+    under: isize,
+    front: isize,
+    /// The one in front is part of Shellite.
+    ours: bool,
+    /// The one that was in front before can still be seen.
+    stands: bool,
+}
+/// A window whose picture is on its way.
+struct Coming {
+    window: isize,
+    /// When the real one is to be there.
+    when: Instant,
+    front: isize,
+    ours: bool,
+    clicked: bool,
+    tabbed: bool,
+    /// The window somebody went to in the meantime.
+    chosen: Option<isize>,
+}
+impl Coming {
+    fn new(window: isize, when: Instant, front: isize, ours: bool) -> Coming {
+        Coming { window, when, front, ours, clicked: false, tabbed: false, chosen: None }
+    }
+    /// Another window in front is not enough to say that somebody chose it: Windows takes the next one by itself when the
+    /// one in front is minimised or closes. So it takes a click on that very window or the Tab key, and the one that was in
+    /// front must still be there. A panel of ours closes with the same click, which says nothing.
+    fn look(&mut self, l: Look) {
+        self.clicked |= l.clicked;
+        self.tabbed |= l.tabbed;
+        if l.front == 0 || l.front == self.front {
+            return;
+        }
+        let meant = self.clicked && l.under == l.front || self.tabbed;
+        let free = !l.ours && l.front != self.window && (self.ours || l.stands);
+        self.chosen = (meant && free).then_some(l.front);
+        (self.front, self.ours) = (l.front, l.ours);
+    }
+}
+
 pub struct Effects {
     pub places: Places,
     launches: Launches,
-    /// A window whose picture is on its way, and when the real one is to be there.
-    coming: Option<(isize, Instant)>,
+    coming: Option<Coming>,
     /// Windows without the movement of Windows, and until when.
     still: Vec<(isize, Instant)>,
     recent: Vec<(isize, Instant)>,
@@ -112,6 +157,10 @@ fn rail(screen: (f32, f32), window: Rect, strip: f32, thick: f32, top: bool) -> 
 fn waits_at(icon: Rect, top: bool) -> Rect {
     let up = icon.h * 1.35;
     icon.offset(0.0, if top { up } else { -up })
+}
+
+fn ours(h: isize) -> bool {
+    wins::pid(util::hwnd(h)) == std::process::id()
 }
 
 impl App {
@@ -290,14 +339,20 @@ impl App {
 
     /// Bring a window to the front. One that is minimised comes out of its icon, and is there when its picture is.
     pub fn bring(&mut self, h: isize) {
-        let on_its_way = self.fx.coming.is_some_and(|c| c.0 == h);
+        let on_its_way = self.fx.coming.as_ref().is_some_and(|c| c.window == h);
         self.finish_coming();
         if on_its_way {
             return;
         }
         match self.play_back(h) {
             Some(wait) if !wait.is_zero() => {
-                self.fx.coming = Some((h, Instant::now() + wait));
+                let front = wins::root_owner(wins::foreground());
+                self.fx.coming = Some(Coming::new(h, Instant::now() + wait, front, ours(front)));
+                still::coming(h, true);
+                // Only what is pressed from now on counts.
+                for k in [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_TAB] {
+                    util::struck(k);
+                }
                 self.plan_effects();
             }
             _ => wins::activate(h),
@@ -342,13 +397,24 @@ impl App {
         self.hold_still(h);
         Some(wait)
     }
-    /// Whatever else happens now, the window somebody asked for comes first.
+    /// Another window has come to the front.
+    pub fn front_changed(&mut self) {
+        let Some(c) = &mut self.fx.coming else { return };
+        let front = wins::root_owner(wins::foreground());
+        let (x, y) = util::cursor();
+        let clicked = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().any(util::struck);
+        c.look(Look { clicked, tabbed: util::struck(VK_TAB), under: wins::root_owner(wins::at(x, y)), front, ours: ours(front), stands: c.front == 0 || wins::stands(c.front) });
+    }
+    /// Whatever else happens now, the window somebody asked for comes first. If they went to another one in the meantime, it
+    /// comes back behind that one.
     pub fn finish_coming(&mut self) {
-        if let Some((h, _)) = self.fx.coming.take() {
-            if wins::exists(h) {
-                wins::activate(h);
-            }
+        self.front_changed();
+        let Some(c) = self.fx.coming.take().filter(|c| wins::exists(c.window)) else { return };
+        match c.chosen {
+            Some(front) => wins::restore_behind(c.window, front),
+            None => wins::activate(c.window),
         }
+        still::coming(c.window, false);
     }
 
     /// Somebody closes this window from here.
@@ -422,21 +488,21 @@ impl App {
     /// Without the movement of Windows for a moment, since ours takes its place.
     fn hold_still(&mut self, h: isize) {
         self.fx.still.retain(|s| s.0 != h);
-        wins::still(h, true);
+        still::hold(h);
         self.fx.still.push((h, Instant::now() + STILL));
         self.plan_effects();
     }
     fn move_again(&mut self, h: isize) {
         if self.fx.still.iter().any(|s| s.0 == h) {
             self.fx.still.retain(|s| s.0 != h);
-            wins::still(h, false);
+            still::release(h);
         }
     }
 
     /// One appointment for whatever comes first, and none when there is nothing to do.
     fn plan_effects(&mut self) {
         let fx = &self.fx;
-        let times = fx.coming.iter().map(|c| c.1).chain(fx.still.iter().map(|s| s.1)).chain(fx.follow.iter().map(|f| f.when)).chain(fx.closing.iter().map(|c| c.1)).chain(fx.launches.next());
+        let times = fx.coming.iter().map(|c| c.when).chain(fx.still.iter().map(|s| s.1)).chain(fx.follow.iter().map(|f| f.when)).chain(fx.closing.iter().map(|c| c.1)).chain(fx.launches.next());
         if let Some(t) = times.min() {
             self.cancel(Tick::Effects);
             self.at(Tick::Effects, t);
@@ -450,12 +516,12 @@ impl App {
     }
     pub fn effects_due(&mut self) {
         let now = Instant::now();
-        if self.fx.coming.is_some_and(|c| c.1 <= now) {
+        if self.fx.coming.as_ref().is_some_and(|c| c.when <= now) {
             self.finish_coming();
         }
         self.fx.still.retain(|(h, t)| {
             if *t <= now {
-                wins::still(*h, false);
+                still::release(*h);
             }
             now < *t
         });
@@ -477,7 +543,7 @@ impl App {
     pub fn end_effects(&mut self) {
         self.finish_coming();
         for (h, _) in std::mem::take(&mut self.fx.still) {
-            wins::still(h, false);
+            still::release(h);
         }
         wins::OPENED.store(false, Relaxed);
     }
@@ -524,6 +590,34 @@ mod tests {
         assert!(waits_at(icon, false).bottom() < icon.y && waits_at(rect(500.0, 10.0, 40.0, 40.0), true).y > 50.0);
     }
 
+    #[test]
+    fn only_a_window_somebody_went_to_keeps_the_keyboard() {
+        const ASKED: isize = 1;
+        const OURS: isize = 9;
+        let chosen = |before: isize, looks: &[Look]| {
+            let mut c = Coming::new(ASKED, Instant::now(), before, before == OURS);
+            looks.iter().for_each(|l| c.look(Look { ours: l.front == OURS, ..*l }));
+            c.chosen
+        };
+        let other = Look { front: 3, under: 3, stands: true, ..Default::default() };
+        let clicked = Look { clicked: true, ..other };
+        assert_eq!(chosen(2, &[clicked]), Some(3));
+        assert_eq!(chosen(2, &[Look { tabbed: true, under: 7, ..other }]), Some(3));
+        assert_eq!(chosen(2, &[clicked, other]), Some(3), "it is still in front when the picture lands");
+        assert_eq!(chosen(OURS, &[Look { stands: false, ..clicked }]), Some(3), "a panel of ours goes away with the click");
+        // Nobody chose these.
+        assert_eq!(chosen(2, &[]), None);
+        assert_eq!(chosen(2, &[other]), None, "the front changed by itself");
+        assert_eq!(chosen(OURS, &[other]), None, "a panel closed");
+        assert_eq!(chosen(2, &[Look { stands: false, ..clicked }]), None, "the one in front was minimised or closed with a click");
+        assert_eq!(chosen(2, &[Look { under: 7, ..clicked }]), None, "the click was somewhere else");
+        assert_eq!(chosen(2, &[Look { front: 2, under: 2, ..clicked }]), None, "it was in front all the time");
+        assert_eq!(chosen(2, &[Look { front: OURS, under: OURS, ..clicked }]), None);
+        assert_eq!(chosen(2, &[Look { front: ASKED, under: ASKED, ..clicked }]), None);
+        assert_eq!(chosen(2, &[Look { front: 0, ..clicked }]), None, "nothing is in front for a moment");
+        assert_eq!(chosen(2, &[clicked, Look { front: 4, under: 4, stands: false, ..clicked }]), None, "the chosen one is gone again");
+    }
+
     /// The whole shell, on a desktop nobody sees, with windows of its own.
     #[test]
     #[ignore = "needs SMOOTH_HOME to be an empty folder, and to run alone"]
@@ -555,14 +649,16 @@ mod tests {
             let program = std::thread::spawn(move || {
                 SetThreadDesktop(HDESK(to as _)).unwrap();
                 let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Program"), WS_OVERLAPPEDWINDOW, 200, 100, 700, 420, None, None, None, None).unwrap();
-                say.send(id(h)).unwrap();
+                let other = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Other"), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WINDOW_STYLE(0x100), 200, 100, 700, 420, None, None, None, None).unwrap();
+                say.send((id(h), id(other))).unwrap();
                 let mut m = MSG::default();
                 while GetMessageW(&mut m, None, 0, 0).as_bool() && m.message != WM_APP {
                     DispatchMessageW(&m);
                 }
                 DestroyWindow(h).unwrap();
+                DestroyWindow(other).unwrap();
             });
-            let h = hear.recv().unwrap();
+            let (h, other) = hear.recv().unwrap();
             let wait = |what: &str, ok: &dyn Fn() -> bool| {
                 let t = Instant::now();
                 while !ok() {
@@ -624,7 +720,12 @@ mod tests {
                     settle(&mut a);
                     let t = Instant::now();
                     a.bring(h);
-                    println!("  away {:.2} ms, back {:.2} ms, the window follows after {:?}", took.as_secs_f32() * 1000.0, t.elapsed().as_secs_f32() * 1000.0, a.fx.coming.map(|c| c.1 - t));
+                    println!(
+                        "  away {:.2} ms, back {:.2} ms, the window follows after {:?}",
+                        took.as_secs_f32() * 1000.0,
+                        t.elapsed().as_secs_f32() * 1000.0,
+                        a.fx.coming.as_ref().map(|c| c.when - t)
+                    );
                     assert_eq!(playing(&a) == 0, none, "{effect:?} back");
                     if !none {
                         settle(&mut a);
@@ -640,6 +741,25 @@ mod tests {
                     a.finish_coming();
                     wait("it is back at once", &|| !wins::minimized(h));
                     settle(&mut a);
+                    if !none {
+                        // Somebody went to another one in the meantime: that one keeps its place.
+                        std::thread::sleep(200 * MS);
+                        a.put_away(h);
+                        wait("it is minimised once more", &|| wins::minimized(h));
+                        a.bring(h);
+                        a.front_changed();
+                        let flies = a.fx.coming.is_some();
+                        if let Some(c) = &mut a.fx.coming {
+                            assert_eq!(c.chosen, None, "nobody touched anything");
+                            let _ = SetWindowPos(hwnd(other), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                            assert_eq!(wins::at(400, 300), other, "clicks go through our picture");
+                            c.chosen = Some(other);
+                        }
+                        settle(&mut a);
+                        wait("it is back behind the other", &|| !wins::minimized(h));
+                        std::thread::sleep(200 * MS);
+                        assert!(!flies || wins::at(400, 300) == other, "{effect:?}");
+                    }
                 }
             }
             // An app that never shows a window gets its glass back.

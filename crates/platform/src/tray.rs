@@ -3,14 +3,17 @@
 pub(crate) mod appbar;
 #[cfg(test)]
 mod quiet;
+mod tasks;
 mod watch;
+use crate::foreign::Shared;
 use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, text};
 use crate::Post;
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
+pub use tasks::{has_button, press, News, Thumb};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -43,6 +46,13 @@ impl Icon {
         (0x7820_AE73..=0x7820_AE76).contains(&(self.guid as u32))
     }
 
+    /// Send its program news in the form it asked for.
+    fn tell(&self, news: u32, x: i32, y: i32) -> bool {
+        let to = hwnd(self.hwnd);
+        let (w, l) = if self.version >= 4 { (((y as u16 as usize) << 16) | x as u16 as usize, ((self.uid << 16) | news) as isize) } else { (self.uid as usize, news as isize) };
+        self.callback != 0 && unsafe { IsWindow(Some(to)).as_bool() && SendNotifyMessageW(to, self.callback, WPARAM(w), LPARAM(l)).is_ok() }
+    }
+
     fn matches(&self, guid: u128, hwnd: isize, uid: u32) -> bool {
         if guid != 0 {
             self.guid == guid
@@ -69,12 +79,63 @@ fn pin_key(r: &Request, by_guid: bool) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Icons(Vec<Icon>),
-    /// An old-style balloon: icon owner, title, text.
+    /// An old-style balloon: where it comes from, title, text.
     Balloon {
-        hwnd: isize,
+        from: Balloon,
         title: String,
         body: String,
     },
+    /// What a window has on its button.
+    Task(isize, News),
+}
+
+/// Tells the program behind a balloon what became of it, the end at the latest when this is dropped. Some take their icon
+/// away only then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Balloon(std::sync::Arc<Ending>);
+#[derive(Debug)]
+struct Ending {
+    icon: Icon,
+    /// Next to Explorer the program hears the rest from there.
+    alone: bool,
+    clicked: AtomicBool,
+}
+impl PartialEq for Ending {
+    fn eq(&self, o: &Ending) -> bool {
+        std::ptr::eq(self, o)
+    }
+}
+impl Balloon {
+    fn new(icon: &Icon, alone: bool) -> Balloon {
+        Balloon(std::sync::Arc::new(Ending { icon: Icon { image: None, ..icon.clone() }, alone, clicked: AtomicBool::new(false) }))
+    }
+    /// The window of the program.
+    pub fn hwnd(&self) -> isize {
+        self.0.icon.hwnd
+    }
+    pub fn shown(&self) {
+        if self.0.alone {
+            self.0.icon.tell(NIN_BALLOONSHOW, 0, 0);
+        }
+    }
+    /// It was clicked. `false` when the program does not want to know.
+    pub fn click(&self) -> bool {
+        let i = &self.0.icon;
+        if i.callback == 0 || self.0.clicked.swap(true, Relaxed) {
+            return false;
+        }
+        unsafe {
+            let _ = AllowSetForegroundWindow(owner_pid(i));
+        }
+        i.tell(NIN_BALLOONUSERCLICK, 0, 0)
+    }
+}
+impl Drop for Ending {
+    fn drop(&mut self) {
+        if self.alone && !self.clicked.load(Relaxed) {
+            self.icon.tell(NIN_BALLOONTIMEOUT, 0, 0);
+        }
+    }
 }
 
 /// One request to add, change or remove an icon, as it travels between processes.
@@ -127,6 +188,9 @@ struct Clicked {
     place: RECT,
 }
 static CLICKED: Mutex<Option<Clicked>> = Mutex::new(None);
+fn clicked() -> std::sync::MutexGuard<'static, Option<Clicked>> {
+    CLICKED.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// A program asks where its icon is (`Shell_NotifyIconGetRect`), often to put a menu there. It asks
 /// twice, for the corner and for the size. Explorer would name a place on its hidden taskbar.
@@ -313,14 +377,14 @@ type ShLockSharedFn = unsafe extern "system" fn(*mut c_void, u32) -> *mut c_void
 type ShUnlockSharedFn = unsafe extern "system" fn(*mut c_void) -> BOOL;
 type ShFreeSharedFn = unsafe extern "system" fn(*mut c_void, u32) -> BOOL;
 
-struct ShShared {
-    alloc: ShAllocSharedFn,
-    lock: ShLockSharedFn,
-    unlock: ShUnlockSharedFn,
-    free: ShFreeSharedFn,
+pub(crate) struct ShShared {
+    pub(crate) alloc: ShAllocSharedFn,
+    pub(crate) lock: ShLockSharedFn,
+    pub(crate) unlock: ShUnlockSharedFn,
+    pub(crate) free: ShFreeSharedFn,
 }
 
-fn sh_shared() -> Option<&'static ShShared> {
+pub(crate) fn sh_shared() -> Option<&'static ShShared> {
     static API: OnceLock<Option<ShShared>> = OnceLock::new();
     API.get_or_init(|| unsafe {
         let m = LoadLibraryExW(w!("shlwapi.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
@@ -335,6 +399,11 @@ fn sh_shared() -> Option<&'static ShShared> {
 
 fn appbar_needs_remarshal(cb_data: u32, msg: &AppBarMsg) -> bool {
     cb_data as usize == size_of::<AppBarMsg>() && msg.data.size as usize == size_of::<AppBarDataV2>() && msg.shared != 0 && msg.source_pid != 0
+}
+
+/// The block with the program's own `APPBARDATA`, where the answer goes.
+fn shared(msg: &AppBarMsg) -> Option<Shared> {
+    Shared::open(msg.shared, msg.source_pid).filter(|s| s.size() >= size_of::<AppBarDataV2>())
 }
 
 /// `SHAppBarMessage` allocates its shared `APPBARDATA` block for whichever process owns the
@@ -361,15 +430,9 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
     if explorer_pid == 0 {
         return raw();
     }
-    let old = unsafe { (sh.lock)(msg.shared as *mut c_void, msg.source_pid) };
-    if old.is_null() {
-        return raw();
-    }
-    let new_h = unsafe { (sh.alloc)(old, size_of::<AppBarDataV2>() as u32, explorer_pid) };
+    let Some(old) = shared(&msg) else { return raw() };
+    let new_h = unsafe { (sh.alloc)(old.at(), size_of::<AppBarDataV2>() as u32, explorer_pid) };
     if new_h.is_null() {
-        unsafe {
-            let _ = (sh.unlock)(old);
-        }
         return raw();
     }
     msg.shared = new_h as isize as i64;
@@ -381,14 +444,13 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
         let back = unsafe { (sh.lock)(new_h, explorer_pid) };
         if !back.is_null() {
             unsafe {
-                std::ptr::copy_nonoverlapping(back as *const u8, old as *mut u8, size_of::<AppBarDataV2>());
+                std::ptr::copy_nonoverlapping(back as *const u8, old.at() as *mut u8, size_of::<AppBarDataV2>());
                 let _ = (sh.unlock)(back);
             }
         }
     }
     unsafe {
         let _ = (sh.free)(new_h, explorer_pid);
-        let _ = (sh.unlock)(old);
     }
     LRESULT(out as isize)
 }
@@ -401,17 +463,18 @@ unsafe fn lend_tasks(h: HWND) -> isize {
         let bar = explorer();
         let mut real = bar.map(|e| GetPropW(e, NAME)).unwrap_or_default();
         if real.is_invalid() && crate::desktop::alone() {
-            // Without Explorer nobody keeps such a list. A window that listens and does nothing is enough for them.
+            // Without Explorer the list is ours.
             static OWN: AtomicIsize = AtomicIsize::new(0);
-            if OWN.load(Relaxed) == 0 {
-                if let Ok(o) = CreateWindowExW(Default::default(), w!("Static"), w!("Tasks"), WS_CHILD, 0, 0, 0, 0, Some(h), None, None, None) {
-                    OWN.store(id(o), Relaxed);
-                }
+            if !IsWindow(Some(hwnd(OWN.load(Relaxed)))).as_bool() {
+                let post = HOST.with_borrow(|host| host.as_ref().map(|host| host.post.clone()));
+                let own = post.and_then(|p| tasks::open(h, std::sync::Arc::new(move |(w, n)| p(Event::Task(w, n)))));
+                OWN.store(own.map_or(0, id), Relaxed);
             }
             real = HANDLE(OWN.load(Relaxed) as _);
         }
         if real != GetPropW(h, NAME) {
             let _ = if real.is_invalid() { RemovePropW(h, NAME).map(|_| ()) } else { SetPropW(h, NAME, Some(real)) };
+            tasks::ready(!real.is_invalid());
         }
         bar.map_or(0, id)
     }
@@ -485,14 +548,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     unsafe {
         match m {
             WM_COPYDATA => {
-                let c = &*(l.0 as *const COPYDATASTRUCT);
+                let Some(c) = crate::foreign::peek::<COPYDATASTRUCT>(l.0) else { return LRESULT(0) };
                 if c.dwData == 3 && !c.lpData.is_null() {
                     let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
-                    if let Some(at) = CLICKED.lock().unwrap().as_ref().and_then(|i| whereabouts(bytes, i)) {
+                    if let Some(at) = clicked().as_ref().and_then(|i| whereabouts(bytes, i)) {
                         return LRESULT(at);
                     }
                 }
-                let through = if c.dwData == 0 { forward_appbar(w, c) } else { forward(m, w, l) };
+                let through = if c.dwData == 0 { forward_appbar(w, &c) } else { forward(m, w, l) };
                 if c.dwData == 0 && crate::desktop::alone() && appbar::windows().iter().any(|w| !watch::knows(*w)) {
                     follow(h);
                 }
@@ -515,7 +578,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         None => ok = LRESULT(0),
                     }
                     if r.what <= MODIFY && r.flags & NIF_INFO.0 != 0 && !r.info.is_empty() {
-                        events.push((host.post.clone(), Event::Balloon { hwnd: r.hwnd, title: r.title.clone(), body: r.info.clone() }));
+                        if let Some(i) = host.icons.iter().find(|i| i.matches(r.guid, r.hwnd, r.uid)) {
+                            events.push((host.post.clone(), Event::Balloon { from: Balloon::new(i, crate::desktop::alone()), title: r.title.clone(), body: r.info.clone() }));
+                        }
                     }
                 });
                 for (p, e) in events {
@@ -545,6 +610,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_DESTROY => {
                 watch::stop();
+                tasks::ready(false);
                 let _ = RemovePropW(h, w!("TaskbandHWND"));
                 PostQuitMessage(0);
                 LRESULT(0)
@@ -650,14 +716,12 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
         if i.callback == 0 || !IsWindow(Some(hwnd(i.hwnd))).as_bool() {
             return;
         }
-        *CLICKED.lock().unwrap() = Some(Clicked { hwnd: i.hwnd, uid: i.uid, guid: i.guid, place });
+        *clicked() = Some(Clicked { hwnd: i.hwnd, uid: i.uid, guid: i.guid, place });
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd(i.hwnd), Some(&mut pid));
         let _ = AllowSetForegroundWindow(pid);
-        let modern = i.version >= 4;
         let send = |msg: u32| {
-            let (w, l) = if modern { (((y as u16 as usize) << 16) | x as u16 as usize, ((i.uid << 16) | msg) as isize) } else { (i.uid as usize, msg as isize) };
-            let _ = SendNotifyMessageW(hwnd(i.hwnd), i.callback, WPARAM(w), LPARAM(l));
+            i.tell(msg, x, y);
         };
         send(WM_MOUSEMOVE);
         match c {

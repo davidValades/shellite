@@ -31,7 +31,7 @@ impl TabDrop {
             Some((j, since)) if j == i => {
                 if i != active && since.elapsed().as_millis() > 700 {
                     // the tab opens under the pointer, like a browser's
-                    unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), crate::wm::WM_UI, WPARAM(1), LPARAM(i as isize)); }
+                    unsafe { crate::wm::order(self.main as _, crate::wm::WM_UI, 1, i as isize); }
                     OVER.set(None);
                 }
             }
