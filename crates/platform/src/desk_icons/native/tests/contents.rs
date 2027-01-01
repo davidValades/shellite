@@ -51,6 +51,8 @@ unsafe fn contents(dir: &Path) {
     until(|| list.places().len() == 3);
 
     // What is in it, in every size, and what it was changed to without another name.
+    let made = unsafe { thumbs::picture(&photo.to_string_lossy(), 96, false) }.map(|p| p.map(|p| (p.w, p.h)));
+    eprintln!("icons only: {}, Windows makes: {made:?}", thumbs::unwanted());
     until(|| middle(list, "photo.png") == Some(RED));
     assert!(middle(list, "note.txt").is_some(), "the others keep their icons");
     for size in smooth_core::icons::Size::ALL {

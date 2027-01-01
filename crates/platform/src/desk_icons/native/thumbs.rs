@@ -42,9 +42,8 @@ pub(super) struct Thumbs {
 impl Thumbs {
     /// The icons are read again.
     pub fn begin(&mut self) {
-        const USER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
-        const POLICY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
-        self.off = util::reg_u32(HKEY_CURRENT_USER, USER, "IconsOnly") == Some(1) || [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].iter().any(|k| util::reg_u32(*k, POLICY, "DisableThumbnails") == Some(1));
+        // Windows Server shows no pictures unless told to, and the tests are to see them there as well.
+        self.off = unwanted() && !cfg!(test);
         self.missing.clear();
         self.kinds.clear();
     }
@@ -94,6 +93,12 @@ impl Thumbs {
     }
 }
 
+/// The user wants icons only, or whoever looks after this computer does.
+pub(super) fn unwanted() -> bool {
+    const USER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    const POLICY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+    util::reg_u32(HKEY_CURRENT_USER, USER, "IconsOnly") == Some(1) || [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].iter().any(|k| util::reg_u32(*k, POLICY, "DisableThumbnails") == Some(1))
+}
 /// Windows knows that from the end of the name, without a look at the file. Shortcuts keep the icon of what they lead to.
 fn has_maker(end: &str) -> bool {
     !["lnk", "url", "exe"].contains(&end)
@@ -103,7 +108,7 @@ fn has_maker(end: &str) -> bool {
         })
 }
 
-unsafe fn picture(key: &str, px: i32, away: bool) -> Result<Option<Pixels>> {
+pub(super) unsafe fn picture(key: &str, px: i32, away: bool) -> Result<Option<Pixels>> {
     unsafe {
         let maker: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(key), None)?;
         let how = SIIGBF_THUMBNAILONLY | if away { SIIGBF_INCACHEONLY } else { SIIGBF(0) };
