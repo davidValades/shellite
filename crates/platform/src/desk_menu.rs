@@ -3,7 +3,7 @@
 //! paint them itself and ask its own question before it deletes anything.
 use crate::desk_icons::Icons;
 use crate::util;
-use crate::{desk_drop, desk_files};
+use crate::{desk_drop, desk_files, desk_undo};
 pub use shellite_look::ask;
 use shellite_look::{menu, Look};
 use smooth_core::i18n::{plural, tr};
@@ -300,8 +300,15 @@ unsafe fn show(h: HWND, i: &Icons, of: _SVGIO, at: POINT) -> Result<()> {
             c.fMask |= CMIC_MASK_CONTROL_DOWN;
         }
         // Whoever cancels it has done so on purpose, and everybody else has said what was wrong.
-        let _ = what.InvokeCommand((&c as *const CMINVOKECOMMANDINFOEX).cast());
-        if i.native().is_none() {
+        let done = what.InvokeCommand((&c as *const CMINVOKECOMMANDINFOEX).cast());
+        if let Some(list) = i.native() {
+            match verb.as_str() {
+                "cut" if done.is_ok() => list.cut(i),
+                // The name of a shortcut is up to Windows.
+                "link" => desk_undo::forget(),
+                _ => {}
+            }
+        } else {
             // Sort by, Auto arrange, Align to grid and Refresh go through `InvokeCommand`.
             crate::desktop::icons_changed();
         }

@@ -12,6 +12,7 @@ use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +49,8 @@ pub enum Ev {
     /// The shell hook: code and window.
     Shell(u32, isize),
     Clipboard,
+    /// A button of the mouse went down, wherever that was. Only told after `watch_clicks`.
+    Elsewhere,
     Settings(u32),
     Display,
     /// Woke up from sleep.
@@ -248,6 +251,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return DefWindowProcW(h, m, w, l);
             }
             WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
+            WM_INPUT => {
+                if pressed(l) {
+                    push(Ev::Elsewhere);
+                }
+                return DefWindowProcW(h, m, w, l);
+            }
             WM_SETTINGCHANGE => push(Ev::Settings(w.0 as u32)),
             WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Display),
             WM_POWERBROADCAST => match w.0 as u32 {
@@ -403,6 +412,31 @@ pub fn destroy(h: isize) {
 pub fn nudge(h: isize) {
     unsafe {
         let _ = PostMessageW(Some(hwnd(h)), WM_NULL, WPARAM(0), LPARAM(0));
+    }
+}
+/// Hear about clicks in other programs, or stop that. Their windows get them as always.
+pub fn watch_clicks(host: isize, on: bool) {
+    let mouse = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: if on { RIDEV_INPUTSINK } else { RIDEV_REMOVE }, hwndTarget: if on { hwnd(host) } else { Default::default() } };
+    unsafe {
+        let _ = RegisterRawInputDevices(&[mouse], size_of::<RAWINPUTDEVICE>() as u32);
+    }
+}
+/// Is this message about a button that went down?
+fn pressed(l: LPARAM) -> bool {
+    unsafe {
+        let mut r = RAWINPUT::default();
+        let mut n = size_of::<RAWINPUT>() as u32;
+        let got = GetRawInputData(HRAWINPUT(l.0 as *mut _), RID_INPUT, Some(&mut r as *mut _ as _), &mut n, size_of::<RAWINPUTHEADER>() as u32);
+        const DOWN: u32 = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN;
+        got != u32::MAX && got != 0 && r.header.dwType == RIM_TYPEMOUSE.0 && r.data.mouse.Anonymous.Anonymous.usButtonFlags as u32 & DOWN != 0
+    }
+}
+/// The window the pointer is over.
+pub fn under_pointer() -> isize {
+    unsafe {
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        id(WindowFromPoint(p))
     }
 }
 /// Does one of our windows hold the mouse?

@@ -34,7 +34,7 @@ pub(super) fn of_windows(px: i32) -> Option<IImageList> {
     })
 }
 
-/// The icon of this one, never its content: that may have to be fetched from far away.
+/// The icon of this one. What is in it is up to `thumbs`.
 pub(super) unsafe fn picture(item: *const ITEMIDLIST, px: i32) -> Option<Arc<Pixels>> {
     unsafe {
         let maker: IShellItemImageFactory = SHCreateItemFromIDList(item).ok()?;
@@ -82,7 +82,7 @@ pub(super) fn list<'a>(px: i32, entries: impl Iterator<Item = &'a Entry>, window
         let theirs = |n: i32| windows.GetIcon(n, ILD_TRANSPARENT.0).ok().map(|i| Owned::new(i));
         let mut signs = BTreeMap::new();
         for e in entries {
-            let i = e.art.as_ref().and_then(|p| icon(p)).or_else(|| theirs(e.image))?;
+            let i = e.thumb_at(px).or(e.art.as_ref()).and_then(|p| icon(p)).or_else(|| theirs(e.image))?;
             if ImageList_ReplaceIcon(own.0, -1, *i) < 0 {
                 return None;
             }

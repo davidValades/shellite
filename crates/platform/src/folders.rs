@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 use windows::core::*;
+use windows::Wdk::System::Registry::{NtQueryKey, KEY_INFORMATION_CLASS};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
@@ -112,7 +113,28 @@ fn give_in(user: HKEY, exe: &str) {
         let open = format!(r"{}\open", verb(kind));
         if util::reg_text(user, &format!(r"{open}\command"), "").is_some_and(|c| session::same_program(&c, exe)) {
             util::reg_delete_tree(user, &open);
+            // Nobody can make a key that stays below one that goes when the user signs out, so those above must not be left.
+            if LIKE_FOLDERS.contains(&kind) && drop_passing(user, &verb(kind)) {
+                drop_passing(user, &format!(r"Software\Classes\{kind}"));
+            }
         }
+    }
+}
+/// Removes a key that would be gone after signing out and has nothing in it. Says whether it did.
+fn drop_passing(user: HKEY, path: &str) -> bool {
+    /// `KeyFlagsInformation`, and what it tells: three numbers, of which the second has a bit for `REG_OPTION_VOLATILE`.
+    const FLAGS: KEY_INFORMATION_CLASS = KEY_INFORMATION_CLASS(5);
+    unsafe {
+        let path = HSTRING::from(path);
+        let mut k = HKEY::default();
+        if RegOpenKeyExW(user, &path, None, KEY_READ, &mut k).is_err() {
+            return false;
+        }
+        let (mut keys, mut values, mut flags, mut n) = (0, 0, [0u32; 3], 0);
+        let empty = RegQueryInfoKeyW(k, None, None, None, Some(&mut keys), None, None, Some(&mut values), None, None, None, None).is_ok() && keys + values == 0;
+        let passing = NtQueryKey(HANDLE(k.0), FLAGS, Some(flags.as_mut_ptr() as _), size_of_val(&flags) as u32, &mut n).is_ok() && flags[1] & 1 != 0;
+        let _ = RegCloseKey(k);
+        empty && passing && RegDeleteKeyW(user, &path).is_ok()
     }
 }
 
@@ -350,6 +372,9 @@ mod tests {
         // Somebody has another program for searches, for this user only.
         let other = r#""C:\Everything\everything.exe" "%1""#;
         util::reg_set_text(user, &command("search"), "", other).unwrap();
+        // And what was there before us, or came while we were, is not ours to remove.
+        let class = |kind: &str| format!(r"Software\Classes\{kind}");
+        assert!(make(user, &class("ArchiveFolder"), REG_OPTION_NON_VOLATILE));
         let exe = r"C:\Program Files\Shellite\shellite-files.exe";
         let ours = |kind: &str| util::reg_text(user, &command(kind), "").is_some_and(|c| session::same_program(&c, exe));
         for _ in 0..2 {
@@ -360,7 +385,18 @@ mod tests {
             }
         }
         assert_eq!(util::reg_text(user, &command("CABFolder"), ""), None);
+        let (lasting, there) = (format!(r"{}\other", verb("CompressedFolder")), |path: &str| unsafe {
+            let mut k = HKEY::default();
+            RegOpenKeyExW(user, &HSTRING::from(path), None, KEY_READ, &mut k).is_ok() && RegCloseKey(k).is_ok()
+        });
+        assert!(!make(user, &lasting, REG_OPTION_NON_VOLATILE), "nothing that stays fits below what goes");
+        util::reg_set_text(user, &class("search-ms"), "Theirs", "1").unwrap();
         give_in(user, exe);
+        assert!(!there(&class("CompressedFolder")));
+        assert!(make(user, &lasting, REG_OPTION_NON_VOLATILE));
+        assert!(there(&class("ArchiveFolder")) && !there(&verb("ArchiveFolder")));
+        assert_eq!(util::reg_text(user, &class("search-ms"), "Theirs").as_deref(), Some("1"));
+        assert!(!there(&verb("search-ms")));
         for kind in KINDS.into_iter().chain(LIKE_FOLDERS).filter(|k| *k != "search") {
             assert_eq!(util::reg_text(user, &command(kind), ""), None, "{kind}");
         }

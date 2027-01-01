@@ -98,6 +98,7 @@ pub fn toast_draw(ui: &mut Ui) {
         To::Thread(id) => Act::Agent(id.clone()),
         To::Update => Act::Open(What::Update),
         To::Drives => Act::Open(What::Quick(Quick::Drives)),
+        To::Network => Act::Url("ms-settings:network".into()),
         To::Balloon(_) => Act::BalloonOpen,
     };
     let label = format!("{}: {}. {}", t.note.app, t.note.title, t.note.body);

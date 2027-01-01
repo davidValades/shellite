@@ -30,20 +30,25 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub enum Msg {
     StatisticsDue(u64),
     TemperatureSetup(bool, std::io::Result<()>),
+    WindowsSearch(std::io::Result<()>),
     Pawn(Result<Option<f32>, String>),
     Key(os::keys::Key),
+    /// The keyboard has another layout now: its language and name.
+    Layout((String, String)),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),
+    /// For the page that asked, if it is still open.
+    Control(crate::state::Page, crate::control::Answer),
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
     Usb(os::usb::Event),
     Notes(os::notify::Event),
-    /// The program behind a notification took the answer, or did not. The last one: was it written?
-    Answered(u32, bool, bool),
+    /// What the program behind a notification did with the answer, and what was written, if it was.
+    Answered(u32, os::activator::Heard, Option<String>),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     /// Latest completed sensor sample, if any.
@@ -697,7 +702,7 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
 pub fn choose_icon(link: &Link, id: String) {
     let link = link.clone();
     thread("icon", move || {
-        if let Some(p) = crate::pick::file() {
+        if let Some(p) = crate::pick::file(crate::pick::ICONS) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });

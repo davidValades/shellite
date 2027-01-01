@@ -93,6 +93,7 @@ pub mod g {
     pub const FOCUS: char = '\u{F272}';
     pub const TODO: char = '\u{E9D5}';
     pub const STASH: char = '\u{F0E3}';
+    pub const EMOJI: char = '\u{E76E}';
     pub const BOLT: char = '\u{E945}';
     pub const EJECT: char = '\u{F847}';
     pub const USB: char = '\u{E88E}';

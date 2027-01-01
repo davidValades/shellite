@@ -108,8 +108,46 @@ fn shell_enumeration_keeps_partial_batches_and_restarts_on_failure() {
     }
 }
 
+windows::core::link!("cfgmgr32.dll" "system" fn CM_Get_Device_Interface_List_SizeW(len: *mut u32, class: *const GUID, device: PCWSTR, flags: u32) -> u32);
+windows::core::link!("cfgmgr32.dll" "system" fn CM_Get_Device_ID_List_SizeW(len: *mut u32, filter: PCWSTR, flags: u32) -> u32);
+
+/// Whether Windows has any connected device that This PC could show without a drive letter: a phone, camera or player (WPD),
+/// protected storage, or a media server on the network. Listing This PC to find out loads 25 DLLs (about 1.1 MiB) into every
+/// window, and most computers have no such device.
+fn may_have_portable() -> bool {
+    const WPD: GUID = GUID::from_u128(0x6AC27878_A6FA_4155_BA85_F98F491D4F33);
+    const ENHANCED_STORAGE: GUID = GUID::from_u128(0x3897F6A4_FD35_4BC8_A0B7_5DBBA36ADAFA);
+    const PRESENT_OF_ENUMERATOR: u32 = 0x101; // CM_GETIDLIST_FILTER_PRESENT | CM_GETIDLIST_FILTER_ENUMERATOR
+    let interface = |class: &GUID| { let mut n = 0; some_listed(unsafe { CM_Get_Device_Interface_List_SizeW(&mut n, class, PCWSTR::null(), 0) }, n) };
+    let mut n = 0;
+    interface(&WPD) || interface(&ENHANCED_STORAGE)
+        || some_listed(unsafe { CM_Get_Device_ID_List_SizeW(&mut n, w!(r"SWD\DAFUPnPProvider"), PRESENT_OF_ENUMERATOR) }, n)
+}
+
+/// An empty list is its closing NUL alone. A failed question is no proof that there is nothing: This PC then tells.
+fn some_listed(error: u32, chars: u32) -> bool { error != 0 || chars > 1 }
+
+#[test]
+fn an_empty_device_list_is_its_nul_and_a_failure_is_not_empty() {
+    assert!(!some_listed(0, 0) && !some_listed(0, 1));
+    assert!(some_listed(0, 40) && some_listed(0x1A, 0));
+}
+
+/// The cheap question must never hide a device that This PC shows. Reads the devices of this computer only.
+#[test]
+fn this_pc_shows_no_device_that_the_question_misses() {
+    let shown = std::thread::spawn(|| unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap();
+        let shown = !portable_devices(false).is_empty();
+        CoUninitialize();
+        shown
+    }).join().unwrap();
+    assert!(!shown || may_have_portable());
+}
+
 /// Probe on a dedicated STA. Never send shell objects to another apartment.
 pub fn has_portable_devices() -> bool {
+    if !may_have_portable() { return false; }
     unsafe {
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() { return false; }
         let found = !portable_devices(false).is_empty();

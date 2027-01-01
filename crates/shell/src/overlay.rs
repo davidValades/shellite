@@ -40,7 +40,8 @@ pub struct Panel {
 impl Panel {
     pub fn dismiss_on_blur(&self, monitor: isize, soft: bool, overview: bool) -> bool {
         // Settings and Alt+Tab can stay up without the keyboard. Win+Tab needs it.
-        self.monitor == monitor && (overview || !soft && !in_the_middle(&self.what))
+        // The emojis never had it.
+        self.monitor == monitor && (overview || !soft && !in_the_middle(&self.what) && self.what != What::Emoji)
     }
 }
 
@@ -69,7 +70,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home | What::Start | What::Code | What::Clips | What::Emoji | What::Shot | What::Update => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => None,
     }
@@ -1423,6 +1424,148 @@ mod tests {
         let _ = unsafe { CloseDesktop(HDESK(desk as _)) };
     }
 
+    /// What a window looks like, as the window manager draws it, in rows of `w` pixels.
+    fn shot(h: windows::Win32::Foundation::HWND, w: i32, t: i32) -> Vec<u32> {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Gdi::*;
+        windows::core::link!("user32.dll" "system" fn PrintWindow(h: HWND, dc: HDC, flags: u32) -> BOOL);
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -t, biPlanes: 1, biBitCount: 32, ..Default::default() };
+            let mut bits = std::ptr::null_mut();
+            let b = CreateDIBSection(Some(dc), &BITMAPINFO { bmiHeader: head, ..Default::default() }, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            SelectObject(dc, b.into());
+            const ALL_OF_IT: u32 = 2;
+            assert!(PrintWindow(h, dc, ALL_OF_IT).as_bool());
+            let _ = GdiFlush();
+            let v = std::slice::from_raw_parts(bits as *const u32, (w * t) as usize).to_vec();
+            let _ = DeleteDC(dc);
+            let _ = DeleteObject(b.into());
+            v
+        }
+    }
+
+    /// The last picture of an effect and the window that takes its place, pixel for pixel. The window has one colour inside, so
+    /// where that begins and ends says how far the picture is off.
+    #[test]
+    fn effects_end_where_the_window_is_on_a_private_desktop() {
+        use smooth_motion::Speed;
+        use smooth_platform::util::{hwnd, id};
+        use smooth_platform::{still, wins};
+        use windows::Win32::Foundation::*;
+        use windows::Win32::Graphics::Dwm::*;
+        use windows::Win32::Graphics::Gdi::*;
+        use windows::Win32::System::StationsAndDesktops::*;
+        use windows::Win32::System::WinRT::*;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+
+        const INSIDE: u32 = 0xff00ff;
+        unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        /// Left, top, right and bottom of what has the colour.
+        fn inside(v: &[u32], w: i32) -> (i32, i32, i32, i32) {
+            let hits = v.iter().enumerate().filter(|(_, c)| **c & 0xffffff == INSIDE).map(|(i, _)| (i as i32 % w, i as i32 / w));
+            hits.fold((i32::MAX, i32::MAX, 0, 0), |b, (x, y)| (b.0.min(x), b.1.min(y), b.2.max(x + 1), b.3.max(y + 1)))
+        }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum From {
+            Open,
+            Bar,
+            BarToFull,
+            Full,
+        }
+
+        let desk = std::thread::spawn(|| unsafe {
+            let desk = CreateDesktopW(&HSTRING::from(format!("ShelliteLanding-{}", std::process::id())), None, None, Default::default(), GENERIC_ALL.0, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            let _queue =
+                CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })
+                    .unwrap();
+            classes();
+            let gfx = Gfx::new().unwrap();
+            let class = WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: w!("Shellite.Test.Landing"), hbrBackground: CreateSolidBrush(COLORREF(INSIDE)), ..Default::default() };
+            assert!(RegisterClassW(&class) != 0);
+            let screen = smooth_platform::util::monitors().into_iter().find(|m| m.primary).unwrap();
+            let mut off = vec![];
+            for (k, dark) in [1.0, 1.25, 1.5, 2.0].into_iter().flat_map(|k| [(k, true), (k, false)]) {
+                let look = smooth_platform::util::SystemLook { dark, transparency: true, animations: true, h24: true, language: "en", accent: None };
+                let st = State::new(Default::default(), look);
+                let motion = Motion { speed: if k == 1.0 { Speed::Normal } else { Speed::Snappy }, ..Default::default() };
+                let m = Monitor { scale: k, ..screen.clone() };
+                let (sw, sh) = (m.w, m.h);
+                // Odd numbers, which leave something to round.
+                let (w, t) = (((703.0 * k) as i32).min(sw * 7 / 10) | 1, ((407.0 * k) as i32).min(sh * 7 / 10) | 1);
+                let source = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Shellite.Test.Landing"), w!("Test"), WS_OVERLAPPEDWINDOW, m.x + 201, m.y + 61, w, t, None, None, None, None).unwrap();
+                let on = BOOL::from(dark);
+                let _ = DwmSetWindowAttribute(source, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as _, 4);
+                let h = id(source);
+                still::hold(h);
+                let mut s = Overlay::new(&gfx, &st, &m).unwrap();
+                win::visible(s.show, true);
+                let icon = rect(sw as f32 * 0.6, sh as f32 - 52.0 * k, 44.0 * k, 44.0 * k);
+                for from in [From::Open, From::Bar, From::Full, From::BarToFull] {
+                    let full = matches!(from, From::Full | From::BarToFull);
+                    if full && k != 1.0 {
+                        // Nothing about it depends on our scale.
+                        continue;
+                    }
+                    let _ = ShowWindow(source, if full { SW_MAXIMIZE } else { SW_SHOWNOACTIVATE });
+                    let _ = UpdateWindow(source);
+                    std::thread::sleep(Duration::from_millis(80));
+                    // Where the real one has its colour, on the screen.
+                    let (mut p, mut c) = (POINT::default(), RECT::default());
+                    let _ = ClientToScreen(source, &mut p);
+                    GetClientRect(source, &mut c).unwrap();
+                    let (x, y) = (p.x - m.x, p.y - m.y);
+                    let real = (x, y, x + c.right, y + c.bottom);
+                    if matches!(from, From::Bar | From::BarToFull) {
+                        let _ = ShowWindow(source, SW_MINIMIZE);
+                        assert!(wins::minimized(h));
+                    }
+                    let at = wins::seen(h).unwrap().1.offset(-m.x as f32, -m.y as f32);
+                    let rail = rect(at.x, sh as f32 - 60.0 * k, at.w, (3.0 * k).round());
+                    type Make<'x> = Box<dyn Fn(&Stage, &mut Thumbs) -> Result<Option<Passage>> + 'x>;
+                    let list: Vec<(&str, Make)> = match from {
+                        From::Open | From::Full => vec![("flight of a new one", Box::new(|s, t| s.land(t, h, icon, at)))],
+                        _ => vec![
+                            ("drop", Box::new(|s, t| Ok(s.fly(t, h, icon, at, false, true, None)?.map(|p| p.0)))),
+                            ("blind", Box::new(|s, t| Ok(s.fly(t, h, rail, at, false, true, None)?.map(|p| p.0)))),
+                            ("flight", Box::new(|s, t| Ok(s.fly(t, h, icon, at, false, false, None)?.map(|p| p.0)))),
+                            ("funnel", Box::new(|s, t| Ok(s.funnel(t, h, icon, at, false)?.map(|p| p.0)))),
+                        ],
+                    };
+                    for (name, make) in &list {
+                        assert!(s.play(&st, motion, 1, false, make), "{name}");
+                        let end = s.passages[0].1.until();
+                        std::thread::sleep(end.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
+                        // It stays like this until the next tick. On a busy computer the last frames may be late.
+                        let look = || inside(&shot(hwnd(s.show), sw, sh), sw);
+                        let mut last = look();
+                        for _ in 0..20 {
+                            std::thread::sleep(Duration::from_millis(50));
+                            let before = std::mem::replace(&mut last, look());
+                            if before == last && last.2 > 0 {
+                                break;
+                            }
+                        }
+                        if last != real {
+                            off.push(format!("{name}, {from:?}, {k}, dark {dark}: {last:?} instead of {real:?}"));
+                        }
+                        s.end_passages();
+                    }
+                }
+                drop(s);
+                win::destroy(h);
+            }
+            assert!(off.is_empty(), "{off:#?}");
+            desk.0 as usize
+        })
+        .join()
+        .unwrap();
+        let _ = unsafe { CloseDesktop(HDESK(desk as _)) };
+    }
+
     #[test]
     fn refreshes_do_not_starve_pending_window_previews() {
         let t0 = Instant::now();
@@ -1447,7 +1590,7 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
-            for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot, What::Update] {
+            for what in [What::Start, What::Home, What::Clips, What::Emoji, What::Code, What::Shot, What::Update] {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
             assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));

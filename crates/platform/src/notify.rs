@@ -34,10 +34,12 @@ pub enum Event {
     /// Everything there is, and which of it is new.
     All(Vec<Note>, Vec<u32>),
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Cmd {
     Look,
     Remove(u32),
+    /// This sender no longer takes answers where it did.
+    Moved(String),
     Clear,
     /// Nobody can see the screen, or somebody can again.
     Rest(bool),
@@ -80,6 +82,9 @@ impl Takers {
         let class = find(aumid);
         self.0.insert(aumid.into(), (class, Instant::now()));
         class
+    }
+    fn forget(&mut self, aumid: &str) {
+        self.0.remove(aumid);
     }
     /// What can really be done with a notification of this sender.
     fn check(&mut self, aumid: &str, a: Answer) -> Answer {
@@ -192,6 +197,11 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);
                     gone.insert(id);
+                    forced = true;
+                    looks.again();
+                }
+                Ok(Cmd::Moved(aumid)) => {
+                    takers.forget(&aumid);
                     forced = true;
                     looks.again();
                 }
@@ -308,6 +318,10 @@ mod tests {
         assert_eq!(t.of("a", |_| panic!("known already")), Some(5));
         assert_eq!(t.of("b", |_| None), None);
         assert_eq!(t.of("b", |_| panic!("known not to be there")), None);
+        // Nobody was there any more, so the next notification asks again.
+        t.forget("a");
+        assert_eq!(t.of("a", |_| Some(6)), Some(6));
+        assert_eq!(t.of("b", |_| panic!("nothing was said about this one")), None);
     }
 
     #[test]

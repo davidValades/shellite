@@ -6,12 +6,15 @@ use crate::{alone, guard, recovery};
 use smooth_core::i18n::tr;
 use smooth_core::release::{self, Memory, Release, LARGEST, REPO};
 use smooth_core::store;
+use smooth_platform::displays::Owner;
 use smooth_platform::util::{sha256, thread};
 use smooth_platform::web;
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS};
 
 /// What came of looking for a new version.
@@ -223,9 +226,10 @@ fn swap_back(exe: &Path) -> bool {
 
 /// The desktop has just been replaced: start it, and go back to the one before if it ends badly or never gets anywhere.
 /// Returns what it has ended with.
-pub fn first_run(mut desktop: Command, sign_in: bool, startup: &mut Option<smooth_platform::desktop::Startup>) -> std::io::Result<Option<i32>> {
+pub fn first_run(mut desktop: Command, sign_in: bool, startup: &mut Option<smooth_platform::desktop::Startup>, owner: &mut Option<Owner>) -> std::io::Result<Option<i32>> {
     let back = || take_back(&exe(), &store::load::<Memory>(&memory_file()).coming);
     let mut p = desktop.spawn().inspect_err(|_| back())?;
+    *owner = Owner::of(HANDLE(p.as_raw_handle()));
     let lost = alone::stalled_at_start(&p, startup) && p.kill().is_ok();
     if !lost && p.try_wait()?.is_none() {
         return alone::wait_for_desktop(&mut p, sign_in, startup);

@@ -108,8 +108,9 @@ The command names the texts that were cut.
 3. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
 4. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
 
-[The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Running copies offer the
-new version by themselves within hours, so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
+[The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes a pre-release. Running
+copies ignore it. Download it, try it, and then offer it to everybody with
+`gh release edit vx.y.z --prerelease=false --latest`; running copies find it by themselves within hours. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
 
 ## Reporting a problem
 

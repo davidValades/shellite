@@ -17,8 +17,8 @@ use windows::{
     Win32::{
         Foundation::*,
         Storage::FileSystem::{DELETE, FILE_ATTRIBUTE_REPARSE_POINT},
-        System::{Services::*, Threading::*},
-        UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
+        System::Services::*,
+        UI::Shell::*,
     },
 };
 
@@ -30,29 +30,7 @@ const REMOVE: PCWSTR = w!("--remove-temperature");
 
 /// Called only on an explicit settings or uninstall action.
 pub fn request(remove: bool) -> Result<()> {
-    let path = HSTRING::from(std::env::current_exe()?.as_os_str());
-    unsafe {
-        let mut params = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-            lpVerb: w!("runas"),
-            lpFile: PCWSTR(path.as_ptr()),
-            lpParameters: if remove { REMOVE } else { SETUP },
-            nShow: SW_SHOWNORMAL.0,
-            ..Default::default()
-        };
-        ShellExecuteExW(&mut params)?;
-        let process = Owned::new(params.hProcess);
-        if WaitForSingleObject(*process, INFINITE) != WAIT_OBJECT_0 {
-            return Err(Error::last_os_error());
-        }
-        let mut code = 0;
-        GetExitCodeProcess(*process, &mut code)?;
-        if code != 0 {
-            return Err(Error::from_raw_os_error(code as i32));
-        }
-    }
-    Ok(())
+    util::run_self_elevated(if remove { REMOVE } else { SETUP })
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {

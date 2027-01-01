@@ -4,8 +4,10 @@ mod alone;
 mod app;
 mod clips;
 mod companion;
+mod control;
 mod drop;
 mod effects;
+mod emoji;
 mod entry;
 mod guard;
 mod icons;
@@ -82,6 +84,10 @@ fn main() {
         } else {
             smooth_platform::thermal_setup::remove()
         };
+        std::process::exit(result.err().map_or(0, |e| e.raw_os_error().unwrap_or(1)))
+    }
+    if matches!(first, "--windows-search-off" | "--windows-search-on") {
+        let result = smooth_platform::search_policy::set(first == "--windows-search-off");
         std::process::exit(result.err().map_or(0, |e| e.raw_os_error().unwrap_or(1)))
     }
     if first == "--probe-temperature" {

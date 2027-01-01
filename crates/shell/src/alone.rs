@@ -2,7 +2,7 @@
 //! told to leave, Explorer starts, so there always is a way back.
 use crate::{entry, guard, recovery, win};
 use smooth_core::session::{Next, Rescue};
-use smooth_platform::{desktop, folders};
+use smooth_platform::{desktop, displays, folders};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -46,7 +46,9 @@ impl Host {
         let over = stop.clone();
         let thread = std::thread::spawn(move || {
             let stop = HANDLE(over.as_raw_handle());
-            // From some version on, Windows starts it itself for a shell that is not Explorer.
+            // Windows starts it before a shell that is not Explorer only where an administrator or a
+            // remote session asks for it: `EnableUniversalAppsForCustomShell` under Winlogon (read by
+            // userinitext.dll), or the property of the same name of the remote desktop protocol.
             for _ in 0..5 {
                 if desktop::hosted() {
                     return;
@@ -310,13 +312,15 @@ pub fn watch(mode: Start) -> i32 {
     let (mut rescue, since) = (Rescue::default(), Instant::now());
     let mut fresh = false;
     let (reason, exit) = loop {
+        let mut owner = None;
         let ended = std::env::current_exe().and_then(|exe| {
             let mut c = Command::new(exe);
             c.arg(SHELL);
             if fresh {
-                crate::update::first_run(c, sign_in, &mut startup)
+                crate::update::first_run(c, sign_in, &mut startup, &mut owner)
             } else {
                 let mut p = c.spawn()?;
+                owner = displays::Owner::of(HANDLE(p.as_raw_handle()));
                 if stalled_at_start(&p, &mut startup) && p.kill().is_ok() {
                     p.wait()?;
                     return Ok(Some(STALLED));
@@ -325,7 +329,8 @@ pub fn watch(mode: Start) -> i32 {
             }
         });
         // Also runs after process::exit, abort or a crash before App::leave.
-        // Do this before either a retry or the handoff to Explorer.
+        // Do this before either a retry or the handoff to Explorer. The screens come first: without them nobody sees the rest.
+        displays::recover(owner, "desktop-exit", ended.as_ref().ok().copied().flatten().map(|c| c as u32));
         smooth_platform::taskbar::recover_work_areas();
         smooth_platform::desktops::recover_for("workspace-supervisor");
         smooth_platform::still::recover("effects-supervisor");

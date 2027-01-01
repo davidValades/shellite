@@ -187,7 +187,8 @@ impl Stage<'_> {
     }
     #[allow(clippy::too_many_arguments)]
     fn fly_between(&self, thumbs: &mut Thumbs, source: isize, s: Spring, from: Rect, to: Rect, time: Duration, opacity: impl Fn(f32) -> f32) -> Option<Flying> {
-        thumbs.fly(source, CORNER * self.scale, self.whole(), 1, time.as_secs_f32(), |size, _, t| pose(between(from, to, s.sample(0.0, 0.0, 1.0, t).0), size, opacity(t)))
+        let end = time.as_secs_f32();
+        thumbs.fly(source, CORNER * self.scale, self.whole(), 1, end, |size, _, t| pose(between(from, to, way(s, t, end)), size, opacity(t)))
     }
 
     /// The window is folded into the icon strip by strip, or unfolds. `None` when it is too close to the bar for that.
@@ -243,6 +244,16 @@ impl Passage {
     }
 }
 
+/// How much of the way a spring has done after `t` of `end` seconds, and all of it at the end. On its own it is still half a
+/// percent off then, or two if it does not bounce. That is 5 to 20 pixels on the way from the bar, and the picture would jump when
+/// the real window takes its place. The difference is spread over the whole way, where nobody sees it.
+fn way(s: Spring, t: f32, end: f32) -> f32 {
+    let at = |t| s.sample(0.0, 0.0, 1.0, t).0;
+    if t >= end {
+        return 1.0;
+    }
+    at(t) + (1.0 - at(end)) * smooth(t / end)
+}
 fn between(a: Rect, b: Rect, k: f32) -> Rect {
     let m = |a: f32, b: f32| a + (b - a) * k;
     rect(m(a.x, b.x), m(a.y, b.y), m(a.w, b.w).max(1.0), m(a.h, b.h).max(1.0))
@@ -345,6 +356,25 @@ mod tests {
                 assert!(if top { y <= f.end } else { y >= f.end }, "{y} {}", f.end);
                 let (l, r) = ends(p);
                 assert!(l > icon.x && r < icon.right());
+            }
+        }
+    }
+    #[test]
+    fn a_picture_ends_exactly_in_its_place() {
+        use smooth_motion::{Speed, Style};
+        for style in [Style::Springy, Style::Calm] {
+            for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+                let m = Motion { style, speed, ..Default::default() };
+                for (s, eps) in [(m.window().unwrap(), 0.003), (m.retreat().unwrap(), 0.02)] {
+                    let end = s.settle(eps);
+                    assert_eq!((way(s, 0.0, end), way(s, end, end)), (0.0, 1.0));
+                    // No jump just before, and nearly the spring on the way.
+                    assert!((way(s, end - 1.0 / 240.0, end) - 1.0).abs() < eps, "{style:?} {speed:?}");
+                    for i in 0..100 {
+                        let t = end * i as f32 / 100.0;
+                        assert!((way(s, t, end) - s.sample(0.0, 0.0, 1.0, t).0).abs() < eps * 8.0);
+                    }
+                }
             }
         }
     }

@@ -198,6 +198,11 @@ pub fn uninstall() -> Done {
             tell(&format!("{} · {e}", tr("That did not work")), true);
         }
     }
+    if smooth_platform::search_policy::off() == Some(true) && sure(tr("Turn Windows search on again for all users?"), "", tr("Turn on"), ask::Kind::Main) {
+        if let Err(e) = smooth_platform::search_policy::request(false) {
+            tell(&format!("{} · {e}", tr("That did not work")), true);
+        }
+    }
     if claude_undo().is_ok() {
         // Both were only there to give the status line back.
         for f in [earlier_line(), before_us(&claude_settings())] {
@@ -209,6 +214,7 @@ pub fn uninstall() -> Done {
         let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, THEIRS, &line);
     }
     util::reg_delete_tree(HKEY_CURRENT_USER, EARLIER);
+    let startup = smooth_platform::startup::give_back();
     let _ = std::fs::remove_file(shortcut());
     crate::update::clean_beside(&to);
     for p in smooth_platform::wins::running_below(&home().join(FOLDER)) {
@@ -222,12 +228,13 @@ pub fn uninstall() -> Done {
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
     // A folder chosen by a variable may hold more than our files.
     let ours = std::env::var_os("SMOOTH_HOME").is_none() && util::data_dir().exists();
-    if ours && sure(tr("Delete your settings, notes and lists too?"), tr("This cannot be undone."), tr("Delete"), ask::Kind::Danger) {
+    // What is switched off at startup is nowhere else.
+    if ours && startup.is_some() && sure(tr("Delete your settings, notes and lists too?"), tr("This cannot be undone."), tr("Delete"), ask::Kind::Danger) {
         let _ = std::fs::remove_dir_all(util::data_dir());
     } else if ours {
         smooth_core::store::forget(&util::data_dir());
     }
-    tell(tr("Shellite has been removed."), false);
+    tell(&farewell(startup.is_some()), startup.is_none());
     if exe() == to {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.
@@ -238,6 +245,16 @@ pub fn uninstall() -> Done {
         let _ = std::fs::remove_dir(home());
     }
     Ok(())
+}
+
+/// The last word. `back`: every startup app that was switched off here is where Windows looks again. Otherwise our data
+/// stays, and another Shellite finds them in it.
+fn farewell(back: bool) -> String {
+    let gone = tr("Shellite has been removed.");
+    if back {
+        return gone.into();
+    }
+    format!("{gone}\n{}", tr("Some startup apps may still be switched off. Install Shellite again to switch them on."))
 }
 
 pub fn failed(e: &Error) {
@@ -382,9 +399,16 @@ pub fn claude_line() {
 
 #[cfg(test)]
 mod tests {
-    use super::copy;
+    use super::{copy, farewell};
+    use smooth_core::i18n::known;
     use std::path::Path;
 
+    #[test]
+    fn says_so_when_startup_apps_stay_switched_off() {
+        let (good, bad) = (farewell(true), farewell(false));
+        let more = bad.strip_prefix(&good).unwrap().trim();
+        assert!(!more.is_empty() && known(more) && known(&good));
+    }
     #[test]
     fn knows_which_copy_a_status_line_runs() {
         assert_eq!(copy("C:/Apps/smooth.exe --claude-statusline"), Some(Path::new("C:/Apps/smooth.exe")));

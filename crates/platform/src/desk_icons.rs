@@ -10,7 +10,7 @@ use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::Com::IStream;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM as FILE_SYSTEM, SFGAO_FOLDER as FOLDER, SFGAO_LINK as LINK, SFGAO_STREAM as STREAM};
+use windows::Win32::System::SystemServices::{SFGAO_CANRENAME as CAN_RENAME, SFGAO_FILESYSTEM as FILE_SYSTEM, SFGAO_FOLDER as FOLDER, SFGAO_LINK as LINK, SFGAO_STREAM as STREAM};
 use windows::Win32::UI::Controls::{LVM_SETWORKAREAS, TBBUTTON};
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
 use windows::Win32::UI::Shell::*;
@@ -311,8 +311,9 @@ pub(crate) fn explorer_occupied() -> Vec<smooth_core::widgets::Area> {
     }
 }
 impl Icons {
+    /// Our own. That of Windows only if ours cannot be made, or with `SHELLITE_NATIVE_FILES=0`.
     pub(crate) fn desktop(window: HWND) -> Option<Self> {
-        if std::env::var("SHELLITE_NATIVE_FILES").as_deref() == Ok("1") && !hidden() {
+        if std::env::var("SHELLITE_NATIVE_FILES").as_deref() != Ok("0") && !hidden() {
             if let Ok(icons) = native::create(window, None) {
                 return Some(icons);
             }

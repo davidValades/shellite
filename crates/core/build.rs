@@ -14,6 +14,7 @@ fn compress(raw: &[u8]) -> Vec<u8> {
 
 fn main() {
     println!("cargo:rerun-if-changed=src/lang");
+    println!("cargo:rerun-if-changed=src/emoji");
     println!("cargo:rerun-if-changed=../shapes/src/deflate.rs");
     println!("cargo:rerun-if-changed=../shapes/src/pack.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -46,4 +47,13 @@ fn main() {
         fs::write(out.join(format!("{name}.deflate")), compress(values.join("\n").as_bytes())).unwrap();
     }
     fs::write(out.join("keys.deflate"), compress(keys.unwrap().as_bytes())).unwrap();
+    for dir in ["src/emoji", "src/emoji/names"] {
+        for file in fs::read_dir(dir).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "txt") {
+                let name = path.file_stem().unwrap().to_str().unwrap();
+                fs::write(out.join(format!("emoji-{name}.deflate")), compress(&fs::read(&path).unwrap())).unwrap();
+            }
+        }
+    }
 }

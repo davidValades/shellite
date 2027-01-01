@@ -166,6 +166,39 @@ pub fn reg_delete_tree(root: HKEY, path: &str) {
         let _ = RegDeleteTreeW(root, &HSTRING::from(path));
     }
 }
+/// Starts this program again as administrator with one fixed option and waits for it.
+pub(crate) fn run_self_elevated(option: PCWSTR) -> std::io::Result<()> {
+    use std::io::Error;
+    use windows::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE},
+        UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW},
+        UI::WindowsAndMessaging::SW_SHOWNORMAL,
+    };
+    let path = HSTRING::from(std::env::current_exe()?.as_os_str());
+    unsafe {
+        let mut params = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(path.as_ptr()),
+            lpParameters: option,
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        ShellExecuteExW(&mut params)?;
+        let process = Owned::new(params.hProcess);
+        if WaitForSingleObject(*process, INFINITE) != WAIT_OBJECT_0 {
+            return Err(Error::last_os_error());
+        }
+        let mut code = 0;
+        GetExitCodeProcess(*process, &mut code)?;
+        if code != 0 {
+            return Err(Error::from_raw_os_error(code as i32));
+        }
+    }
+    Ok(())
+}
 /// The old eight-letter form of a path, which has no spaces; the path itself where there is none.
 pub fn short_path(p: &std::path::Path) -> String {
     let mut b = [0u16; 1024];
@@ -411,12 +444,13 @@ pub mod session {
             let _ = ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED);
         }
     }
-    fn allow() -> Result<()> {
+    /// Make use of a right this user has.
+    pub(crate) fn allow(right: PCWSTR) -> Result<()> {
         unsafe {
             let mut t = HANDLE::default();
             OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut t)?;
             let mut p = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
-            LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut p.Privileges[0].Luid)?;
+            LookupPrivilegeValueW(None, right, &mut p.Privileges[0].Luid)?;
             p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
             let r = AdjustTokenPrivileges(t, false, Some(&p), 0, None, None);
             let _ = CloseHandle(t);
@@ -424,17 +458,17 @@ pub mod session {
         }
     }
     pub fn sleep() {
-        let _ = allow();
+        let _ = allow(SE_SHUTDOWN_NAME);
         std::thread::spawn(|| unsafe { SetSuspendState(false, false, false) });
     }
     pub fn restart() {
-        let _ = allow();
+        let _ = allow(SE_SHUTDOWN_NAME);
         unsafe {
             let _ = ExitWindowsEx(EWX_REBOOT | EWX_RESTARTAPPS, SHTDN_REASON_FLAG_PLANNED);
         }
     }
     pub fn shut_down() {
-        let _ = allow();
+        let _ = allow(SE_SHUTDOWN_NAME);
         unsafe {
             let _ = ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, SHTDN_REASON_FLAG_PLANNED);
         }

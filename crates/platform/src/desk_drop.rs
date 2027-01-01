@@ -3,6 +3,7 @@
 use crate::desk_files;
 use crate::desk_icons::Icons;
 use crate::desk_menu::{list, track};
+use crate::desk_undo;
 use crate::util;
 use smooth_core::i18n::tr;
 use std::cell::{Cell, RefCell};
@@ -204,6 +205,19 @@ impl Door {
             r
         }
     }
+    /// The folder behind this icon.
+    fn folder_at(&self, n: i32) -> Option<PathBuf> {
+        let path = self.icons.item(n).and_then(|i| unsafe { i.GetDisplayName(SIGDN_FILESYSPATH) }).ok()?;
+        Some(PathBuf::from(util::take(path))).filter(|p| p.is_dir())
+    }
+    /// What dropping them there will have done, for Ctrl+Z. Windows may still be at it when the drop is over.
+    fn expected(&self, dir: &std::path::Path, will: DROPEFFECT) -> Option<desk_undo::Action> {
+        let cut = will & DROPEFFECT_MOVE != DROPEFFECT_NONE;
+        if self.right.get() && HELD.get().is_none() || !(cut || will & DROPEFFECT_COPY != DROPEFFECT_NONE) {
+            return None;
+        }
+        desk_undo::expected(&self.paths(), dir, cut)
+    }
     /// What a drag with the right button does.
     fn choose(&self, at: &POINTL) -> u32 {
         unsafe {
@@ -247,8 +261,16 @@ impl Door {
                 }
             }
             if let Some(t) = over.target {
+                let native = self.icons.native().is_some();
+                let dir = native.then(|| self.folder_at(over.n)).flatten();
+                let mut will = allowed;
+                let known = dir.filter(|_| t.DragOver(if self.right.get() { k } else { k | LEFT }, *at, &mut will).is_ok()).map(|dir| self.expected(&dir, will));
                 *e = allowed;
-                return t.Drop(o.as_ref(), k, *at, &mut *e);
+                let r = t.Drop(o.as_ref(), k, *at, &mut *e);
+                if let Some(known) = known.filter(|_| r.is_ok()) {
+                    known.map_or_else(desk_undo::forget, desk_undo::add);
+                }
+                return r;
             }
             let held = HELD.get();
             let mut k = k;
@@ -284,10 +306,15 @@ impl Door {
                 // Whoever it comes from has nothing left to do.
                 return self.desktop.DragLeave();
             }
+            let known = if k.contains(MK_RBUTTON) { None } else { self.icons.dir().and_then(|dir| self.expected(&dir, will)) };
             *e = allowed;
             let r = self.desktop.Drop(o.as_ref(), k, *at, &mut *e);
-            if r.is_ok() && self.icons.native().is_none() {
-                crate::desktop::icons_changed();
+            if r.is_ok() {
+                if self.icons.native().is_none() {
+                    crate::desktop::icons_changed();
+                } else {
+                    known.map_or_else(desk_undo::forget, desk_undo::add);
+                }
             }
             r
         }

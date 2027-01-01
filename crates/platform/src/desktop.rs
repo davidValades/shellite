@@ -1435,28 +1435,35 @@ pub fn peek(on: bool, topmost: isize) {
     }
 }
 
-/// Win+D and the Show desktop button: minimize open windows without asking Explorer
-/// to raise its desktop over Shellite's bar, or restore the ones that were put away.
-pub fn show_desktop(open: Vec<isize>) {
-    static AWAY: Mutex<Vec<isize>> = Mutex::new(vec![]);
-    let mut away = AWAY.lock().unwrap_or_else(|e| e.into_inner());
-    let live: Vec<isize> = open.into_iter().filter(|&h| unsafe { IsWindowVisible(hwnd(h)).as_bool() && !IsIconic(hwnd(h)).as_bool() }).collect();
-    match session::show_desktop_plan(live, &mut away) {
-        session::ShowDesktop::Minimize(list) => list.into_iter().for_each(crate::wins::minimize),
-        session::ShowDesktop::Restore(list) => {
-            for h in list {
-                unsafe {
-                    if IsWindowVisible(hwnd(h)).as_bool() && IsIconic(hwnd(h)).as_bool() {
-                        let _ = ShowWindowAsync(hwnd(h), SW_RESTORE);
-                    }
-                }
+/// The windows that were put away, the one that was in front first.
+static AWAY: Mutex<Vec<isize>> = Mutex::new(vec![]);
+/// Win+Shift+M: bring back what Win+M or Win+D put away.
+pub fn restore_windows() {
+    let list = session::restore_plan(&mut AWAY.lock().unwrap_or_else(|e| e.into_inner()));
+    bring_back(list);
+}
+fn bring_back(list: Vec<isize>) {
+    for h in list {
+        unsafe {
+            if IsWindowVisible(hwnd(h)).as_bool() && IsIconic(hwnd(h)).as_bool() {
+                let _ = ShowWindowAsync(hwnd(h), SW_RESTORE);
             }
         }
     }
 }
+/// Win+D and the Show desktop button: minimize open windows without asking Explorer
+/// to raise its desktop over Shellite's bar, or restore the ones that were put away.
+pub fn show_desktop(open: Vec<isize>) {
+    let mut away = AWAY.lock().unwrap_or_else(|e| e.into_inner());
+    let live: Vec<isize> = open.into_iter().filter(|&h| unsafe { IsWindowVisible(hwnd(h)).as_bool() && !IsIconic(hwnd(h)).as_bool() }).collect();
+    match session::show_desktop_plan(live, &mut away) {
+        session::ShowDesktop::Minimize(list) => list.into_iter().for_each(crate::wins::minimize),
+        session::ShowDesktop::Restore(list) => bring_back(list),
+    }
+}
 
 /// The names of the values under a key.
-fn values(root: HKEY, path: &str) -> Vec<String> {
+pub(crate) fn values(root: HKEY, path: &str) -> Vec<String> {
     let mut out = vec![];
     unsafe {
         let mut k = HKEY::default();
@@ -1473,12 +1480,12 @@ fn values(root: HKEY, path: &str) -> Vec<String> {
     out
 }
 
-const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+pub(crate) const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const ONCE: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
-const RUN_32: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
-const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+pub(crate) const RUN_32: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
+pub(crate) const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
-fn startup_approved(value: Result<Option<Vec<u8>>>) -> bool {
+pub(crate) fn startup_approved(value: Result<Option<Vec<u8>>>) -> bool {
     // Missing means enabled. An unreadable or empty value is not a missing value.
     value.is_ok_and(|bytes| session::approved(bytes.as_deref()))
 }
@@ -1486,7 +1493,10 @@ fn startup_approved(value: Result<Option<Vec<u8>>>) -> bool {
 fn startup_command(root: HKEY, path: &str, name: &str) -> Option<String> {
     // RegGetValueW repairs the text on the way: half a character disappears and the rest would run.
     let (kind, bytes) = util::raw_value(root, path, name)?;
-    let line = command_text(&bytes)?;
+    command(kind, &bytes)
+}
+pub(crate) fn command(kind: REG_VALUE_TYPE, bytes: &[u8]) -> Option<String> {
+    let line = command_text(bytes)?;
     match kind {
         REG_SZ => Some(line),
         REG_EXPAND_SZ => util::expand(&line),
@@ -1596,6 +1606,40 @@ fn unique_commands(entries: &[(String, String)]) -> impl Iterator<Item = &(Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// On a desktop nobody sees, with windows of our own.
+    #[test]
+    fn what_was_put_away_comes_back_beside_a_new_window() {
+        use windows::Win32::System::StationsAndDesktops::*;
+        std::thread::spawn(|| unsafe {
+            let desk = CreateDesktopW(&HSTRING::from(format!("ShelliteRestore{}", std::process::id())), None, None, Default::default(), GENERIC_ALL.0, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            let window = |x: i32| CreateWindowExW(Default::default(), w!("STATIC"), w!("Sample"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, x, 80, 240, 100, None, None, None, None).unwrap();
+            let settle = |done: &dyn Fn() -> bool| {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !done() && std::time::Instant::now() < until {
+                    let mut m = MSG::default();
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&m);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(done());
+            };
+            let away = |h: HWND| IsIconic(h).as_bool();
+            let (a, b) = (window(80), window(400));
+            show_desktop(vec![id(a), id(b)]);
+            settle(&|| away(a) && away(b));
+            let new = window(720);
+            restore_windows();
+            settle(&|| !away(a) && !away(b));
+            assert!(!away(new));
+            for h in [a, b, new] {
+                DestroyWindow(h).unwrap();
+            }
+        })
+        .join()
+        .unwrap();
+    }
     #[test]
     fn startup_never_runs_a_truncated_or_malformed_command() {
         let bytes = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();

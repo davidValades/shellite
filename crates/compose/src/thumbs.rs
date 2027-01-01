@@ -8,6 +8,8 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::Matrix3x2;
 
 type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
@@ -47,6 +49,42 @@ impl Tree {
                 Err(_) => true,
             }
         }
+    }
+}
+
+/// The part of a shared picture that is the window as it is seen. Its size leaves the invisible edges out, which are there to
+/// be grabbed, but the picture itself begins with them: taken from its corner, all of it would be a few pixels off.
+fn part(source: HWND, size: SIZE) -> RECT {
+    let (x, y) = unsafe { edges(source, size) }.unwrap_or_default();
+    RECT { left: x, top: y, right: x + size.cx, bottom: y + size.cy }
+}
+/// How wide the invisible edges are on the left and at the top, in pixels of the picture.
+unsafe fn edges(h: HWND, size: SIZE) -> Option<(i32, i32)> {
+    unsafe {
+        if !IsIconic(h).as_bool() {
+            let (mut all, mut seen) = (RECT::default(), RECT::default());
+            GetWindowRect(h, &mut all).ok()?;
+            DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as _, size_of::<RECT>() as u32).ok()?;
+            // Windows stretches the picture of a program that knows nothing of the scale.
+            let k = size.cx as f32 / (seen.right - seen.left).max(1) as f32;
+            let edge = |d: i32| (d.max(0) as f32 * k).round() as i32;
+            return Some((edge(seen.left - all.left), edge(seen.top - all.top)));
+        }
+        // A minimised one is somewhere else, and its picture is from before.
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        GetWindowPlacement(h, &mut p).ok()?;
+        if GetWindowLongW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 == 0 {
+            return None;
+        }
+        let dpi = GetDpiForWindow(h).max(96);
+        let frame = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        if p.flags.contains(WPF_RESTORETOMAXIMIZED) {
+            // All of the frame is beyond the edges of the screen then, at the top as well.
+            return Some((frame, frame));
+        }
+        // The same on both sides. At the top there is none.
+        let edge = (p.rcNormalPosition.right - p.rcNormalPosition.left - size.cx) / 2;
+        Some((edge.clamp(0, frame), 0))
     }
 }
 
@@ -211,7 +249,7 @@ impl Thumbs {
                 let p = DWM_THUMBNAIL_PROPERTIES {
                     dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,
                     rcDestination: whole,
-                    rcSource: whole,
+                    rcSource: part(src, size),
                     opacity: 255,
                     fVisible: true.into(),
                     ..Default::default()
@@ -304,7 +342,7 @@ impl Thumbs {
                     let p = DWM_THUMBNAIL_PROPERTIES {
                         dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,
                         rcDestination: whole,
-                        rcSource: whole,
+                        rcSource: part(source, size),
                         opacity: 255,
                         fVisible: true.into(),
                         ..Default::default()

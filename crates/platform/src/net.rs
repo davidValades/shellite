@@ -1,5 +1,6 @@
 //! Connection, Wi-Fi networks, Bluetooth.
 use crate::Post;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,7 +10,12 @@ use windows::Devices::Enumeration::*;
 use windows::Devices::Radios::*;
 use windows::Networking::Connectivity::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::NetworkManagement::IpHelper::*;
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::NetworkManagement::WiFi::*;
+use windows::Win32::Networking::NetworkListManager::*;
+use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6, SOCKET_ADDRESS};
+use windows::Win32::System::Com::*;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Wifi {
@@ -27,6 +33,19 @@ pub struct Bluetooth {
     pub name: String,
     pub connected: bool,
     pub battery: Option<u8>,
+    /// What Windows calls it: one name for each way to reach it.
+    pub ids: Vec<String>,
+    /// Shared by everything that is part of the same device.
+    pub container: Option<GUID>,
+    /// It can be connected and disconnected from here.
+    pub sound: bool,
+}
+/// A network this computer has joined for the first time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Joined {
+    pub name: String,
+    /// Windows hides this computer from the others there.
+    pub public: bool,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
@@ -46,6 +65,8 @@ pub struct Net {
     /// The network that could not be joined last time.
     pub failed: Option<String>,
     pub devices: Vec<Bluetooth>,
+    /// The last new network. Only without Explorer, which has its own way to tell.
+    pub joined: Option<Joined>,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -80,6 +101,124 @@ fn status(n: &mut Net) {
     n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
     n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
     n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
+}
+
+/// The number of the network that leads to the internet.
+fn network_id() -> Option<GUID> {
+    NetworkInformation::GetInternetConnectionProfile().ok()?.NetworkAdapter().ok()?.NetworkItem().ok()?.NetworkId().ok()
+}
+/// What Windows knows about a network: when it was created and joined last, and whether it is a public one.
+fn about(id: GUID) -> Result<((u64, u64), bool)> {
+    unsafe {
+        let all: INetworkListManager = CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)?;
+        let n = all.GetNetwork(id)?;
+        let mut t = [0u32; 4];
+        let [a, b, c, d] = &mut t;
+        n.GetTimeCreatedAndConnected(a, b, c, d)?;
+        let whole = |low: u32, high: u32| u64::from(high) << 32 | u64::from(low);
+        Ok(((whole(t[0], t[1]), whole(t[2], t[3])), n.GetCategory()? == NLM_NETWORK_CATEGORY_PUBLIC))
+    }
+}
+
+/// A connection as the network itself sees it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Adapter {
+    pub name: String,
+    /// The device behind it.
+    pub device: String,
+    /// Bits per second, or 0 when it is not known.
+    pub speed: u64,
+    pub addresses: Vec<IpAddr>,
+    pub gateways: Vec<IpAddr>,
+    pub dns: Vec<IpAddr>,
+    pub mac: String,
+}
+/// A Wi-Fi network Windows remembers.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Saved {
+    pub name: String,
+    /// It comes from an organisation and cannot be removed.
+    pub fixed: bool,
+}
+
+unsafe fn ip(a: &SOCKET_ADDRESS) -> Option<IpAddr> {
+    unsafe {
+        let s = a.lpSockaddr.as_ref()?;
+        match s.sa_family {
+            AF_INET if a.iSockaddrLength as usize >= size_of::<SOCKADDR_IN>() => Some(Ipv4Addr::from((*a.lpSockaddr.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr.to_ne_bytes()).into()),
+            AF_INET6 if a.iSockaddrLength as usize >= size_of::<SOCKADDR_IN6>() => Some(Ipv6Addr::from((*a.lpSockaddr.cast::<SOCKADDR_IN6>()).sin6_addr.u.Byte).into()),
+            _ => None,
+        }
+    }
+}
+/// Goes along one of the lists that Windows links together.
+unsafe fn chain<T>(mut at: *const T, next: impl Fn(&T) -> *const T, address: impl Fn(&T) -> SOCKET_ADDRESS) -> Vec<IpAddr> {
+    let mut out = vec![];
+    while let Some(x) = unsafe { at.as_ref() } {
+        out.extend(unsafe { ip(&address(x)) });
+        at = next(x);
+    }
+    out
+}
+/// The connections in use, those that lead out first.
+pub fn adapters() -> Vec<Adapter> {
+    let mut size = 16 << 10;
+    let mut room: Vec<u64> = vec![];
+    for _ in 0..3 {
+        room.resize((size as usize).div_ceil(8), 0);
+        let first = room.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        let r = unsafe { GetAdaptersAddresses(AF_UNSPEC.0 as u32, GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST, None, Some(first), &mut size) };
+        match WIN32_ERROR(r) {
+            ERROR_SUCCESS => return unsafe { in_use(first) },
+            // It has grown in the meantime.
+            ERROR_BUFFER_OVERFLOW => {}
+            _ => break,
+        }
+    }
+    vec![]
+}
+unsafe fn in_use(mut at: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<Adapter> {
+    let mut out = vec![];
+    while let Some(a) = unsafe { at.as_ref() } {
+        at = a.Next;
+        if a.OperStatus != IfOperStatusUp || a.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
+            continue;
+        }
+        unsafe {
+            let x = Adapter {
+                name: a.FriendlyName.to_string().unwrap_or_default(),
+                device: a.Description.to_string().unwrap_or_default(),
+                speed: if a.TransmitLinkSpeed == u64::MAX { 0 } else { a.TransmitLinkSpeed },
+                addresses: chain(a.FirstUnicastAddress, |x| x.Next, |x| x.Address),
+                gateways: chain(a.FirstGatewayAddress, |x| x.Next, |x| x.Address),
+                dns: chain(a.FirstDnsServerAddress, |x| x.Next, |x| x.Address),
+                mac: a.PhysicalAddress[..(a.PhysicalAddressLength as usize).min(8)].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join("-"),
+            };
+            if x.addresses.iter().any(IpAddr::is_ipv4) {
+                out.push(x);
+            }
+        }
+    }
+    out.sort_by_key(|a| a.gateways.is_empty());
+    out
+}
+/// The networks Windows joins by itself.
+pub fn saved() -> Vec<Saved> {
+    let Some(w) = Wlan::open() else { return vec![] };
+    unsafe {
+        let mut l = std::ptr::null_mut();
+        if WlanGetProfileList(w.handle, &w.interface, None, &mut l) != 0 || l.is_null() {
+            return vec![];
+        }
+        let list = std::slice::from_raw_parts((*l).ProfileInfo.as_ptr(), (*l).dwNumberOfItems as usize);
+        let out = list.iter().map(|p| Saved { name: crate::util::text(&p.strProfileName), fixed: p.dwFlags & WLAN_PROFILE_GROUP_POLICY != 0 }).collect();
+        WlanFreeMemory(l as _);
+        out
+    }
+}
+/// `false` when Windows did not allow it: some networks belong to all users.
+pub fn forget(profile: &str) -> bool {
+    Wlan::open().is_some_and(|w| w.forget(profile))
 }
 
 struct Entry {
@@ -208,10 +347,8 @@ impl Wlan {
         }
         Some(forget_on_fail)
     }
-    fn forget(&self, profile: &str) {
-        unsafe {
-            WlanDeleteProfile(self.handle, &self.interface, &HSTRING::from(profile), None);
-        }
+    fn forget(&self, profile: &str) -> bool {
+        unsafe { WlanDeleteProfile(self.handle, &self.interface, &HSTRING::from(profile), None) == 0 }
     }
 }
 impl Drop for Wlan {
@@ -286,24 +423,34 @@ fn profile_for(ssid: &str, password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: D
 
 fn paired() -> Vec<Bluetooth> {
     const CONNECTED: &HSTRING = h!("System.Devices.Aep.IsConnected");
+    const CONTAINER: &HSTRING = h!("System.Devices.Aep.ContainerId");
     const BATTERY: &HSTRING = h!("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
     let ask = |selector: Result<HSTRING>| -> Result<Vec<Bluetooth>> {
-        let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone()].into();
+        let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone(), CONTAINER.clone()].into();
         let all = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector?, &props)?.join()?;
         Ok(all
             .into_iter()
             .filter_map(|d| {
                 let on = d.Properties().ok()?.Lookup(CONNECTED).ok().and_then(|v| v.cast::<windows::Foundation::IReference<bool>>().ok()?.Value().ok()).unwrap_or(false);
-                Some(Bluetooth { name: d.Name().ok()?.to_string(), connected: on, battery: None })
+                let container = d.Properties().ok()?.Lookup(CONTAINER).ok().and_then(|v| v.cast::<windows::Foundation::IReference<GUID>>().ok()?.Value().ok());
+                Some(Bluetooth { name: d.Name().ok()?.to_string(), connected: on, ids: vec![d.Id().ok()?.to_string()], container, ..Default::default() })
             })
             .collect())
     };
     let mut out = ask(BluetoothDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default();
     for d in ask(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default() {
         match out.iter_mut().find(|o| o.name == d.name) {
-            Some(o) => o.connected |= d.connected,
+            Some(o) => {
+                o.connected |= d.connected;
+                o.ids.extend(d.ids);
+                o.container = o.container.or(d.container);
+            }
             None => out.push(d),
         }
+    }
+    if out.iter().any(|d| d.container.is_some()) {
+        let sound = crate::bluetooth::with_sound();
+        out.iter_mut().for_each(|d| d.sound = d.container.is_some_and(|c| sound.contains(&c)));
     }
     // Battery levels hang on a driver-level device with a similar name.
     if out.iter().any(|d| d.connected) {
@@ -350,6 +497,7 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
             }
         }
         let mut net = Net::default();
+        let mut networks = smooth_core::networks::Networks::default();
         let mut pending: Option<Scan> = None;
         let mut last = None;
         let mut cmd = Cmd::Refresh;
@@ -398,6 +546,18 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 _ => {}
             }
             status(&mut net);
+            // Before it leads anywhere it may still go by another name.
+            if net.online || last.is_none() {
+                let (id, mut public) = (network_id(), true);
+                let new = networks.is_new(id.map(|i| i.to_u128()), || {
+                    let (dates, hidden) = about(id.filter(|_| crate::desktop::alone())?).ok()?;
+                    public = hidden;
+                    Some(dates)
+                });
+                if new {
+                    net.joined = Some(Joined { name: net.name.clone(), public });
+                }
+            }
             let on = |k| radio(k).map(|r| r.State().is_ok_and(|s| s == RadioState::On));
             (net.wifi, net.bluetooth) = (on(RadioKind::WiFi), on(RadioKind::Bluetooth));
             if net.wifi != Some(true) {
@@ -460,6 +620,42 @@ mod tests {
         assert!(matches!(Scan::next(&rx, Some(Instant::now() + Duration::from_secs(4))), Some(Cmd::Disconnect)));
         let until = Instant::now();
         assert!(matches!(Scan::next(&rx, Some(until)), Some(Cmd::Scanned(t)) if t == until));
+    }
+    /// Only reads, and says nothing about which networks these are.
+    #[test]
+    #[ignore = "needs a network"]
+    fn windows_knows_the_dates_of_this_network() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).unwrap() };
+        let ((created, joined), public) = about(network_id().expect("a network")).unwrap();
+        println!("known for {} s before it was joined last, public: {public}", (joined.saturating_sub(created)) / 10_000_000);
+        assert!(created > 0 && joined >= created);
+    }
+    #[test]
+    fn adapters_are_read_from_what_windows_links_together() {
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let mut v4 = SOCKADDR_IN { sin_family: AF_INET, ..Default::default() };
+        v4.sin_addr.S_un.S_addr = u32::from_ne_bytes([192, 168, 1, 20]);
+        let mut v6 = SOCKADDR_IN6 { sin6_family: AF_INET6, ..Default::default() };
+        v6.sin6_addr.u.Byte = Ipv6Addr::LOCALHOST.octets();
+        let at4 = SOCKET_ADDRESS { lpSockaddr: (&raw mut v4).cast(), iSockaddrLength: size_of::<SOCKADDR_IN>() as i32 };
+        let at6 = SOCKET_ADDRESS { lpSockaddr: (&raw mut v6).cast(), iSockaddrLength: size_of::<SOCKADDR_IN6>() as i32 };
+        // One that says it is shorter than it has to be is left out.
+        let mut bad = IP_ADAPTER_UNICAST_ADDRESS_LH { Address: SOCKET_ADDRESS { iSockaddrLength: 2, ..at4 }, ..Default::default() };
+        let mut two = IP_ADAPTER_UNICAST_ADDRESS_LH { Address: at6, Next: &mut bad, ..Default::default() };
+        let mut one = IP_ADAPTER_UNICAST_ADDRESS_LH { Address: at4, Next: &mut two, ..Default::default() };
+        let mut gate = IP_ADAPTER_GATEWAY_ADDRESS_LH { Address: at4, ..Default::default() };
+        let (mut name, mut device) = (wide("Ethernet"), wide("Test adapter"));
+        let (name, device) = (PWSTR(name.as_mut_ptr()), PWSTR(device.as_mut_ptr()));
+        let mut base =
+            || IP_ADAPTER_ADDRESSES_LH { FriendlyName: name, Description: device, FirstUnicastAddress: &mut one, OperStatus: IfOperStatusUp, TransmitLinkSpeed: u64::MAX, ..Default::default() };
+        let mut last = IP_ADAPTER_ADDRESSES_LH { FirstGatewayAddress: &mut gate, TransmitLinkSpeed: 1_000_000_000, PhysicalAddress: [1, 0xAB, 3, 4, 5, 6, 0, 0], PhysicalAddressLength: 6, ..base() };
+        let mut off = IP_ADAPTER_ADDRESSES_LH { OperStatus: Default::default(), Next: &mut last, ..base() };
+        let first = IP_ADAPTER_ADDRESSES_LH { Next: &mut off, ..base() };
+        let v = unsafe { in_use(&first) };
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[0].name.as_str(), v[0].device.as_str(), v[0].speed, v[0].mac.as_str()), ("Ethernet", "Test adapter", 1_000_000_000, "01-AB-03-04-05-06"));
+        assert_eq!(v[0].addresses, [IpAddr::from([192, 168, 1, 20]), Ipv6Addr::LOCALHOST.into()]);
+        assert_eq!((v[0].gateways.len(), v[1].gateways.len(), v[1].speed), (1, 0, 0));
     }
     #[test]
     fn open_profile() {

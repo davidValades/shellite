@@ -41,6 +41,12 @@ impl App {
         }
         self.after(Tick::Windows, 80);
     }
+    pub fn restore_windows(&mut self) {
+        self.end_peek();
+        self.finish_coming();
+        smooth_platform::desktop::restore_windows();
+        self.after(Tick::Windows, 80);
+    }
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it. After a pin it shows the new list.
         if at.slot == Slot::Menu && !matches!(a, Act::JumpPin(..)) {
@@ -220,6 +226,10 @@ impl App {
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sort(s) => self.sort_clips(s),
+            Act::Emoji(i) => self.pick_emoji(i, smooth_platform::keys::shift()),
+            Act::Shelf(s) => self.emoji_shelf(s),
+            Act::EmojiGroup(g) => self.emoji_group(g),
+            Act::Tone(t) => self.emoji_tone(t),
             Act::Edit(p) => self.draw_on(p),
             Act::StashPin(id) => {
                 if let Some(i) = self.st.stash.items.iter_mut().find(|i| i.id == id) {
@@ -413,6 +423,11 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::ToggleMute);
                 self.dirty |= topic::SOUND;
             }
+            Act::MuteInput => {
+                self.st.sound.input_muted ^= true;
+                let _ = self.to.audio.send(audio::Cmd::InputMute(self.st.sound.input_muted));
+                self.dirty |= topic::SOUND;
+            }
             Act::MuteApp(exe, on) => {
                 for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe == exe) {
                     s.muted = on;
@@ -463,6 +478,14 @@ impl App {
                         std::thread::sleep(Duration::from_millis(350));
                     }
                     util::open(&u);
+                });
+            }
+            Act::Control(ask) => self.control(ask),
+            Act::Classic(panel) => {
+                self.expect();
+                self.close(false);
+                util::thread("open", move || {
+                    util::run("control.exe", panel, false);
                 });
             }
             Act::Reveal(p) => {
@@ -581,6 +604,16 @@ impl App {
                 self.dirty |= topic::VIEW;
                 let link = self.link.clone();
                 util::thread("thermal-setup", move || link.send(jobs::Msg::TemperatureSetup(remove, smooth_platform::thermal_setup::request(remove))));
+            }
+            Act::WindowsSearch(off) => {
+                if self.st.search_off != Some(!off) {
+                    return;
+                }
+                // Shown at once. The answer sets it right if the administrator says no.
+                self.st.search_off = Some(off);
+                self.dirty |= topic::VIEW;
+                let link = self.link.clone();
+                util::thread("windows search", move || link.send(jobs::Msg::WindowsSearch(smooth_platform::search_policy::request(off))));
             }
             Act::PawnIO => {
                 if self.st.pawn_busy {
@@ -714,14 +747,23 @@ impl App {
             self.st.toast = None;
         }
         self.dirty |= topic::NOTES;
-        let (id, written, link) = (n.id, text.is_some(), self.link.clone());
-        activator::press(n.answer.activator, n.aumid.clone(), arguments, n.answer.filled(text.as_deref()), move |taken| link.send(jobs::Msg::Answered(id, taken, written)));
+        let (id, link, notes, aumid) = (n.id, self.link.clone(), self.to.notes.clone(), n.aumid.clone());
+        let reply = activator::Reply { class: n.answer.activator, aumid: n.aumid.clone(), arguments, inputs: n.answer.filled(text.as_deref()) };
+        let moved = move || drop(notes.map(|n| n.send(notify::Cmd::Moved(aumid))));
+        activator::press(reply, moved, move |heard| link.send(jobs::Msg::Answered(id, heard, text.clone())));
     }
-    pub fn answered(&mut self, id: u32, taken: bool, written: bool) {
+    /// Comes twice for a program that took too long.
+    pub fn answered(&mut self, id: u32, heard: activator::Heard, written: Option<&str>) {
         self.st.answering.retain(|a| *a != id);
+        self.dirty |= topic::NOTES;
+        if heard == activator::Heard::Silent {
+            // Everything stays as it was, to try again or to leave it. The user may be doing something else by now.
+            return;
+        }
+        let taken = heard == activator::Heard::Taken;
         let sender = self.note(id).filter(|n| !n.aumid.is_empty()).map(|n| self.st.sender(&n));
-        // What somebody wrote is not thrown away because nobody took it.
-        if taken || !written {
+        let draft = if self.st.reply == Some(id) { self.st.draft(Field::Reply) } else { "" };
+        if smooth_core::toast::over(taken, written, draft) {
             if self.st.reply == Some(id) {
                 self.st.reply = None;
                 self.st.drafts.remove(&Field::Reply);
@@ -731,7 +773,6 @@ impl App {
             }
             self.dismiss(id);
         }
-        self.dirty |= topic::NOTES;
         if let Some(s) = sender.filter(|_| !taken) {
             self.show(&s);
         }
@@ -785,7 +826,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Emoji | Field::Programs | Field::Zone => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -821,6 +862,11 @@ impl App {
                 clear(self);
                 self.set_field(None);
                 self.dirty |= topic::VIEW;
+            }
+            Field::Pin => {
+                clear(self);
+                self.set_field(None);
+                self.control(Ask::Answer(Some(text)));
             }
             Field::Reply => {
                 let note = self.st.reply.and_then(|id| self.note(id));

@@ -4,6 +4,7 @@
 //! With --compare-handoff <base.exe> <candidate.exe>, use direct delivery for the warm candidate.
 //! Timings are cumulative from the request. Process I/O counters include non-disk activity.
 //! The full run samples the hidden spare separately, then checks Back after the idle and file-change tests.
+mod input_monitor;
 use std::{
     fs,
     path::Path,
@@ -203,6 +204,7 @@ fn main() {
         unsafe {
             let desktop = CreateDesktopW(&HSTRING::from(&name), None, None, Default::default(), GENERIC_ALL.0, None).unwrap();
             SetThreadDesktop(desktop).unwrap();
+            input_monitor::start(&name);
             assert!(GetShellWindow().is_invalid());
         }
         let mut previous = 0;

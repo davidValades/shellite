@@ -926,9 +926,10 @@ impl Page {
         }
     }
 
-    /// Bring what is selected in the scrolled part into view.
-    pub fn reveal(&mut self, cx: &Cx, w: &What) -> Result<()> {
+    /// Bring what is selected in the scrolled part into view, or to its top, below its heading.
+    pub fn reveal(&mut self, cx: &Cx, w: &What, top: bool) -> Result<()> {
         match self.body.as_mut().and_then(|b| Some((b.out.ring?.0, b))) {
+            Some((r, b)) if top => b.go(cx, w, r.y - 32.0, cx.motion.follow().map(|s| Spring::new(s.omega, 1.0))),
             Some((r, b)) => b.show(cx, w, r),
             None => Ok(()),
         }

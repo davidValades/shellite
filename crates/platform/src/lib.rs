@@ -4,10 +4,12 @@
 //! Nothing here knows about the interface.
 pub mod activator;
 pub mod agents;
+mod app_logo;
 pub mod apps;
 pub mod audio;
 #[cfg(test)]
 mod away;
+pub mod bluetooth;
 pub mod clipboard;
 mod desk_account;
 pub mod desk_drop;
@@ -15,16 +17,19 @@ pub mod desk_files;
 pub mod desk_icons;
 pub mod desk_menu;
 pub mod desk_select;
+mod desk_undo;
 mod desk_widget_art;
 pub mod desk_widgets;
 pub mod desktop;
 pub mod desktops;
+pub mod displays;
 pub mod files;
 pub mod folders;
 pub mod foreign;
 pub mod image;
 pub mod jumps;
 pub mod keys;
+pub mod layouts;
 pub mod media;
 pub mod net;
 pub mod notify;
@@ -32,7 +37,9 @@ pub mod pawnio;
 pub mod power;
 pub mod privacy;
 pub mod recovery;
+pub mod search_policy;
 pub mod sqlite;
+pub mod startup;
 pub mod stats;
 pub mod still;
 pub mod taskbar;
@@ -45,6 +52,7 @@ pub mod util;
 pub mod wallpaper;
 pub mod web;
 pub mod wins;
+pub mod zones;
 
 use std::sync::Arc;
 

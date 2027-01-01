@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows_numerics::{Matrix3x2, Vector2};
 
 const ICONS: &str = "Segoe Fluent Icons";
+const EMOJIS: &str = "Segoe UI Emoji";
 const ICONS_FALLBACK: &str = "Segoe MDL2 Assets";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -34,7 +35,15 @@ pub struct TextStyle {
     pub wrap: bool,
 }
 
-type Key = (u32, u16, Align, bool, bool);
+/// Whose signs are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Face {
+    Text,
+    Icon,
+    Emoji,
+}
+
+type Key = (u32, u16, Align, bool, Face);
 
 type StillCache = Vec<((u64, [u8; 4]), Rc<Bitmap>)>;
 
@@ -107,19 +116,18 @@ impl Shared {
             self.dwrite.GetSystemFontCollection(&mut c, false).is_ok() && c.is_some_and(|c: IDWriteFontCollection| c.FindFamilyName(&HSTRING::from(name), &mut i, &mut ok).is_ok()) && ok.as_bool()
         }
     }
-    fn format(&self, size: f32, weight: u16, align: Align, wrap: bool, icon: bool) -> Result<IDWriteTextFormat> {
-        let key = ((size * 100.0) as u32, weight, align, wrap, icon);
+    fn format(&self, size: f32, weight: u16, align: Align, wrap: bool, face: Face) -> Result<IDWriteTextFormat> {
+        let key = ((size * 100.0) as u32, weight, align, wrap, face);
         if let Some(f) = self.formats.borrow().get(&key) {
             return Ok(f.clone());
         }
         unsafe {
             let fam = self.family.borrow();
-            let name = if icon {
-                HSTRING::from(if self.has_family(ICONS) { ICONS } else { ICONS_FALLBACK })
-            } else if size >= 18.0 {
-                fam.1.clone()
-            } else {
-                fam.0.clone()
+            let name = match face {
+                Face::Icon => HSTRING::from(if self.has_family(ICONS) { ICONS } else { ICONS_FALLBACK }),
+                Face::Emoji => HSTRING::from(EMOJIS),
+                Face::Text if size >= 18.0 => fam.1.clone(),
+                Face::Text => fam.0.clone(),
             };
             let f = self.dwrite.CreateTextFormat(&name, None, DWRITE_FONT_WEIGHT(weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &*self.locale.borrow())?;
             f.SetTextAlignment(match align {
@@ -129,7 +137,7 @@ impl Shared {
             })?;
             f.SetParagraphAlignment(if wrap { DWRITE_PARAGRAPH_ALIGNMENT_NEAR } else { DWRITE_PARAGRAPH_ALIGNMENT_CENTER })?;
             f.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP })?;
-            if !icon {
+            if face != Face::Icon {
                 let dots = self.dwrite.CreateEllipsisTrimmingSign(&f)?;
                 f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dots)?;
             }
@@ -139,7 +147,7 @@ impl Shared {
     }
     fn layout(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>) -> Result<IDWriteTextLayout> {
         unsafe {
-            let f = self.format(size, weight, Align::Left, wrap.is_some(), false)?;
+            let f = self.format(size, weight, Align::Left, wrap.is_some(), Face::Text)?;
             let l = self.dwrite.CreateTextLayout(&text.encode_utf16().collect::<Vec<_>>(), &f, wrap.unwrap_or(1e5), 1e5)?;
             l.SetTypography(&self.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: u32::MAX })?;
             Ok(l)
@@ -162,6 +170,34 @@ impl Shared {
             w.insert(key, out);
         }
         out
+    }
+    /// Whether the emojis of Windows have a picture for this one, and not several next to each other.
+    pub fn has_emoji(&self, s: &str) -> bool {
+        // Flags are two letters in Windows, on purpose.
+        if s.chars().all(|c| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)) {
+            return true;
+        }
+        unsafe {
+            let wide = |s: &str| -> Result<f32> {
+                let f = self.format(20.0, 400, Align::Left, false, Face::Emoji)?;
+                let l = self.dwrite.CreateTextLayout(&s.encode_utf16().collect::<Vec<_>>(), &f, 1e4, 1e4)?;
+                let mut m = DWRITE_TEXT_METRICS::default();
+                l.GetMetrics(&mut m)?;
+                Ok(m.widthIncludingTrailingWhitespace)
+            };
+            let has = || -> Result<bool> {
+                let mut c = None;
+                self.dwrite.GetSystemFontCollection(&mut c, false)?;
+                let c: IDWriteFontCollection = c.ok_or_else(Error::empty)?;
+                let (mut i, mut ok) = (0, BOOL(0));
+                c.FindFamilyName(&HSTRING::from(EMOJIS), &mut i, &mut ok)?;
+                let font = c.GetFontFamily(i)?.GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL)?;
+                // What joins several into one has no picture of its own.
+                let all = s.chars().filter(|c| !matches!(c, '\u{200D}' | '\u{FE0F}')).all(|c| font.HasCharacter(c as u32).is_ok_and(|b| b.as_bool()));
+                Ok(ok.as_bool() && all && wide(s)? < 1.3 * wide("😀")?)
+            };
+            has().unwrap_or(false)
+        }
     }
     /// Which character is at `x`.
     pub fn char_at(&self, text: &str, size: f32, weight: u16, x: f32) -> usize {
@@ -486,7 +522,7 @@ impl<'a> Painter<'a> {
         let Some(b) = self.brush(t.color) else { return };
         unsafe {
             let sh = &self.gfx.shared;
-            let Ok(f) = sh.format(t.size, t.weight, t.align, t.wrap, false) else { return };
+            let Ok(f) = sh.format(t.size, t.weight, t.align, t.wrap, Face::Text) else { return };
             let utf: Vec<u16> = s.encode_utf16().collect();
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
@@ -515,7 +551,7 @@ impl<'a> Painter<'a> {
     /// baseline went there to stand on a whole pixel. Turned glyphs do not get that by themselves.
     pub fn ink(&self, glyph: char, a: Rect, size: f32) -> Option<(f32, f32, f32)> {
         let sh = &self.gfx.shared;
-        let f = sh.format(size, 400, Align::Center, false, true).ok()?;
+        let f = sh.format(size, 400, Align::Center, false, Face::Icon).ok()?;
         let grow = a.inset(-size, -size);
         let mut buf = [0u16; 2];
         unsafe {
@@ -537,10 +573,24 @@ impl<'a> Painter<'a> {
         }
         let Some(b) = self.brush(col) else { return };
         unsafe {
-            let Ok(f) = self.gfx.shared.format(size, 400, Align::Center, false, true) else { return };
+            let Ok(f) = self.gfx.shared.format(size, 400, Align::Center, false, Face::Icon) else { return };
             let mut buf = [0u16; 2];
             let grow = a.inset(-size, -size);
             self.dc.DrawText(glyph.encode_utf16(&mut buf), &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+    /// An emoji, centred in `a`. The typeface of the texts has some of them too, without their colours.
+    pub fn emoji(&self, s: &str, a: Rect, size: f32, col: Color) {
+        if !self.sees(a) {
+            return;
+        }
+        let Some(b) = self.brush(col) else { return };
+        unsafe {
+            let sh = &self.gfx.shared;
+            let Ok(f) = sh.format(size, 400, Align::Center, false, Face::Emoji) else { return };
+            let Ok(l) = sh.dwrite.CreateTextLayout(&s.encode_utf16().collect::<Vec<_>>(), &f, a.w, a.h) else { return };
+            let flat: IDWriteTextRenderer = Flat { dc: self.dc.clone(), ink: b, dwrite: sh.dwrite.cast().ok() }.into();
+            let _ = l.Draw(None, &flat, a.x, a.y);
         }
     }
     fn upload_mip(&self, b: &Bitmap, px_w: f32, px_h: f32) -> Option<(ID2D1Bitmap1, u32, u32)> {
@@ -642,6 +692,73 @@ impl<'a> Painter<'a> {
     }
 }
 
+/// Draws emojis from their flat layers. With the gradients they have since Windows 11 one takes milliseconds, every time
+/// anew, as nothing keeps them; the layers are ordinary glyphs, which Direct2D keeps.
+#[implement(IDWriteTextRenderer)]
+struct Flat {
+    dc: ID2D1DeviceContext,
+    /// For what has no colours of its own.
+    ink: ID2D1SolidColorBrush,
+    dwrite: Option<IDWriteFactory2>,
+}
+impl IDWritePixelSnapping_Impl for Flat_Impl {
+    fn IsPixelSnappingDisabled(&self, _: *const core::ffi::c_void) -> Result<BOOL> {
+        Ok(false.into())
+    }
+    fn GetCurrentTransform(&self, _: *const core::ffi::c_void, m: *mut DWRITE_MATRIX) -> Result<()> {
+        let mut t = Matrix3x2::default();
+        unsafe {
+            self.dc.GetTransform(&mut t);
+            *m = DWRITE_MATRIX { m11: t.M11, m12: t.M12, m21: t.M21, m22: t.M22, dx: t.M31, dy: t.M32 };
+        }
+        Ok(())
+    }
+    fn GetPixelsPerDip(&self, _: *const core::ffi::c_void) -> Result<f32> {
+        Ok(1.0)
+    }
+}
+impl IDWriteTextRenderer_Impl for Flat_Impl {
+    fn DrawGlyphRun(
+        &self,
+        _: *const core::ffi::c_void,
+        x: f32,
+        y: f32,
+        mode: DWRITE_MEASURING_MODE,
+        run: *const DWRITE_GLYPH_RUN,
+        about: *const DWRITE_GLYPH_RUN_DESCRIPTION,
+        _: Ref<IUnknown>,
+    ) -> Result<()> {
+        unsafe {
+            let layers = self.dwrite.as_ref().and_then(|d| d.TranslateColorGlyphRun(x, y, run, Some(about), mode, None, 0).ok());
+            let Some(layers) = layers else {
+                self.dc.DrawGlyphRun(v2(x, y), &*run, None, &self.ink, mode);
+                return Ok(());
+            };
+            while layers.MoveNext()?.as_bool() {
+                let l = &*layers.GetCurrentRun()?;
+                // This one stands for the colour of the text.
+                if l.paletteIndex == 0xffff {
+                    self.dc.DrawGlyphRun(v2(l.baselineOriginX, l.baselineOriginY), &l.glyphRun, None, &self.ink, mode);
+                } else {
+                    let c = l.runColor;
+                    let b = self.dc.CreateSolidColorBrush(&D2D1_COLOR_F { r: c.r, g: c.g, b: c.b, a: c.a }, None)?;
+                    self.dc.DrawGlyphRun(v2(l.baselineOriginX, l.baselineOriginY), &l.glyphRun, None, &b, mode);
+                }
+            }
+            Ok(())
+        }
+    }
+    fn DrawUnderline(&self, _: *const core::ffi::c_void, _: f32, _: f32, _: *const DWRITE_UNDERLINE, _: Ref<IUnknown>) -> Result<()> {
+        Ok(())
+    }
+    fn DrawStrikethrough(&self, _: *const core::ffi::c_void, _: f32, _: f32, _: *const DWRITE_STRIKETHROUGH, _: Ref<IUnknown>) -> Result<()> {
+        Ok(())
+    }
+    fn DrawInlineObject(&self, _: *const core::ffi::c_void, _: f32, _: f32, _: Ref<IDWriteInlineObject>, _: BOOL, _: BOOL, _: Ref<IUnknown>) -> Result<()> {
+        Ok(())
+    }
+}
+
 impl Drop for Painter<'_> {
     fn drop(&mut self) {
         while !self.clips.is_empty() {
@@ -679,5 +796,24 @@ mod tests {
         let (w, h, out) = half_box(3, 3, &src);
         assert_eq!((w, h), (2, 2));
         assert_eq!(out, [8, 8, 8, 8, 14, 14, 14, 14, 26, 26, 26, 26, 32, 32, 32, 32]);
+    }
+
+    #[test]
+    fn emojis_have_their_colours() {
+        use smooth_shapes::color::Color;
+        use windows::Win32::System::WinRT::*;
+        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
+        let gfx = crate::Gfx::new().unwrap();
+        if !gfx.shared.has_family(super::EMOJIS) {
+            return;
+        }
+        // The typeface of the texts has the last two as well, in one colour.
+        for s in ["😀", "👋🏽", "☺️", "♥️"] {
+            assert!(gfx.shared.has_emoji(s), "{s}");
+            let out = gfx.offscreen(44, 44, 1.0, |p| p.emoji(s, p.area(), 23.0, Color::WHITE)).unwrap();
+            assert!(out.as_chunks::<4>().0.iter().filter(|c| c[2] > c[0].saturating_add(40)).count() > 30, "{s}");
+        }
+        assert!(!gfx.shared.has_emoji("\u{1F600}\u{200D}\u{1F697}"), "two that do not belong together");
     }
 }

@@ -34,6 +34,12 @@ pub struct Sound {
     pub device: String,
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
+    /// The microphones. Like the sessions, only known while someone is looking.
+    pub inputs: Vec<Device>,
+    /// Id of the one in use.
+    pub input: String,
+    pub input_volume: f32,
+    pub input_muted: bool,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -45,6 +51,8 @@ pub enum Cmd {
     Device(String),
     Session(String, f32),
     SessionMute(String, bool),
+    InputVolume(f32),
+    InputMute(bool),
     /// Keep the per-app list fresh; only while someone is looking at it.
     Watch(bool),
 }
@@ -128,9 +136,9 @@ impl IAudioSessionEvents_Impl for Listener_Impl {
 fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
-fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
+fn devices(e: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<Device>> {
     unsafe {
-        let c = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let c = e.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         let mut out = vec![];
         for i in 0..c.GetCount()? {
             let d = c.Item(i)?;
@@ -141,6 +149,25 @@ fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
         }
         Ok(out)
     }
+}
+
+/// The microphone in use.
+fn microphone(e: &IMMDeviceEnumerator) -> Option<(String, IAudioEndpointVolume)> {
+    unsafe {
+        let d = e.GetDefaultAudioEndpoint(eCapture, eMultimedia).ok()?;
+        Some((take(d.GetId().ok()?), d.Activate(CLSCTX_ALL, None).ok()?))
+    }
+}
+/// A dragged slider sends many values; only the latest matters. What cannot replace `next` is handed back.
+fn newer(next: &mut Cmd, c: Cmd) -> Option<Cmd> {
+    match (&*next, &c) {
+        (_, Cmd::Refresh) => {}
+        (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) | (Cmd::InputVolume(_), Cmd::InputVolume(_)) => *next = c,
+        (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => *next = c,
+        (Cmd::Step(a), Cmd::Step(b)) => *next = Cmd::Step(a + b),
+        _ => return Some(c),
+    }
+    None
 }
 
 type Control = (IAudioSessionControl2, ISimpleAudioVolume, String);
@@ -293,9 +320,28 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
                 Cmd::Watch(w) => watch = *w,
+                Cmd::InputVolume(x) => {
+                    if let Some((_, v)) = microphone(&e) {
+                        let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
+                        let _ = v.SetMute(false, std::ptr::null());
+                    }
+                }
+                Cmd::InputMute(m) => {
+                    if let Some((_, v)) = microphone(&e) {
+                        let _ = v.SetMute(*m, std::ptr::null());
+                    }
+                }
                 _ => {}
             }
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
+            let mut now = Sound { device: id, devices: devices(&e, eRender).unwrap_or_default(), ..Default::default() };
+            if watch {
+                now.inputs = devices(&e, eCapture).unwrap_or_default();
+                if let Some((id, v)) = microphone(&e) {
+                    now.input = id;
+                    now.input_volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
+                    now.input_muted = v.GetMute().is_ok_and(|m| m.as_bool());
+                }
+            }
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
@@ -315,17 +361,10 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     Err(_) => break,
                 },
             };
-            // A dragged slider sends many values; only the latest matters.
             while let Ok(c) = rx.try_recv() {
-                match (&next, &c) {
-                    (_, Cmd::Refresh) => {}
-                    (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
-                    (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
-                    (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
-                    _ => {
-                        kept = Some(c);
-                        break;
-                    }
+                kept = newer(&mut next, c);
+                if kept.is_some() {
+                    break;
                 }
             }
         }
@@ -541,6 +580,24 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_dragged_slider_keeps_only_its_last_value() {
+        let run = |list: Vec<Cmd>| {
+            let (mut next, mut kept) = (Cmd::Refresh, None);
+            for c in list {
+                kept = newer(&mut next, c);
+                if kept.is_some() {
+                    break;
+                }
+            }
+            format!("{next:?} {kept:?}")
+        };
+        assert_eq!(run(vec![Cmd::InputVolume(0.2), Cmd::Refresh, Cmd::InputVolume(0.4)]), "InputVolume(0.4) None");
+        assert_eq!(run(vec![Cmd::InputVolume(0.2), Cmd::Volume(0.4)]), "InputVolume(0.2) Some(Volume(0.4))");
+        assert_eq!(run(vec![Cmd::InputVolume(0.2), Cmd::InputMute(true)]), "InputVolume(0.2) Some(InputMute(true))");
+        assert_eq!(run(vec![Cmd::Session("a".into(), 0.1), Cmd::Session("a".into(), 0.3), Cmd::Session("b".into(), 0.2)]), r#"Session("a", 0.3) Some(Session("b", 0.2))"#);
+        assert_eq!(run(vec![Cmd::Step(2), Cmd::Step(-1)]), "Step(1) None");
+    }
     #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {

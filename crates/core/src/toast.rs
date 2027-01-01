@@ -280,9 +280,31 @@ fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Whether a notification is done with after an answer, and with it the text in its field. `written`: what was sent, if it was
+/// a text. `draft`: what is in the field now. Nothing that somebody wrote goes before a program has taken it.
+pub fn over(taken: bool, written: Option<&str>, draft: &str) -> bool {
+    let (sent, draft) = (written.unwrap_or_default().trim(), draft.trim());
+    if taken {
+        written.is_none() || draft.is_empty() || draft == sent
+    } else {
+        written.is_none() && draft.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_text_stays_until_it_is_taken() {
+        // Taken, also by a program that took its time while the same text was still there.
+        assert!(over(true, Some("yes"), "yes ") && over(true, Some("yes"), "") && over(true, None, ""));
+        // By then it says something else.
+        assert!(!over(true, Some("yes"), "yes, at ten"));
+        // Nobody took it, or not in time.
+        assert!(!over(false, Some("yes"), "yes") && !over(false, Some("yes"), ""));
+        assert!(over(false, None, "") && !over(false, None, "begun"));
+    }
+
     #[test]
     fn reads_the_words() {
         let xml = &r#"<toast launch="a>b"><visual><binding template="ToastGeneric"><text hint-maxLines="1"> Ola &amp; Jan </text><text/><text></text>

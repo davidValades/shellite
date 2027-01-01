@@ -152,6 +152,11 @@ pub fn publish(a: &App) {
     let chosen = match a.panel() {
         Some(What::Start) => a.st.results.get(a.st.selected).map(|h| format!("{}, {}", h.title, h.kind)),
         Some(What::Clips) => a.st.clips.get(a.st.selected).and_then(|id| a.st.stash.get(*id)).map(crate::views::clips::title),
+        Some(What::Emoji) => a.st.emoji.as_ref().map(|e| match e.name(e.at) {
+            name if e.at == 0 && !a.st.draft(Field::Emoji).is_empty() && name.is_empty() => smooth_core::i18n::tr("Nothing found").to_string(),
+            name if e.at == 0 && a.st.draft(Field::Emoji).is_empty() => format!("{}, {name}", crate::views::title(&a.st, &What::Emoji)),
+            name => name.to_string(),
+        }),
         Some(What::Switcher) => a.st.switch.get(a.st.selected).and_then(|h| {
             if let Some(w) = a.st.overview.as_ref().and_then(|v| v.away.get(h)) {
                 return Some(w.label());

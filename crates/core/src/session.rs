@@ -155,11 +155,16 @@ pub enum ShowDesktop {
 
 pub fn show_desktop_plan(open: Vec<isize>, away: &mut Vec<isize>) -> ShowDesktop {
     if open.is_empty() || (!away.is_empty() && open.iter().all(|h| away.contains(h))) {
-        ShowDesktop::Restore(away.drain(..).rev().collect())
+        ShowDesktop::Restore(restore_plan(away))
     } else {
         *away = open.clone();
         ShowDesktop::Minimize(open)
     }
+}
+
+/// What Win+Shift+M brings back: all that was put away, whatever has been opened since. The last one ends up in front.
+pub fn restore_plan(away: &mut Vec<isize>) -> Vec<isize> {
+    away.drain(..).rev().collect()
 }
 
 /// Whether resting the pointer on "Show desktop" should trigger a live desktop peek.
@@ -486,6 +491,14 @@ if (!(NeedsRescue)) {{ throw 'folder' }}"#,
         assert_eq!(show_desktop_plan(vec![10], &mut away), ShowDesktop::Minimize(vec![10]));
         // A newly opened window is minimized instead of restoring the earlier set.
         assert_eq!(show_desktop_plan(vec![99], &mut away), ShowDesktop::Minimize(vec![99]));
+    }
+    #[test]
+    fn windows_put_away_come_back_although_another_was_opened() {
+        let mut away = vec![];
+        show_desktop_plan(vec![10, 20], &mut away);
+        // Window 99 is open now, and it stays: the same keys as before would have put it away as well.
+        assert_eq!(restore_plan(&mut away), [20, 10]);
+        assert!(restore_plan(&mut away).is_empty(), "only once");
     }
     #[test]
     fn desktop_peek_requires_idle_hover_over_show_desktop_with_open_windows() {

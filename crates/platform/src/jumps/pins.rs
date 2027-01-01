@@ -1,11 +1,13 @@
 //! Pins in jump lists. Windows does the writing, through the class its own taskbar uses. It is not documented; its id changes
 //! whenever Microsoft changes it, so where this one is missing there is nothing to pin with, and no way to do harm.
-use smooth_core::jumps::{file_name, Entry};
+use super::{load, same, storage, stream, thing, Jump};
+use smooth_core::jumps::{file_name, lost, Entry};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Mutex;
 use windows::core::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::UI::Shell::ShellLink;
 
 const AUTOMATIC: GUID = GUID::from_u128(0xf0ae1542_f497_484b_a175_a20db09144ba);
 const PIN: i32 = -1;
@@ -35,7 +37,8 @@ fn entries(file: &[u8]) -> Option<Vec<Entry>> {
     super::entries(file).ok()
 }
 /// Pin something to the list of a program, or take it off. `dir`: where Windows keeps the lists.
-pub fn pin(dir: &Path, id: &str, item: &IUnknown, on: bool) -> Result<()> {
+pub fn pin(dir: &Path, id: &str, j: &Jump, on: bool) -> Result<()> {
+    let item = thing(j)?;
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join("AutomaticDestinations").join(format!("{}.automaticDestinations-ms", file_name(id)));
@@ -54,15 +57,15 @@ pub fn pin(dir: &Path, id: &str, item: &IUnknown, on: bool) -> Result<()> {
         l.PinItem(item.as_raw(), if on { PIN } else { UNPIN }).ok()
     };
     drop(l);
-    before.map_or(Ok(()), |b| guard(&path, &b))?;
+    before.map_or(Ok(()), |b| guard(&path, &b, (!on).then_some(j)))?;
     done
 }
-/// Puts a list back that was lost or damaged.
-fn guard(path: &Path, before: &[u8]) -> Result<()> {
+/// Puts a list back that was lost or damaged. `off`: what was to be taken off it, which is all that may be missing.
+fn guard(path: &Path, before: &[u8], off: Option<&Jump>) -> Result<()> {
     let was = entries(before).unwrap_or_default();
     for _ in 0..10 {
         match std::fs::read(path) {
-            Ok(b) if entries(&b).is_some_and(|now| kept(&was, &now)) => return Ok(()),
+            Ok(b) if entries(&b).is_some_and(|now| lost(&was, &now).iter().all(|e| off.is_some_and(|j| is(before, e, j)))) => return Ok(()),
             // Someone else has it open. That says nothing against the list.
             Err(e) if e.kind() != ErrorKind::NotFound => return Ok(()),
             _ => std::thread::sleep(std::time::Duration::from_millis(20)),
@@ -71,10 +74,10 @@ fn guard(path: &Path, before: &[u8]) -> Result<()> {
     smooth_core::store::write_atomic(path, before)?;
     Err(fail("the list was damaged and has been put back"))
 }
-/// Nothing but the one entry may be gone, and no other pin may be lost.
-fn kept(was: &[Entry], now: &[Entry]) -> bool {
-    let pins = |v: &[Entry]| v.iter().filter(|e| e.pin.is_some()).count();
-    now.len() + 1 >= was.len() && pins(now) + 1 >= pins(was)
+/// Whether an entry of this list leads where `j` does.
+fn is(file: &[u8], e: &Entry, j: &Jump) -> bool {
+    let link = storage(file).and_then(|all| stream(&all, &e.stream));
+    link.ok().and_then(|l| load(&ShellLink, &l)).is_some_and(|(found, _)| same(j, &found))
 }
 
 /// How many entries Windows itself finds in the list of a program: pinned and recent.
@@ -106,19 +109,33 @@ mod tests {
         let path = dir.join("list");
         super::super::tests::automatic(&path, &[(r"C:\a.txt", -1, 1), (r"C:\b.txt", 0, 2), (r"C:\c.txt", 1, 3)]);
         let before = std::fs::read(&path).unwrap();
-        guard(&path, &before).unwrap();
+        guard(&path, &before, None).unwrap();
         for bad in [Some(&b"rubbish"[..]), Some(&[]), None] {
             match bad {
                 Some(b) => std::fs::write(&path, b).unwrap(),
                 None => std::fs::remove_file(&path).unwrap(),
             }
-            assert!(guard(&path, &before).is_err());
+            assert!(guard(&path, &before, None).is_err());
             assert!(std::fs::read(&path).unwrap() == before);
         }
-        // A list that lost more than the one entry is no better.
-        super::super::tests::automatic(&path, &[(r"C:\a.txt", -1, 1)]);
-        assert!(guard(&path, &before).is_err());
-        assert!(std::fs::read(&path).unwrap() == before);
+        // Only what was to be taken off may be missing, or no longer pinned.
+        let (a, b, c) = ((r"C:\a.txt", -1, 1), (r"C:\b.txt", 0, 2), (r"C:\c.txt", 1, 3));
+        let chosen = Jump { path: r"c:\B.txt".into(), ..Default::default() };
+        for (now, off, fine) in [
+            (&[a, c][..], Some(&chosen), true),
+            (&[a, (b.0, -1, 2), c], Some(&chosen), true),
+            (&[a, c], None, false),
+            (&[a, (b.0, -1, 2), c], None, false),
+            (&[b, c], Some(&chosen), false),
+            (&[a, b], Some(&chosen), false),
+            (&[a, b, (c.0, -1, 3)], Some(&chosen), false),
+            (&[a], Some(&chosen), false),
+            (&[a, b, c, (r"C:\new.txt", -1, 4)], None, true),
+        ] {
+            super::super::tests::automatic(&path, now);
+            assert_eq!(guard(&path, &before, off).is_ok(), fine, "{now:?} {}", off.is_some());
+            assert_eq!(std::fs::read(&path).unwrap() == before, !fine);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

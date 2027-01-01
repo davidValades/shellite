@@ -1,4 +1,5 @@
 //! Everything the interface can show, and everything it can ask for.
+pub use crate::control::{Ask, Control, Trial};
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
@@ -6,6 +7,7 @@ use smooth_core::config::{Agents, AppsOn, Bar, Config, Island};
 
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
+use smooth_core::emoji::{Book, Grid, Line, Memory, Shelf};
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
@@ -356,6 +358,47 @@ impl MetricEdit {
     }
 }
 
+/// What the panel of emojis works with. Unpacking the names takes a few milliseconds, keeping them half a megabyte.
+pub struct Emoji {
+    pub book: Book,
+    pub memory: Memory,
+    pub shelf: Shelf,
+    pub grid: Grid,
+    /// Its lines, and where each begins.
+    pub lines: Vec<(Line, f32)>,
+    pub high: f32,
+    /// Which one is chosen.
+    pub at: usize,
+    /// The window that is written in.
+    pub to: isize,
+}
+impl Emoji {
+    /// Show what fits the search, beginning with the first.
+    pub fn look(&mut self, query: &str) {
+        self.grid = self.book.show(self.shelf, query, &self.memory.recent);
+        self.at = 0;
+        self.high = 0.0;
+        self.lines = self
+            .grid
+            .lines()
+            .into_iter()
+            .map(|l| {
+                let y = self.high;
+                self.high += crate::views::emoji::height(&l, self.shelf);
+                (l, y)
+            })
+            .collect();
+    }
+    pub fn text(&self, at: usize) -> String {
+        self.grid.items.get(at).map_or(String::new(), |i| self.book.toned(*i as usize, self.memory.tone))
+    }
+    /// What it is called. A letter says itself.
+    pub fn name(&self, at: usize) -> &str {
+        let Some(i) = self.grid.items.get(at).map(|i| *i as usize) else { return "" };
+        Some(self.book.name(i)).filter(|n| !n.is_empty()).unwrap_or(self.book.text(i))
+    }
+}
+
 /// Something that can be shown in a piece of glass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
@@ -366,6 +409,8 @@ pub enum What {
     Code,
     /// What was copied, to choose from.
     Clips,
+    /// Emojis, faces and signs, to put where the user is writing.
+    Emoji,
     /// The screenshot that was just taken.
     Shot,
     /// A new version, and what is new in it.
@@ -410,6 +455,10 @@ pub enum Menu {
     Power,
     /// The languages to choose from.
     Language,
+    /// Asks before something is done that cannot simply be taken back.
+    Confirm(Ask),
+    /// One of several: name, whether it is the one in use, and what choosing it does.
+    Pick(Vec<(String, bool, Ask)>),
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
@@ -428,9 +477,43 @@ pub enum Page {
     Feeds,
     Privacy,
     About,
+    // What would otherwise be done in the settings of Windows.
+    Sound,
+    Network,
+    Bluetooth,
+    Display,
+    Power,
+    Startup,
+    Apps,
+    Wallpaper,
+    Time,
 }
 impl Page {
     pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    /// The pages that stand in for those of Windows.
+    pub const WINDOWS: [Page; 9] = [Page::Display, Page::Sound, Page::Network, Page::Bluetooth, Page::Power, Page::Startup, Page::Apps, Page::Wallpaper, Page::Time];
+    /// The page of Windows this one stands in for.
+    pub fn url(self) -> Option<&'static str> {
+        Some(match self {
+            Page::Sound => "ms-settings:sound",
+            Page::Network => "ms-settings:network",
+            Page::Bluetooth => "ms-settings:bluetooth",
+            Page::Display => "ms-settings:display",
+            Page::Power => "ms-settings:powersleep",
+            Page::Startup => "ms-settings:startupapps",
+            Page::Apps => "ms-settings:appsfeatures",
+            Page::Wallpaper => "ms-settings:personalization-background",
+            Page::Time => "ms-settings:dateandtime",
+            _ => return None,
+        })
+    }
+    /// Our own page for a link to Windows settings.
+    pub fn of(url: &str) -> Option<Page> {
+        match url {
+            "ms-settings:network-wifi" => Some(Page::Network),
+            _ => Page::WINDOWS.into_iter().find(|p| p.url() == Some(url)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -448,6 +531,8 @@ pub enum Field {
     Agenda,
     Timer,
     WifiPassword,
+    /// The number a Bluetooth device wants.
+    Pin,
     Town,
     Github,
     Calendar,
@@ -456,8 +541,14 @@ pub enum Field {
     Name,
     Font,
     Filter,
+    /// The search in the installed programs.
+    Programs,
+    /// The search in the time zones.
+    Zone,
     /// The search in what was copied.
     Clips,
+    /// The one among the emojis.
+    Emoji,
     /// An answer to a notification.
     Reply,
 }
@@ -465,6 +556,8 @@ pub enum Field {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
     Volume,
+    /// Of the microphone.
+    Input,
     Brightness(isize),
     App(String),
     Seek,
@@ -541,6 +634,12 @@ pub enum Act {
     StashDelete(u64),
     StashClear,
     Sort(Sort),
+    /// Put the one at this place where the user is writing.
+    Emoji(usize),
+    Shelf(Shelf),
+    /// Go to a group of emojis.
+    EmojiGroup(u8),
+    Tone(u8),
     /// Draw on a picture.
     Edit(String),
     TodoDone(usize),
@@ -572,6 +671,7 @@ pub enum Act {
     Output(String),
     Mixer,
     Mute,
+    MuteInput,
     MuteApp(String, bool),
     /// Let go of a device that is plugged in.
     /// A button that a program has in the preview of its window: window, button, and whether the preview goes away.
@@ -585,6 +685,10 @@ pub enum Act {
     ScreenDay(i64),
     TaskManager,
     Url(String),
+    /// A panel of the classic Control Panel, which does not wake the Settings app.
+    Classic(&'static str),
+    /// Change something in Windows.
+    Control(Ask),
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -602,6 +706,8 @@ pub enum Act {
     /// Fan at full speed, or back to automatic.
     PawnIO,
     TemperatureService(bool),
+    /// Turn the search of Windows itself off for the whole computer, or on again.
+    WindowsSearch(bool),
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -660,6 +766,8 @@ pub enum To {
     Update,
     /// What can be taken out.
     Drives,
+    /// The settings of Windows for networks.
+    Network,
     /// The program behind an icon in the notification area.
     Balloon(os::tray::Balloon),
 }
@@ -824,6 +932,8 @@ pub struct State {
     pub graphics: VecDeque<f32>,
     pub gpu_temperatures: VecDeque<f32>,
     pub service_installed: bool,
+    /// `None`: the policy is set by somebody else.
+    pub search_off: Option<bool>,
     pub pawn_installed: bool,
     pub pawn_busy: bool,
     pub pawn: Option<std::sync::mpsc::SyncSender<()>>,
@@ -856,6 +966,11 @@ pub struct State {
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
+    /// What the pages that stand in for Windows settings have read.
+    pub control: Control,
+    /// Another size or place for a screen, until somebody confirms it. It outlives the page: changing a screen can
+    /// close every panel.
+    pub trial: Option<Trial>,
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
@@ -876,6 +991,8 @@ pub struct State {
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
+    /// There while its panel is open.
+    pub emoji: Option<Box<Emoji>>,
     /// Which of them, in search, in that list and in the switcher.
     pub selected: usize,
     pub screen_day: i64,
@@ -945,6 +1062,7 @@ impl State {
             graphics: Default::default(),
             gpu_temperatures: Default::default(),
             service_installed: os::thermal_service::installed(),
+            search_off: os::search_policy::off(),
             pawn_installed: os::pawnio::installed(),
             pawn_busy: false,
             pawn: None,
@@ -973,6 +1091,8 @@ impl State {
             found: Default::default(),
             github: vec![],
             update: Update::default(),
+            control: Control::default(),
+            trial: None,
             wallpaper: None,
             wallpapers: vec![],
             recent: vec![],
@@ -988,6 +1108,7 @@ impl State {
             results: vec![],
             clips: vec![],
             sort: Sort::All,
+            emoji: None,
             selected: 0,
             screen_day: 0,
             wifi_ask: None,

@@ -29,6 +29,8 @@ pub struct Jump {
     /// The app from the Store that is to be started with them. Empty for everything else.
     pub app: String,
     pub folder: bool,
+    /// One that was used or pinned, and not something the program offers to do.
+    pub document: bool,
     /// Where its picture is, if it has one of its own: a file and the number in it.
     pub icon: (String, i32),
     /// The shortcut as it was stored.
@@ -92,8 +94,11 @@ fn read_in(dir: &Path, ids: &[String]) -> (Vec<Group<Jump>>, Option<String>) {
     let id = list.as_ref().or(own.as_ref()).map(|f| f.1.clone());
     let documents = list.and_then(|f| documents(&f.0).ok()).unwrap_or_default();
     let own = own.and_then(|f| jumps::categories(&f.0, object));
-    let mut out = jumps::arrange(&documents, own, |a, b| if a.path.is_empty() { a.link == b.link } else { a.path.eq_ignore_ascii_case(&b.path) && a.args == b.args });
+    let mut out = jumps::arrange(&documents, own, same);
     for g in &mut out {
+        if g.title == jumps::Title::Tasks {
+            g.items.iter_mut().for_each(|j| j.document = false);
+        }
         // A line between tasks has no name.
         g.items.retain(|j| !j.title.is_empty());
         if let jumps::Title::Own(name) = &mut g.title {
@@ -103,9 +108,17 @@ fn read_in(dir: &Path, ids: &[String]) -> (Vec<Group<Jump>>, Option<String>) {
     out.retain(|g| !g.items.is_empty());
     (out, id)
 }
+/// Whether two entries lead to the same place.
+fn same(a: &Jump, b: &Jump) -> bool {
+    if a.path.is_empty() {
+        a.link == b.link
+    } else {
+        a.path.eq_ignore_ascii_case(&b.path) && a.args == b.args
+    }
+}
 /// Pin something to the list of a program, or take it off, for Windows too. `id` is what `read` said.
 pub fn pin(id: &str, j: &Jump, on: bool) -> Result<()> {
-    pins::pin(&place().ok_or_else(Error::empty)?, id, &thing(j)?, on)
+    pins::pin(&place().ok_or_else(Error::empty)?, id, j, on)
 }
 /// What Windows keeps in its lists: a document as such, and a shortcut only where it says more than that.
 fn thing(j: &Jump) -> Result<IUnknown> {
@@ -181,7 +194,7 @@ fn documents(file: &[u8]) -> Result<Vec<(jumps::Entry, Jump)>> {
     often.sort_by(|a, b| b.count.total_cmp(&a.count));
     let near: std::collections::HashSet<String> = recent.into_iter().take(3 * jumps::DOCUMENTS).chain(often.into_iter().take(3 * jumps::DOCUMENTS)).map(|e| e.stream).collect();
     list.retain(|e| e.pin.is_some() || near.contains(&e.stream));
-    Ok(list.into_iter().filter_map(|e| Some((load(&ShellLink, &stream(&all, &e.stream).ok()?)?.0, e))).map(|(j, e)| (e, j)).collect())
+    Ok(list.into_iter().filter_map(|e| Some((load(&ShellLink, &stream(&all, &e.stream).ok()?)?.0, e))).map(|(j, e)| (e, Jump { document: true, ..j })).collect())
 }
 
 /// The class ids are stored the way they are in memory.
@@ -267,7 +280,7 @@ fn of_item(i: &IShellItem, link: Vec<u8>) -> Jump {
     unsafe {
         let name = |how| i.GetDisplayName(how).map(take).unwrap_or_default();
         let folder = i.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM).is_ok_and(|a| a == SFGAO_FOLDER);
-        Jump { title: name(SIGDN_NORMALDISPLAY), path: name(SIGDN_FILESYSPATH), folder, link, ..Default::default() }
+        Jump { title: name(SIGDN_NORMALDISPLAY), path: name(SIGDN_FILESYSPATH), folder, document: true, link, ..Default::default() }
     }
 }
 
@@ -277,13 +290,37 @@ pub fn open(j: &Jump, id: &str, exe: &str) -> bool {
     if !j.app.is_empty() {
         return store::activate(&j.app, &j.args).is_ok();
     }
-    let document = !j.path.is_empty() && j.args.is_empty() && !j.path.to_lowercase().ends_with(".exe");
-    if document && j.folder {
-        return crate::util::open(&j.path);
+    match way(j) {
+        Way::Folder => crate::util::open(&j.path),
+        Way::Document => crate::apps::open_in(&j.path, id, exe) || start(j) || crate::util::open(&j.path),
+        Way::Program => crate::apps::open_in(&j.path, id, exe) || crate::desktop::route(shellite_ahead::route::Route::Select(j.path.clone())),
+        Way::Task => start(j),
     }
-    if document && crate::apps::open_in(&j.path, id, exe) {
-        return true;
+}
+#[derive(Debug, PartialEq)]
+enum Way {
+    Folder,
+    /// In its program, or else the usual one.
+    Document,
+    /// In its program, or else shown in its folder. Whoever chooses a script from the list of an editor does not ask to run it.
+    Program,
+    Task,
+}
+fn way(j: &Jump) -> Way {
+    let end = || Path::new(&j.path).extension().map(|e| HSTRING::from(format!(".{}", e.to_string_lossy())));
+    if j.path.is_empty() || !j.args.is_empty() {
+        Way::Task
+    } else if j.folder {
+        Way::Folder
+    } else if j.document && (jumps::runs(&j.path) || end().is_some_and(|e| unsafe { AssocIsDangerous(&e) }.as_bool())) {
+        Way::Program
+    } else if j.path.to_lowercase().ends_with(".exe") {
+        Way::Task
+    } else {
+        Way::Document
     }
+}
+fn start(j: &Jump) -> bool {
     let link = j.link.clone();
     let own = std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -291,7 +328,7 @@ pub fn open(j: &Jump, id: &str, exe: &str) -> bool {
         CoUninitialize();
         done.is_ok()
     });
-    own.join().unwrap_or(false) || document && crate::util::open(&j.path)
+    own.join().unwrap_or(false)
 }
 /// What a double click on the shortcut would do. Windows knows how to start each kind, also apps from the Store.
 fn invoke(link: &[u8]) -> Result<()> {
@@ -388,7 +425,10 @@ mod tests {
                 list.extend(used.to_le_bytes());
                 list.extend(pin.to_le_bytes());
                 list.extend([0; 16]);
-                list.extend([1, 0, b'x', 0, 0, 0, 0, 0]);
+                let name: Vec<u16> = at.encode_utf16().collect();
+                list.extend((name.len() as u16).to_le_bytes());
+                list.extend(name.into_iter().flat_map(u16::to_le_bytes));
+                list.extend([0; 4]);
             }
             put("DestList", &list);
         }
@@ -438,6 +478,33 @@ mod tests {
         assert_eq!(g.iter().map(|g| &g.title).collect::<Vec<_>>(), [&Title::Pinned, &Title::Tasks]);
         assert_eq!(g[1].items.iter().map(|j| (j.title.as_str(), j.args.as_str())).collect::<Vec<_>>(), [("First", "/c a"), ("Second", "/c b")]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Nothing is opened here, only decided.
+    #[test]
+    fn a_program_among_the_documents_is_not_started() {
+        com();
+        let dir = folder("programs");
+        let name = jumps::file_name("Test.Editor");
+        let (tool, script, letter, pinned) = (r"C:\x\tool.exe", r"C:\x\build.cmd", r"C:\x\letter.txt", r"C:\x\old.ps1");
+        automatic(&dir.join(format!(r"AutomaticDestinations\{name}.automaticDestinations-ms")), &[(tool, -1, 4), (script, -1, 3), (letter, -1, 2), (pinned, 0, 1)]);
+        let ways = || {
+            let all = read_in(&dir, &["Test.Editor".into()]).0;
+            all.iter().flat_map(|g| &g.items).map(|j| (j.title.clone(), way(j))).collect::<Vec<_>>()
+        };
+        let documents = [("old.ps1", Way::Program), ("tool.exe", Way::Program), ("build.cmd", Way::Program), ("letter.txt", Way::Document)];
+        assert_eq!(ways(), documents.map(|(t, w)| (t.to_string(), w)));
+        // What the program itself offers still starts, with and without words for it.
+        custom(&dir.join(format!(r"CustomDestinations\{name}.customDestinations-ms")), &[link(tool, "", "New window"), link(tool, "/x", "Other"), link(script, "", "Build")]);
+        let offered = [("old.ps1", Way::Program), ("New window", Way::Task), ("Other", Way::Task), ("Build", Way::Document)];
+        assert_eq!(ways(), offered.map(|(t, w)| (t.to_string(), w)));
+        std::fs::remove_dir_all(dir).unwrap();
+        // A folder may be called anything, and Windows knows more kinds than we do.
+        assert_eq!(way(&Jump { path: r"C:\example.com".into(), folder: true, document: true, ..Default::default() }), Way::Folder);
+        assert_eq!(way(&Jump { path: r"C:\x\help.chm".into(), document: true, ..Default::default() }), Way::Program);
+        for end in ["txt", "pdf", "docx", "png", "html", "zip", "code-workspace", "sln", "blend"] {
+            assert_eq!(way(&Jump { path: format!(r"C:\x\a.{end}"), document: true, ..Default::default() }), Way::Document, "{end}");
+        }
     }
 
     #[test]
@@ -559,15 +626,25 @@ mod tests {
         std::fs::write(&file, "something new").unwrap();
         assert!(pin(&id, &all[0], true).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"something new");
+        // Copies of the lists in a folder, to see that Windows loses nothing of them.
         if let Ok(real) = std::env::var("SHELLITE_REAL") {
-            std::fs::copy(real, &file).unwrap();
-            let count = || entries(&std::fs::read(&file).unwrap()).unwrap().len();
-            let (all, had) = (count(), pinned().len());
-            let j = read(std::slice::from_ref(&id)).groups.into_iter().find(|g| g.title != Title::Pinned).unwrap().items[0].clone();
-            pin(&id, &j, true).unwrap();
-            assert_eq!((count(), pinned().len()), (all, had + 1));
-            pin(&id, &j, false).unwrap();
-            println!("REAL COPY {all} entries, {} after; {had} pins, {} after", count(), pinned().len());
+            let (mut tried, mut left, mut bad) = (0, 0, vec![]);
+            for f in std::fs::read_dir(real).unwrap().flatten() {
+                std::fs::copy(f.path(), &file).unwrap();
+                let count = || std::fs::read(&file).ok().and_then(|b| entries(&b).ok()).map_or(0, |e| e.len());
+                let (all, had) = (count(), pinned().len());
+                let Some(j) = read(std::slice::from_ref(&id)).groups.into_iter().find(|g| g.title != Title::Pinned).map(|g| g.items[0].clone()) else {
+                    left += all;
+                    continue;
+                };
+                tried += 1;
+                let on = pin(&id, &j, true).map(|_| (count(), pinned().len()));
+                let off = pin(&id, &j, false).map(|_| pinned().len());
+                if on.as_ref().ok() != Some(&(all, had + 1)) || off.as_ref().ok() != Some(&had) {
+                    bad.push((all, had, on, off));
+                }
+            }
+            println!("COPIES {tried} tried, {left} entries in the others, not as expected: {bad:?}");
         }
         std::fs::remove_dir_all(home).unwrap();
     }

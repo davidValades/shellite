@@ -12,6 +12,8 @@ const GRID: u32 = 0x9611;
 const SORT: u32 = 0x9620;
 const REFRESH: u32 = 0x9630;
 const PASTE: u32 = 0x9631;
+const UNDO: u32 = 0x9632;
+const REDO: u32 = 0x9633;
 
 pub(super) fn dpi() -> i32 {
     // Like Windows: one size for all screens, that of the main one.
@@ -48,14 +50,14 @@ impl List {
         self.icon.set((px, cell.1));
         self.cell.set(cell);
         self.lay();
+        // Pictures of what is in the files are in the old size.
+        if self.work.px.swap(px, Ordering::AcqRel) != px {
+            self.work.again();
+        }
         if let Some(images) = art::of_windows(px) {
             self.work.art.store(0, Ordering::Release);
-            self.send(LVM_SETIMAGELIST, LVSIL_NORMAL as _, images.as_raw() as _);
             self.images.replace(images);
-            for (n, (_, e)) in self.entries.borrow().iter().enumerate() {
-                self.picture(n, e.image);
-            }
-            self.own.take();
+            self.undress();
         } else if self.work.art.swap(px, Ordering::AcqRel) != px {
             self.work.again();
         }
@@ -64,11 +66,26 @@ impl List {
         let item = LVITEMW { mask: LVIF_IMAGE, iItem: n as i32, iImage: image, ..Default::default() };
         self.send(LVM_SETITEMW, 0, &raw const item as isize);
     }
+    /// Those of Windows.
+    fn undress(&self) {
+        self.send(LVM_SETIMAGELIST, LVSIL_NORMAL as _, self.images.borrow().as_raw() as _);
+        for (n, (_, e)) in self.entries.borrow().iter().enumerate() {
+            self.picture(n, e.image);
+        }
+        self.own.take();
+    }
     /// Pictures of our own, once they are all there.
     pub(super) fn dress(&self) {
-        let px = self.work.art.load(Ordering::Acquire);
+        let (px, art) = (self.icon.get().0, self.work.art.load(Ordering::Acquire));
         let entries = self.entries.borrow();
-        if px == 0 || entries.iter().any(|(_, e)| e.asked != px) {
+        if art != 0 && entries.iter().any(|(_, e)| e.asked != art) {
+            return;
+        }
+        if art == 0 && entries.iter().all(|(_, e)| e.thumb_at(px).is_none()) {
+            drop(entries);
+            if self.own.borrow().is_some() {
+                self.undress();
+            }
             return;
         }
         let Some(own) = art::list(px, entries.iter().map(|(_, e)| e), &self.images.borrow()) else { return };
@@ -100,16 +117,16 @@ impl List {
         let mut to = self.points();
         let mut expected = self.expected.borrow_mut();
         let mut taken: HashSet<_> = to[..start].iter().chain(known.values()).map(|p| grid.nearest(*p)).collect();
-        let mut fresh = false;
+        let mut fresh = vec![];
         for (n, (name, _)) in names.iter().enumerate() {
             let file = Path::new(name).file_name().map(|f| f.to_string_lossy().to_lowercase());
             if let Some(at) = expected.iter().position(|(e, _)| Some(e) == file.as_ref()) {
                 let p = expected.swap_remove(at).1;
                 known.insert(n, if self.lined() { grid.free(p, &taken) } else { self.fit(p.0, p.1) });
-                fresh = true;
+                fresh.push(start + n);
             }
             let p = known.get(&n).copied().or_else(|| {
-                fresh = true;
+                fresh.push(start + n);
                 grid.next(&taken)
             });
             if let Some(p) = p {
@@ -120,8 +137,8 @@ impl List {
         drop((grid, expected));
         self.put_all(&to);
         // Without an arrangement to add to, it is not certain that there is none.
-        if fresh && saved.is_some() {
-            self.keep(&[]);
+        if !fresh.is_empty() && saved.is_some() {
+            self.keep(&fresh);
         }
     }
     /// These files are about to arrive here.
@@ -269,8 +286,15 @@ impl List {
                 let some = windows::Win32::System::DataExchange::IsClipboardFormatAvailable(windows::Win32::System::Ole::CF_HDROP.0 as u32).is_ok();
                 put(MF_STRING | if some { Default::default() } else { MF_GRAYED }, PASTE as _, tr("Paste"));
             }
+            let (undo, redo) = crate::desk_undo::ready();
+            if undo {
+                put(MF_STRING, UNDO as _, &format!("{}\tCtrl+Z", tr("Undo")));
+            }
+            if redo {
+                put(MF_STRING, REDO as _, &format!("{}\tCtrl+Y", tr("Redo")));
+            }
             put(MF_SEPARATOR, 0, "");
-            signs.extend([(REFRESH, '\u{E72C}'), (PASTE, '\u{E77F}')]);
+            signs.extend([(REFRESH, '\u{E72C}'), (PASTE, '\u{E77F}'), (UNDO, '\u{E7A7}'), (REDO, '\u{E7A6}')]);
         }
     }
     pub(crate) fn command(&self, i: &Icons, id: u32) -> bool {
@@ -292,6 +316,7 @@ impl List {
             PASTE => {
                 crate::desk_files::paste(i);
             }
+            UNDO | REDO => crate::desk_undo::go(id == REDO),
             _ => return false,
         }
         true

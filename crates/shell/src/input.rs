@@ -129,6 +129,7 @@ impl App {
             Grab::None => {
                 self.point(n, Some((x, y)));
                 self.point_clip();
+                self.point_emoji();
             }
             Grab::Press { slot, place, x: px, y: py, take: Some(id), button: Button::Left, .. } => {
                 if (x - px).hypot(y - py) > TAKE_DRAG {
@@ -672,6 +673,11 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Volume(v));
                 self.dirty |= topic::SOUND;
             }
+            Slide::Input => {
+                (self.st.sound.input_volume, self.st.sound.input_muted) = (v, false);
+                let _ = self.to.audio.send(audio::Cmd::InputVolume(v));
+                self.dirty |= topic::SOUND;
+            }
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
                     x.volume = v;
@@ -801,6 +807,7 @@ impl App {
         }
         self.point(n, Some((x, y)));
         self.point_clip();
+        self.point_emoji();
     }
     /// Louder or quieter, and show how much.
     pub fn volume(&mut self, steps: i32) {
@@ -823,6 +830,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Emoji => Some(Field::Emoji),
             _ => None,
         }
     }
@@ -865,7 +873,7 @@ impl App {
         self.dirty |= topic::EDIT;
     }
     /// Typing into a field; `true` when it changed the text.
-    fn edit_key(&mut self, f: Field, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
+    pub fn edit_key(&mut self, f: Field, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
         let host = self.link_host();
         let t = self.st.drafts.entry(f).or_default();
         let before = t.text.clone();
@@ -955,6 +963,7 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::Emoji => self.find_emoji(),
             _ => {}
         }
     }
@@ -1005,6 +1014,10 @@ impl App {
         self.end_peek();
         let k = VIRTUAL_KEY(k);
         self.key_used = false;
+        if self.panel() == Some(&What::Emoji) && self.shown.menu.is_none() && !self.composing() {
+            // Only where no keys are taken, as with `--try`. What is typed comes by itself.
+            return self.emoji_key(k, win::held(VK_CONTROL), win::held(VK_SHIFT));
+        }
         if k == VK_ESCAPE && self.st.account_move.take().is_some() {
             if matches!(self.grab, Grab::Account) {
                 win::capture(None);
@@ -1055,7 +1068,7 @@ impl App {
             VK_SPACE if !menu && self.toggle_focused_drop() => return,
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Programs | Field::Zone) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
@@ -1189,7 +1202,7 @@ impl App {
             self.focus_on(n, slot, p);
         }
     }
-    fn focus_on(&mut self, n: usize, slot: Slot, p: Place) {
+    pub fn focus_on(&mut self, n: usize, slot: Slot, p: Place) {
         let act = self.screens[n].spot(slot, p).map(|s| s.0.act.clone());
         if let Some(Act::Field(f)) = act {
             // A field shows its own caret.
@@ -1220,7 +1233,7 @@ impl App {
         }
         crate::uia::focused(self);
     }
-    fn press_focus(&mut self, menu: bool) {
+    pub fn press_focus(&mut self, menu: bool) {
         let Some((w, slot, p)) = self.focus else { return };
         let Some(n) = self.index(w) else { return };
         let Some((s, r)) = self.screens[n].spot(slot, p).map(|(s, r)| (s.clone(), r)) else { return };
@@ -1310,6 +1323,17 @@ impl App {
             Key::Win => toggle(self, What::Start, true),
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => toggle(self, What::Clips, false),
+            Key::Emoji => toggle(self, What::Emoji, false),
+            Key::Pick(s) => self.emoji_stroke(s),
+            Key::Layout(back) if !self.run.hands_off => {
+                let (to, tell) = (wins::foreground(), self.link.post(crate::jobs::Msg::Layout));
+                util::thread("layout", move || {
+                    if let Some(name) = smooth_platform::layouts::next(to, back) {
+                        tell(name);
+                    }
+                });
+            }
+            Key::Layout(_) => {}
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
             Key::Notifications => {
@@ -1336,7 +1360,7 @@ impl App {
             }
             Key::Files => smooth_platform::util::thread("files", smooth_platform::desktop::files),
             Key::Run => smooth_platform::desktop::run_box(),
-            Key::Settings => drop(util::open("ms-settings:")),
+            Key::Settings => self.open(What::Settings(Page::WINDOWS[0]), Some(self.here()), None),
             Key::Snip => drop(util::open("ms-screenclip:")),
             Key::Snap(a) => {
                 let h = wins::foreground();
@@ -1345,6 +1369,7 @@ impl App {
                 }
             }
             Key::Desktop => self.show_desktop(),
+            Key::Restore => self.restore_windows(),
             Key::CreateDesktop => self.workspace(Command::Create),
             Key::PreviousDesktop => self.workspace(Command::Left),
             Key::NextDesktop => self.workspace(Command::Right),
@@ -1420,7 +1445,7 @@ impl App {
             VK_UP | VK_DOWN => return wins::resize(wins::foreground(), k == VK_UP),
             VK_S if shift => "ms-screenclip:",
             VK_G => "ms-gamebar:",
-            VK_I => "ms-settings:",
+            VK_I => return self.open(What::Settings(Page::WINDOWS[0]), Some(self.here()), None),
             VK_P => "DisplaySwitch.exe",
             VK_E if smooth_platform::desktop::alone() => {
                 self.close(false);

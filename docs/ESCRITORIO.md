@@ -5,7 +5,7 @@ Diseño, implementación inicial en Rust y plan de evolución a partir de la ver
 ## Qué está implementado en esta rama
 
 - **Ajuste opcional «Widgets en el escritorio»** (`general.desktop_widgets = false` por defecto en `config.toml`, activable en **Ajustes → General → Windows** o mediante `SHELLITE_NATIVE_DESKTOP=1`). Es completamente opcional y en desactivado no arranca ventanas ni hilos adicionales.
-  - En modo sin Explorer (`--shell`) los widgets se acoplan a la lista de iconos. La vista predeterminada sigue siendo `IShellView`. La vista experimental de archivos se activa por separado.
+  - En modo sin Explorer (`--shell`) los widgets se acoplan a la lista de iconos. La lista de iconos es la de Shellite. La de Windows (`IShellView`) queda como último recurso.
   - **En modo compatible (junto a Explorer)**: abre una ventana compañera fijada al fondo (`HWND_BOTTOM`, sin inyección ni hooks en Explorer), recortada exactamente a los iconos de widgets y al panel abierto para que todos los clics sobre el escritorio e iconos de Explorer pasen intactos, evitando además las celdas ocupadas por los iconos de Explorer mediante consulta de solo lectura (`IShellWindows`).
 - **Corrección de «Mostrar escritorio»**: tanto el botón de la barra como `Win+D` minimizan y restauran las ventanas abiertas directamente (`desktop::show_desktop` y `session::show_desktop_plan`) sin enviar el comando `407` a Explorer, evitando que Explorer suba el escritorio (`WorkerW`) por encima de la barra de navegación y de los widgets.
 - **Instantánea de solo lectura de Explorer** (`shellite --desktop-snapshot` en `crates/platform/src/desk_icons.rs`), que copia las posiciones activas de Explorer en `desktop-explorer-v1.json` sin crear ningún shell nuevo ni tocar el registro. Se hace también al activar el inicio sin Explorer, como se explica en [Modo shell](MODO-SHELL.md#iconos-que-tenía-explorer).
@@ -18,9 +18,9 @@ Diseño, implementación inicial en Rust y plan de evolución a partir de la ver
   - **Separación de acciones**: **Quitar del escritorio** oculta el icono conservando la cuenta vinculada (reaparece bajo **Añadir widget**); **Desvincular cuenta** pide confirmación y borra el archivo cifrado local.
 - **Conectores OAuth reales y almacén seguro de Windows** (`crates/platform/src/desk_account.rs` y `crates/core/src/widgets/feed.rs`): autorización oficial en el navegador (PKCE + `state` en `127.0.0.1` para Google y Microsoft; Device Flow para GitHub App), permisos estrictamente de solo lectura, cero contraseñas en Shellite, cifrado por usuario con DPAPI (`CryptProtectData` con `CRYPTPROTECT_UI_FORBIDDEN`) en `%LOCALAPPDATA%\Shellite\accounts\<id>.dpapi` y cancelación inmediata al cerrar el panel.
 
-## Vista nativa de archivos en pruebas
+## Vista nativa de archivos
 
-En una sesión de prueba con Shellite como escritorio, `SHELLITE_NATIVE_FILES=1` selecciona la [lista nativa](../crates/platform/src/desk_icons/native.rs) al arrancar. Para volver a la vista de Windows, omite la variable en el siguiente inicio. La opción es independiente de los widgets. En modo compatible, Explorer conserva sus iconos.
+Con Shellite como escritorio, los iconos salen en su [lista nativa](../crates/platform/src/desk_icons/native.rs). La vista de Windows se usa solo si la nativa no se puede crear o no consigue cargar por primera vez. Con `SHELLITE_NATIVE_FILES=0` se pide la de Windows en el siguiente inicio. La opción es independiente de los widgets. En modo compatible, Explorer conserva sus iconos.
 
 Shellite crea el control Win32 `SysListView32` y usa el espacio de nombres de Windows para obtener nombres, iconos y operaciones. Identifica los elementos por su ruta de análisis, incluso cuando dos etiquetas coinciden. Si falla la creación o la primera carga, solicita la vista de Windows. Si tampoco se puede abrir esa vista, conserva la lista nativa ya creada. F5 vuelve a localizar las carpetas, registra sus avisos de cambios y repite la consulta. Los errores posteriores de enumeración conservan la última lista disponible.
 
@@ -34,6 +34,10 @@ Ctrl+Mayús+N crea una carpeta en el escritorio personal. Si ya existe un archiv
 
 Ctrl+V y la opción de pegar del menú contextual admiten archivos copiados o cortados. Un hilo resuelve los conflictos de nombres y ejecuta la operación. La vista admite un pegado a la vez. Tras un corte solo solicita vaciar el portapapeles si los originales ya no están en su ubicación y el contenido del portapapeles no ha cambiado.
 
+Ctrl+Z y Ctrl+Y, o Deshacer y Rehacer del menú, cubren mover, copiar, pegar, soltar, crear una carpeta o un archivo, renombrar y enviar a la papelera. Se recuerdan las últimas 32 acciones hasta cerrar Shellite. Deshacer nunca sobrescribe: si el nombre está ocupado, lo dice y pasa ese resto al final, para otro intento. Así no tapa los pasos anteriores. Un arrastre que hace Windows y se cancela no cuenta como paso. Lo que se creó o copió va a la papelera, no se borra. Tras sobrescribir un archivo o crear un acceso directo se olvida el historial, porque deshacer aplicaría una acción anterior a esa.
+
+Las miniaturas se crean en el hilo de archivos después de mostrar los iconos, en turnos de 400 ms. Solo se piden para los tipos que tienen un generador registrado. De un archivo que solo está en la nube se usa la miniatura ya guardada y nunca se descarga. Si alguien escribe en un archivo con miniatura, se renueva como mucho cada dos segundos. Se respetan la opción de Windows «Mostrar siempre iconos» y su directiva.
+
 ### Comparación con la vista de Windows
 
 | Función | Vista de Windows | Vista nativa | Comprobado en escritorio privado | Falta |
@@ -42,20 +46,23 @@ Ctrl+V y la opción de pegar del menú contextual admiten archivos copiados o co
 | Alinear a la cuadrícula | Sí | Sí, activado de forma predeterminada. Las posiciones guardadas no se tocan hasta mover el icono | Sí | Nada conocido |
 | Organización automática | Sí | Sí. Cierra huecos y permite soltar un icono entre otros dos | Sí | Nada conocido |
 | Ordenar | Nombre, tamaño, tipo y fecha | Lo mismo. Repetir invierte el orden | Sí | Nada conocido |
-| Tamaño | Tres tamaños y Ctrl+rueda | Lo mismo | Sí | Miniaturas de imágenes y vídeos |
-| Renombrar | F2 o segundo clic, con el nombre seleccionado sin la extensión | Lo mismo. El icono conserva el sitio, también si otro programa cambia el nombre | F2, Intro y Esc | Renombrar Este equipo y la papelera |
-| Menú contextual | Completo | Las opciones de Windows más Ver, Ordenar por, Actualizar y Pegar | Estructura y órdenes propias | Deshacer y Rehacer, también con Ctrl+Z y Ctrl+Y |
-| Papelera | Completa | Supr, Mayús+Supr y soltar encima. El icono se actualiza al llenarse o vaciarse | Solo el rechazo de un borrado permanente | Enviar, restaurar y vaciar con la papelera real |
+| Tamaño | Tres tamaños y Ctrl+rueda | Lo mismo | Sí | Nada conocido |
+| Miniaturas | Sí | Sí, sin descargar archivos de la nube | Imágenes en tres tamaños, cambio de contenido y archivo dañado | Vídeos y carpetas de OneDrive reales |
+| Deshacer y rehacer | Sí | Sí, también con Ctrl+Z y Ctrl+Y | Mover, renombrar y nombre ocupado. Papelera real con un archivo temporal | Las teclas con entrada real |
+| Información al pasar el ratón | Tipo, tamaño y fecha | Sí, y el nombre si está cortado. La papelera y Este equipo solo muestran el nombre. El hilo de archivos lee los datos cuando el ratón se detiene, sin abrir el archivo | Con el control de Windows 11 y un ratón simulado | Ratón real |
+| Renombrar | F2 o segundo clic, con el nombre seleccionado sin la extensión | Lo mismo. El icono conserva el sitio, también si otro programa cambia el nombre | F2, Intro y Esc | Renombrar de verdad Este equipo y la papelera, que cambia el registro |
+| Menú contextual | Completo | Las opciones de Windows y de otros programas más Ver, Ordenar por, Actualizar, Pegar, Deshacer y Rehacer | Estructura y órdenes propias | Nada conocido |
+| Papelera | Completa | Supr, Mayús+Supr y soltar encima. El icono se actualiza al llenarse o vaciarse | Rechazo de un borrado permanente. Enviar y restaurar un archivo y una carpeta temporales | Vaciarla |
 | Arrastrar y soltar | Completo | Mover, copiar y soltar sobre carpetas. Lo que llega de fuera queda donde se suelta | Sí, con dos procesos y OLE | Gestos reales y aplicaciones de terceros |
 | Selección | Clic, Ctrl, Mayús, rectángulo y búsqueda al escribir | Las da el mismo control de Windows | Selección por código y conservación tras los cambios | Rectángulo y teclado con entrada real |
 | Accesibilidad | Completa | Nombre, rectángulo y selección por UI Automation | Sí | Narrador |
 | Varias pantallas | Shellite guarda una distribución por configuración | Lo mismo. Al faltar una pantalla no se amontonan y después vuelven | Con áreas simuladas | Pantallas físicas y rotación |
 | Escala | La de la pantalla principal | Lo mismo, y cambia sin reiniciar | Al 100, 150 y 200 % simulados | Escalas mixtas reales |
-| Señales sobre el icono | Flecha de acceso directo y estados de sincronización | Lo mismo | Flecha | Un cambio de estado de sincronización puede necesitar F5. Los archivos cortados no se atenúan |
+| Señales sobre el icono | Flecha de acceso directo y estados de sincronización | Lo mismo. Lo cortado se atenúa hasta pegarlo o copiar otra cosa. Shellite escucha los avisos de la shell sobre el estado de sincronización | Flecha y atenuado, sin usar el portapapeles | Un cambio de estado real de OneDrive |
 
-El tamaño, la cuadrícula y la organización automática se guardan en `desktop-view.json`. Cuando Windows no tiene una lista de iconos del tamaño exacto, el hilo de archivos pide cada icono y Shellite forma una lista propia. Nunca pide el contenido del archivo. Con widgets en el escritorio, ellos deciden las posiciones y el menú solo añade Actualizar y Pegar.
+El tamaño, la cuadrícula y la organización automática se guardan en `desktop-view.json`. Cuando Windows no tiene una lista de iconos del tamaño exacto, el hilo de archivos pide cada icono y Shellite forma una lista propia. Con widgets en el escritorio, ellos deciden las posiciones y el menú solo añade Actualizar y Pegar.
 
-**La vista de Windows sigue siendo la predeterminada.** Antes de cambiarlo faltan Deshacer y las miniaturas, medir CPU, memoria y disco frente a ella, y comprobar en una sesión real lo que indica la última columna.
+**La vista nativa es la predeterminada desde la versión posterior a 0.3.9.** Falta comprobar en una sesión real lo que indica la última columna. `cargo run --locked -p smooth-platform --example measure_desktop -- 3 windows=<shellite.exe>,windows own=<shellite.exe>,own` compara el proceso completo con cada vista. Los resultados están en [Piezas de Windows](PIEZAS-DE-WINDOWS.md#medidas).
 
 ### Comprobación sin cambiar la sesión
 

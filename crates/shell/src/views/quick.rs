@@ -179,7 +179,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
             tr("Network"),
             name,
             n.online,
-            if w.is_some() { Act::Open(What::Quick(Quick::Wifi)) } else { Act::Url("ms-settings:network".into()) },
+            if w.is_some() { Act::Open(What::Quick(Quick::Wifi)) } else { Act::Open(What::Settings(Page::Network)) },
             w.map(|_| Act::Open(What::Quick(Quick::Wifi))),
         ),
     }
@@ -309,7 +309,7 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
             ui.button(refresh, Some(g::REFRESH), tr("Refresh"), Kind::Normal, Act::RefreshWifi);
         }
     }
-    ui.button(foot, None, tr("Network settings"), Kind::Normal, Act::Url("ms-settings:network-wifi".into()));
+    ui.button(foot, None, tr("Network settings"), Kind::Normal, Act::Open(What::Settings(Page::Network)));
     a.cut_bottom(10.0);
     if !on {
         ui.empty(a, g::WIFI[0], tr("Wi-Fi is off"), "");
@@ -319,8 +319,7 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
     } else if st.net.networks.is_empty() {
         ui.empty(a, g::WIFI[4], tr("Looking for networks…"), "");
     } else {
-        let ask = st.wifi_ask.is_some() as u8 as f32 * 46.0;
-        ui.out.body = Some((a, st.net.networks.len() as f32 * 48.0 + ask));
+        ui.out.body = Some((a, networks_height(st)));
     }
 }
 
@@ -329,7 +328,7 @@ fn bluetooth(ui: &mut Ui, mut a: Rect) {
     let on = st.net.bluetooth.unwrap_or(false);
     head(ui, &mut a, "Bluetooth", st.net.bluetooth.map(|on| (on, Act::Bluetooth(!on))));
     let foot = a.cut_bottom(36.0);
-    ui.button(foot, Some(g::ADD), tr("Devices"), Kind::Normal, Act::Url("ms-settings:bluetooth".into()));
+    ui.button(foot, Some(g::ADD), tr("Devices"), Kind::Normal, Act::Open(What::Settings(Page::Bluetooth)));
     a.cut_bottom(10.0);
     if !on {
         ui.empty(a, g::BLUETOOTH, tr("Bluetooth is off"), "");
@@ -374,10 +373,10 @@ fn power(ui: &mut Ui, mut a: Rect) {
         choice(ui, r, &p.name, p.active, Act::Plan(p.id));
     }
     a.cut_top(8.0);
-    ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
+    ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Open(What::Settings(Page::Power)));
 }
 
-fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
+pub(super) fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
     let c = ui.c;
     ui.p.fill(r, 12.0, if on { c.accent.alpha(0.22) } else { c.card });
     let mut a = r.inset(14.0, 0.0);
@@ -407,34 +406,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 ui.text(&label, row, 13.0, 500, c.text);
             }
         }
-        Quick::Wifi => {
-            for w in &st.net.networks {
-                let r = a.cut_top(48.0).inset(0.0, 2.0);
-                let ask = w.secure && !w.known;
-                ui.spot(r, &w.ssid, 12.0, if w.connected { Act::Disconnect } else { Act::Connect(w.ssid.clone(), ask) }).role = Role::Radio(w.connected);
-                let mut r = r.inset(12.0, 0.0);
-                ui.glyph(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
-                r.cut_left(12.0);
-                if w.secure {
-                    ui.glyph(g::LOCK, r.cut_right(18.0), 11.0, c.faint);
-                }
-                if w.connected {
-                    ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                    ui.text(tr("Connected"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
-                } else if st.net.failed.as_deref() == Some(&w.ssid) {
-                    ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 400, c.text);
-                    ui.text(tr("Could not connect"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.warn);
-                } else {
-                    ui.text(&w.ssid, r, 13.0, 400, c.text);
-                }
-                if st.wifi_ask.as_deref() == Some(&w.ssid) {
-                    let mut f = a.cut_top(46.0).inset(0.0, 4.0);
-                    ui.button(f.cut_right(90.0), None, tr("Connect"), Kind::Primary, Act::Submit(Field::WifiPassword));
-                    f.cut_right(8.0);
-                    ui.field(f, Field::WifiPassword, tr("Password"), Some(g::KEY), 13.0);
-                }
-            }
-        }
+        Quick::Wifi => networks(ui, a),
         Quick::Bluetooth => {
             for d in &st.net.devices {
                 let mut r = a.cut_top(48.0).inset(12.0, 2.0);
@@ -485,11 +457,46 @@ pub fn body(ui: &mut Ui, q: Quick) {
     }
 }
 
-fn session_height(st: &State) -> f32 {
+pub(super) fn networks_height(st: &State) -> f32 {
+    let ask = st.net.networks.iter().any(|w| st.wifi_ask.as_deref() == Some(&w.ssid));
+    st.net.networks.len() as f32 * 48.0 + if ask { 46.0 } else { 0.0 }
+}
+
+pub(super) fn networks(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    for w in &st.net.networks {
+        let r = a.cut_top(48.0).inset(0.0, 2.0);
+        let ask = w.secure && !w.known;
+        ui.spot(r, &w.ssid, 12.0, if w.connected { Act::Disconnect } else { Act::Connect(w.ssid.clone(), ask) }).role = Role::Radio(w.connected);
+        let mut r = r.inset(12.0, 0.0);
+        ui.glyph(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
+        r.cut_left(12.0);
+        if w.secure {
+            ui.glyph(g::LOCK, r.cut_right(18.0), 11.0, c.faint);
+        }
+        if w.connected {
+            ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
+            ui.text(tr("Connected"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+        } else if st.net.failed.as_deref() == Some(&w.ssid) {
+            ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 400, c.text);
+            ui.text(tr("Could not connect"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.warn);
+        } else {
+            ui.text(&w.ssid, r, 13.0, 400, c.text);
+        }
+        if st.wifi_ask.as_deref() == Some(&w.ssid) {
+            let mut f = a.cut_top(46.0).inset(0.0, 4.0);
+            ui.button(f.cut_right(90.0), None, tr("Connect"), Kind::Primary, Act::Submit(Field::WifiPassword));
+            f.cut_right(8.0);
+            ui.field(f, Field::WifiPassword, tr("Password"), Some(g::KEY), 13.0);
+        }
+    }
+}
+
+pub(super) fn session_height(st: &State) -> f32 {
     st.sound.sessions.len().max(1) as f32 * 56.0
 }
 
-fn sessions(ui: &mut Ui, mut a: Rect) {
+pub(super) fn sessions(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     if st.sound.sessions.is_empty() {
         ui.text(tr("Nothing is playing"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.faint);

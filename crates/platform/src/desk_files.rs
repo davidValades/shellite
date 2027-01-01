@@ -2,6 +2,7 @@
 //! one, it goes on doing by itself.
 use crate::desk_icons::Icons;
 use crate::desk_menu::{asks, dressed, held, list, sure};
+use crate::desk_undo::{self, Action, Binned};
 use crate::util;
 use shellite_look::{ask, bin, clash};
 use smooth_core::i18n::{plural, tr};
@@ -37,7 +38,7 @@ fn files(items: &IShellItemArray, needs: SFGAO_FLAGS) -> Option<Vec<PathBuf>> {
 fn name(p: &Path) -> String {
     p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
 }
-fn size(n: u64) -> String {
+pub(crate) fn size(n: u64) -> String {
     let mut b = [0u16; 32];
     unsafe { StrFormatByteSizeW(n as i64, &mut b) };
     util::text(&b)
@@ -46,7 +47,7 @@ fn say(a: &ask::Ask) -> ask::Answer {
     let (face, look) = dressed();
     ask::ask(0, look, &face, a)
 }
-fn worker(name: &str, f: impl FnOnce() + Send + 'static) {
+pub(crate) fn worker(name: &str, f: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
         if let Err(e) = unsafe { OleInitialize(None) } {
             return wrong(&e);
@@ -70,7 +71,12 @@ pub(crate) fn discard(paths: Vec<PathBuf>, for_good: bool) {
             return;
         }
     }
-    worker("delete", move || throw_away(paths, for_good));
+    worker("delete", move || {
+        let gone = throw_away(paths, for_good);
+        if !gone.is_empty() {
+            desk_undo::add(Action::Binned(gone));
+        }
+    });
 }
 
 #[derive(Debug, PartialEq)]
@@ -80,15 +86,20 @@ enum Went {
     Refused(PathBuf),
     Wrong(Option<PathBuf>, Error),
 }
-/// Delete them, and ask about what the bin does not take or somebody still has open.
-fn throw_away(mut paths: Vec<PathBuf>, mut for_good: bool) {
+/// Delete them, and ask about what the bin does not take or somebody still has open. Those that are in the bin now come back.
+pub(crate) fn throw_away(paths: Vec<PathBuf>, for_good: bool) -> Vec<Binned> {
+    let mut gone = vec![];
+    throw(paths, for_good, &mut gone);
+    gone
+}
+fn throw(mut paths: Vec<PathBuf>, mut for_good: bool, gone: &mut Vec<Binned>) {
     loop {
         paths.retain(|p| p.symlink_metadata().is_ok());
         if paths.is_empty() {
             return;
         }
         let refused = (!for_good).then(|| paths.iter().find(|p| !bin::takes(p)).cloned()).flatten();
-        match refused.map(Went::Refused).unwrap_or_else(|| unsafe { delete_all(&paths, for_good) }) {
+        match refused.map(Went::Refused).unwrap_or_else(|| unsafe { delete_all(&paths, for_good, gone) }) {
             Went::Well => return,
             Went::Refused(p) => {
                 let a = say(&ask::Ask {
@@ -106,7 +117,7 @@ fn throw_away(mut paths: Vec<PathBuf>, mut for_good: bool) {
                 }
                 if a.ticked {
                     for_good = true;
-                } else if !matches!(unsafe { delete_all(std::slice::from_ref(&p), true) }, Went::Well) {
+                } else if !matches!(unsafe { delete_all(std::slice::from_ref(&p), true, gone) }, Went::Well) {
                     return;
                 }
             }
@@ -128,8 +139,9 @@ fn throw_away(mut paths: Vec<PathBuf>, mut for_good: bool) {
         }
     }
 }
-unsafe fn delete_all(paths: &[PathBuf], for_good: bool) -> Went {
+unsafe fn delete_all(paths: &[PathBuf], for_good: bool, gone: &mut Vec<Binned>) -> Went {
     let end = std::rc::Rc::new(RefCell::new(None));
+    let binned = std::rc::Rc::new(RefCell::new(vec![]));
     let run = || -> Result<()> {
         unsafe {
             let o: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
@@ -139,7 +151,7 @@ unsafe fn delete_all(paths: &[PathBuf], for_good: bool) -> Went {
             for p in paths {
                 o.DeleteItem(&SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(p.as_path()), None)?, None)?;
             }
-            let sink: IFileOperationProgressSink = Watch { for_good, end: end.clone() }.into();
+            let sink: IFileOperationProgressSink = Watch { for_good, end: end.clone(), binned: binned.clone() }.into();
             let cookie = o.Advise(&sink)?;
             let r = o.PerformOperations();
             let _ = o.Unadvise(cookie);
@@ -152,6 +164,7 @@ unsafe fn delete_all(paths: &[PathBuf], for_good: bool) -> Went {
         }
     };
     let r = run();
+    gone.append(&mut binned.borrow_mut());
     match (end.take(), r) {
         (Some(w), _) => w,
         (None, Ok(())) => Went::Well,
@@ -163,6 +176,7 @@ unsafe fn delete_all(paths: &[PathBuf], for_good: bool) -> Went {
 struct Watch {
     for_good: bool,
     end: std::rc::Rc<RefCell<Option<Went>>>,
+    binned: std::rc::Rc<RefCell<Vec<Binned>>>,
 }
 fn path_of(i: Ref<IShellItem>) -> PathBuf {
     i.ok().and_then(|i| unsafe { i.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }).map(|p| util::take(p).into()).unwrap_or_default()
@@ -175,9 +189,16 @@ impl IFileOperationProgressSink_Impl for Watch_Impl {
         }
         Ok(())
     }
-    fn PostDeleteItem(&self, _: u32, item: Ref<IShellItem>, hr: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+    fn PostDeleteItem(&self, _: u32, item: Ref<IShellItem>, hr: HRESULT, now: Ref<IShellItem>) -> Result<()> {
         if hr.is_err() {
             self.end.borrow_mut().get_or_insert(Went::Wrong(Some(path_of(item)), hr.into()));
+        } else if let Some(now) = now.as_ref().filter(|_| !self.for_good) {
+            unsafe {
+                let id = SHGetIDListFromObject(now)?;
+                let bytes = std::slice::from_raw_parts(id.cast::<u8>(), ILGetSize(Some(id)) as usize).to_vec();
+                CoTaskMemFree(Some(id as _));
+                self.binned.borrow_mut().push((path_of(item), bytes));
+            }
         }
         Ok(())
     }
@@ -251,10 +272,14 @@ pub(crate) fn arrive(i: &Icons, paths: &[PathBuf], cut: bool, then: impl FnOnce(
     match clash::plan(paths, &dir, cut, &mut which) {
         clash::Planned::Unclear => return false,
         clash::Planned::Cancelled => {}
-        clash::Planned::Go(plan) => worker("arrive", move || match unsafe { clash::perform(&plan, cut, 0, None) } {
-            Ok(true) => then(),
-            Ok(false) => {}
-            Err(e) => wrong(&e),
+        clash::Planned::Go(plan) => worker("arrive", move || {
+            let end = unsafe { clash::perform(&plan, cut, 0, None) };
+            desk_undo::note(&plan, cut);
+            match end {
+                Ok(true) => then(),
+                Ok(false) => {}
+                Err(e) => wrong(&e),
+            }
         }),
     }
     true
@@ -269,16 +294,26 @@ pub(crate) unsafe fn dropped(o: &IDataObject) -> Option<Vec<PathBuf>> {
 // The native view has no IShellView to handle an ordinary paste. Run the
 // directory walk and any conflict prompts on the file operation thread.
 pub(crate) fn paste_into(dir: &Path, paths: &[PathBuf], cut: bool) -> Result<bool> {
+    let mut clear = true;
     let plan = match clash::plan(paths, dir, cut, &mut which) {
         clash::Planned::Go(plan) => plan,
         clash::Planned::Cancelled => return Ok(false),
         // Leave ambiguous names and links to IFileOperation, with its prompts enabled.
-        clash::Planned::Unclear => clash::Plan { steps: paths.iter().map(|from| clash::Step { from: from.clone(), dir: dir.into(), name: None, replace: false }).collect(), merged: Vec::new() },
+        clash::Planned::Unclear => {
+            clear = false;
+            clash::Plan { steps: paths.iter().map(|from| clash::Step { from: from.clone(), dir: dir.into(), name: None, replace: false }).collect(), merged: Vec::new() }
+        }
     };
     if plan.steps.is_empty() {
         return Ok(false);
     }
-    unsafe { clash::perform(&plan, cut, 0, None) }
+    let end = unsafe { clash::perform(&plan, cut, 0, None) };
+    if clear {
+        desk_undo::note(&plan, cut);
+    } else {
+        desk_undo::forget();
+    }
+    end
 }
 
 pub(crate) fn cut(o: &IDataObject) -> bool {
@@ -358,7 +393,17 @@ pub(crate) fn renamed(i: &Icons, l: LPARAM) -> Option<New> {
             return None;
         }
         let item = i.item(d.item.iItem).ok()?;
-        let from = PathBuf::from(util::take(item.GetDisplayName(SIGDN_FILESYSPATH).ok()?));
+        let Ok(from) = item.GetDisplayName(SIGDN_FILESYSPATH).map(|p| PathBuf::from(util::take(p))) else {
+            // This computer or the bin. Windows keeps the name for the user.
+            if let Some(list) = i.native() {
+                let typed = d.item.pszText.to_string().ok()?;
+                d.item.pszText = PWSTR::null();
+                if let Err(e) = list.name_system(i, d.item.iItem, &typed) {
+                    worker("desktop rename", move || wrong(&e));
+                }
+            }
+            return None;
+        };
         let shown = util::take(item.GetDisplayName(SIGDN_PARENTRELATIVEEDITING).ok()?);
         let typed = d.item.pszText.to_string().ok()?;
         if let Some(list) = i.native() {
@@ -415,19 +460,23 @@ pub(crate) fn rename(mut n: New) {
                 o.PerformOperations()
             })
         };
-        if let Err(e) = done {
-            wrong(&e);
+        match done {
+            Ok(()) => desk_undo::add(Action::Moved(vec![(n.from.clone(), n.from.with_file_name(&n.name))])),
+            Err(e) => wrong(&e),
         }
     });
 }
-fn why(e: &Error) -> String {
+pub(crate) fn why(e: &Error) -> String {
     shellite_look::reason(e, tr("Another program has it open."))
 }
 /// Say what went wrong, unless it was somebody who stopped it.
 fn wrong(e: &Error) {
-    if e.code() != E_ABORT && e.code() != HRESULT::from_win32(ERROR_CANCELLED.0) && e.code() != COPYENGINE_E_USER_CANCELLED {
+    if !stopped(e) {
         crate::desk_menu::tell(&why(e), true);
     }
+}
+pub(crate) fn stopped(e: &Error) -> bool {
+    [E_ABORT, HRESULT::from_win32(ERROR_CANCELLED.0), COPYENGINE_E_USER_CANCELLED].contains(&e.code())
 }
 /// What the file will be called: Windows can hide the end of a name. None for what is no name at all; it says so itself.
 fn new_name(real: &str, shown: &str, typed: &str) -> Option<String> {
@@ -472,7 +521,7 @@ mod tests {
             {
                 let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(file.as_path()), None).unwrap();
                 let end = std::rc::Rc::new(RefCell::new(None));
-                let sink: IFileOperationProgressSink = Watch { for_good: false, end: end.clone() }.into();
+                let sink: IFileOperationProgressSink = Watch { for_good: false, end: end.clone(), binned: Default::default() }.into();
                 sink.PreDeleteItem(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as _, &item).unwrap();
                 assert!(end.borrow().is_none());
                 assert_eq!(sink.PreDeleteItem(0, &item).unwrap_err().code(), E_ABORT);
@@ -491,7 +540,7 @@ mod tests {
         let paths = vec![dir.join("folder"), dir.join("b.txt")];
         let end = std::thread::spawn(move || unsafe {
             let _ = OleInitialize(None);
-            delete_all(&paths, true)
+            delete_all(&paths, true, &mut vec![])
         });
         assert_eq!(end.join().unwrap(), Went::Well);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
@@ -506,7 +555,7 @@ mod tests {
         let p = file.clone();
         let end = std::thread::spawn(move || unsafe {
             let _ = OleInitialize(None);
-            match delete_all(&[p], true) {
+            match delete_all(&[p], true, &mut vec![]) {
                 Went::Wrong(p, e) => {
                     assert_eq!(why(&e), tr("Another program has it open."));
                     p

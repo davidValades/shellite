@@ -4,6 +4,8 @@
 //!     cargo run -p smooth-platform --example isolated -- target\fast\shellite.exe
 //!
 //! --recovery blocks the private UI thread before --quit. --recovery-start blocks it during startup.
+//! --display-trial ends programs that have left a note of a trial of the screens, and looks whether the guard and the
+//! supervisor notice. The screens themselves are left alone.
 //! --native uses Shellite's own view of the files with large icons and takes a picture of it.
 //! With `--folders` after it, other programs open folders there as well. For that, folders belong to `shellite-files.exe` in
 //! all of the user's session until the check is over.
@@ -599,6 +601,50 @@ fn recovery(exe: &str, home: &std::path::Path, watch: &PROCESS_INFORMATION, star
     }
 }
 
+/// The same note a real trial leaves, a real crash, and the real guard and supervisor. Only going back is simulated.
+fn display_trial(exe: &str, home: &std::path::Path) {
+    use smooth_platform::displays::{pretend, Owner};
+    let seen = |what: &str| std::fs::read_to_string(home.join("recovery.log")).unwrap_or_default().matches(what).count();
+    let note = || std::fs::read_dir(home).into_iter().flatten().flatten().any(|f| f.file_name().to_string_lossy().starts_with("display-trial-"));
+    let owner = |p: HANDLE| Owner::of(p).expect("owner");
+    // With Explorer: `--watch` is what stays of the guard.
+    let crash = |of: Option<Owner>| unsafe {
+        let p = start(r"C:\Windows\System32\ping.exe", "-n 60 127.0.0.1");
+        let me = owner(p.hProcess);
+        assert!(pretend(of.unwrap_or(me)));
+        let guard = start(exe, &format!("--watch {}", p.dwProcessId));
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!((seen("display-"), code(&guard, 0)), (of.is_some() as usize, None), "nothing happens while it runs");
+        TerminateProcess(p.hProcess, 77).unwrap();
+        assert_eq!(code(&guard, 20), Some(0));
+        me
+    };
+    let dead = crash(None);
+    assert_eq!((seen(" guard-exit display-simulated 0x0000004D\n"), note()), (1, false));
+    println!("Passed: the guard notices a crash during a trial");
+    crash(Some(dead));
+    assert_eq!((seen("display-"), note()), (1, true));
+    println!("Passed: the guard leaves the note of somebody else alone");
+    // Without Explorer.
+    let watch = start(exe, "--shell");
+    std::thread::sleep(Duration::from_secs(8));
+    unsafe {
+        let child = pid(GetShellWindow());
+        assert_ne!(child, 0);
+        let p = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, false, child).unwrap());
+        assert!(pretend(owner(*p)));
+        TerminateProcess(*p, 0xC000_0005).unwrap();
+        std::thread::sleep(Duration::from_secs(8));
+        assert_eq!((seen(" desktop-exit display-simulated 0xC0000005\n"), note()), (1, false));
+        let next = pid(GetShellWindow());
+        assert!(next != 0 && next != child, "the desktop is back as well");
+    }
+    println!("Passed: the supervisor notices a crash during a trial");
+    assert_eq!((code(&start(exe, "--quit"), 15), code(&watch, 15)), (Some(0), Some(0)));
+    assert_eq!(seen("display-"), 2);
+    println!("Passed: an ordinary end leaves the screens alone");
+}
+
 fn main() {
     if matches!(std::env::args().nth(1).as_deref(), Some("--virtual-desktops" | "--workspace-actions")) {
         return std::thread::spawn(virtual_desktops).join().unwrap();
@@ -651,9 +697,22 @@ fn main() {
             println!("Passed: one-time Explorer request, sign-in, healthy desktop, clean exit and fallback after two failed starts");
             return;
         }
+        if std::env::args().nth(2).as_deref() == Some("--display-trial") {
+            let done = std::panic::catch_unwind(|| display_trial(&exe, &home));
+            if done.is_err() {
+                println!("{}", std::fs::read_to_string(home.join("recovery.log")).unwrap_or_default());
+                let _ = code(&start(&exe, "--quit"), 15);
+            }
+            let _ = std::fs::remove_dir_all(&home);
+            if let Err(e) = done {
+                std::panic::resume_unwind(e);
+            }
+            return;
+        }
         let native = std::env::args().nth(2).as_deref() == Some("--native");
+        // The other checks look into the view of Windows.
+        std::env::set_var("SHELLITE_NATIVE_FILES", if native { "1" } else { "0" });
         if native {
-            std::env::set_var("SHELLITE_NATIVE_FILES", "1");
             std::fs::create_dir_all(&home).unwrap();
             std::fs::write(home.join("desktop-view.json"), r#"{"size":"Large"}"#).unwrap();
         }

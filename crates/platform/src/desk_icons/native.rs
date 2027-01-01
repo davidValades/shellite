@@ -1,6 +1,8 @@
 //! Shellite owns the list and its lifetime. Only namespace items and operations come from the shell.
 mod arrange;
 mod art;
+mod thumbs;
+mod tip;
 mod watch;
 use super::*;
 use crate::image::Pixels;
@@ -20,6 +22,10 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 const READY: u32 = WM_APP + 73;
+/// The shell has something new about one of the files.
+const TOLD: u32 = WM_APP + 74;
+/// What the pointer rests on has been looked at.
+const TIP: u32 = WM_APP + 75;
 /// The kept places could only be read now.
 const PLACES_READ: u32 = WM_APP + 0x5f1;
 
@@ -34,8 +40,13 @@ struct Entry {
     /// For a size that Windows has no list of: which one, and the picture if there is one.
     asked: i32,
     art: Option<Arc<Pixels>>,
+    /// What is in the file.
+    thumb: Option<Arc<Pixels>>,
 }
 impl Entry {
+    fn thumb_at(&self, px: i32) -> Option<&Arc<Pixels>> {
+        self.thumb.as_ref().filter(|p| p.w as i32 == px)
+    }
     fn looks_like(&self, o: &Entry) -> bool {
         self.label == o.label && self.image == o.image && self.sign == o.sign
     }
@@ -81,7 +92,7 @@ unsafe fn detail(key: &str, label: &str, folder: bool, item: *const ITEMIDLIST) 
     Detail { system, folder, name: label.into(), size: about.filter(|_| !folder).map_or(0, |m| m.len()), kind: util::text(&info.szTypeName), date }
 }
 
-fn scan(path: Option<&Path>, host: Option<&Host>, work: &Work, sort: Option<(By, bool)>, pictures: &mut Pictures) -> Result<(Entries, Option<Vec<String>>)> {
+fn scan(path: Option<&Path>, host: Option<&Host>, work: &Work, sort: Option<(By, bool)>, pictures: &mut Pictures, thumbs: &mut thumbs::Thumbs) -> Result<(Entries, Option<Vec<String>>)> {
     unsafe {
         let folder = folder(path)?;
         let mut flags = SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0;
@@ -93,7 +104,8 @@ fn scan(path: Option<&Path>, host: Option<&Host>, work: &Work, sort: Option<(By,
         let mut entries = Entries::new();
         let mut details = vec![];
         let signs = folder.cast::<IShellIconOverlay>().ok();
-        let px = work.art.load(Ordering::Acquire);
+        let (px, size) = (work.art.load(Ordering::Acquire), work.px.load(Ordering::Acquire));
+        thumbs.begin();
         let mut old = std::mem::take(pictures);
         if let Some(items) = enumeration {
             // Desktop children already have absolute IDs.
@@ -138,9 +150,11 @@ fn scan(path: Option<&Path>, host: Option<&Host>, work: &Work, sort: Option<(By,
                 if sort.is_some() {
                     details.push((key.clone(), detail(&key, &label, of_folder, absolute.0)));
                 }
-                entries.insert(key, Entry { pidl, label, image, sign, folder: of_folder, asked: px, art });
+                let thumb = if of_folder || size == 0 { None } else { thumbs.of(&key, size) };
+                entries.insert(key, Entry { pidl, label, image, sign, folder: of_folder, asked: px, art, thumb });
             }
         }
+        thumbs.end(|key| entries.contains_key(key));
         let order = sort.map(|(by, back)| {
             let (keys, details): (Vec<_>, Vec<_>) = details.into_iter().unzip();
             let names = |a: &str, b: &str| StrCmpLogicalW(&HSTRING::from(a), &HSTRING::from(b)).cmp(&0);
@@ -201,6 +215,8 @@ struct Work {
     /// Somebody else had the file open. What the icons show is then not what was kept, and must not be written over it.
     /// Only changed while `layouts` is locked.
     unread: AtomicBool,
+    /// They are known, but the list does not show them yet. Changed like `unread`.
+    unseen: AtomicBool,
     /// Held while flushing so `flush_now()` waits for any write the worker already popped from `save`.
     /// Lock order: `flushing` -> `save` -> `SAVE_LOCK`.
     flushing: Mutex<()>,
@@ -212,7 +228,12 @@ struct Work {
     sort: Mutex<Option<(By, bool)>>,
     /// Pixels of the pictures to make. 0: Windows has them.
     art: AtomicI32,
+    /// Pixels of an icon, whoever has the pictures.
+    px: AtomicI32,
     look: Mutex<Option<Look>>,
+    /// What the pointer rests on, and what there is to say about it.
+    asked: Mutex<Option<tip::Asked>>,
+    tip: Mutex<Option<tip::Tip>>,
 }
 impl Work {
     fn refresh(&self) {
@@ -242,6 +263,7 @@ impl Work {
             *places = Arc::new(smooth_core::session::remember(&moved, layouts.get(key).map(Arc::as_ref)));
             layouts.insert(key.clone(), Arc::clone(places));
         }
+        self.unseen.store(true, Ordering::Release);
         self.unread.store(false, Ordering::Release);
         drop(layouts);
         unsafe {
@@ -273,6 +295,9 @@ impl Work {
         let mut watches = watch::Watches::new(HANDLE(self.event as _));
         let mut look = None;
         let mut pictures = Pictures::new();
+        let mut thumbs = thumbs::Thumbs::default();
+        // When to see whose picture is old.
+        let mut due: Option<std::time::Instant> = None;
         if path.is_none() {
             look = Some(smooth_core::store::load(&chosen_look()));
             // Not for ever, or there would be no icons. Every later move tries again.
@@ -297,19 +322,42 @@ impl Work {
             if refresh || (!hidden && change == watch::Change::Roots) {
                 watches.reset(path.as_deref());
             }
+            let asked = self.asked.lock().unwrap().take();
+            if let Some(tip) = asked.filter(|_| !hidden).and_then(tip::Asked::answer) {
+                *self.tip.lock().unwrap() = Some(tip);
+                unsafe {
+                    let _ = PostMessageW(Some(util::hwnd(window)), TIP, WPARAM(0), LPARAM(0));
+                }
+            }
             let create = self.create_folder.swap(false, Ordering::AcqRel);
             let mut created = None;
             if create {
                 let dir = path.clone().or_else(|| crate::apps::known_dir(&FOLDERID_Desktop));
                 match dir.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)).and_then(|dir| new_folder(&dir)) {
-                    Ok(folder) => created = Some(folder),
+                    Ok(folder) => {
+                        crate::desk_undo::add(crate::desk_undo::Action::Made(vec![folder.clone()]));
+                        created = Some(folder);
+                    }
                     Err(e) => util::thread("desktop error", move || desk_menu::tell(&e.to_string(), true)),
                 }
             }
-            let again = !hidden && self.again.swap(false, Ordering::AcqRel);
+            if change == watch::Change::Written {
+                due = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+            }
+            let mut old = false;
+            if !hidden && due.is_some_and(|d| d <= std::time::Instant::now()) {
+                due = None;
+                // First, or what is written meanwhile would be missed.
+                watches.written(true);
+                old = thumbs.stale();
+            }
+            let again = !hidden && self.again.swap(false, Ordering::AcqRel) | old;
             let sort = if again { self.sort.lock().unwrap().take() } else { None };
-            if refresh || (!hidden && (create || again || change != watch::Change::Wake)) {
-                if let Ok((entries, order)) = scan(path.as_deref(), watches.host.as_ref(), self, sort, &mut pictures) {
+            if matches!(change, watch::Change::Files) {
+                crate::desk_undo::look();
+            }
+            if refresh || (!hidden && (create || again || matches!(change, watch::Change::Files | watch::Change::Roots))) {
+                if let Ok((entries, order)) = scan(path.as_deref(), watches.host.as_ref(), self, sort, &mut pictures, &mut thumbs) {
                     loaded = true;
                     if self.stop.load(Ordering::Acquire) {
                         break;
@@ -332,6 +380,14 @@ impl Work {
                     }
                 }
             }
+            // The icons are on their way. Now what takes longer.
+            if !hidden && thumbs.make(|| self.stop.load(Ordering::Relaxed) || self.hidden.load(Ordering::Relaxed)) {
+                self.again();
+            }
+            if due.is_none() {
+                watches.written(thumbs.any());
+            }
+            let sleep = due.filter(|_| !hidden).map_or(sleep, |d| sleep.min(d.saturating_duration_since(std::time::Instant::now()).as_millis() as u32 + 1));
             let Some(next) = watches.wait(hidden, sleep) else { break };
             change = next;
         }
@@ -369,10 +425,17 @@ pub(crate) struct List {
     layout: RefCell<String>,
     areas: RefCell<Vec<Area>>,
     icon: Cell<(i32, i32)>,
+    /// What was cut, by name, until something else is on the clipboard.
+    faint: RefCell<Vec<String>>,
+    /// The number under which the shell tells us about the files here.
+    told: u32,
     work: Arc<Work>,
 }
 impl Drop for List {
     fn drop(&mut self) {
+        if self.told != 0 {
+            let _ = unsafe { SHChangeNotifyDeregister(self.told) };
+        }
         self.work.stop.store(true, Ordering::Release);
         self.work.wake();
     }
@@ -388,10 +451,11 @@ pub(super) fn create(parent: HWND, path: Option<&Path>) -> Result<Icons> {
             let flags = LVS_ICON | LVS_ALIGNLEFT | LVS_SHAREIMAGELISTS | LVS_EDITLABELS | LVS_SHOWSELALWAYS;
             let title = HSTRING::from(smooth_core::i18n::tr("Desktop"));
             let list = CreateWindowExW(Default::default(), WC_LISTVIEWW, &title, style | WINDOW_STYLE(flags) | WS_TABSTOP, 0, 0, r.right, r.bottom, Some(window), None, None, None)?;
-            let ext = LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP | LVS_EX_TRANSPARENTBKGND | LVS_EX_TRANSPARENTSHADOWTEXT;
+            let ext = LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP | LVS_EX_INFOTIP | LVS_EX_TRANSPARENTBKGND | LVS_EX_TRANSPARENTSHADOWTEXT;
             SendMessageW(list, LVM_SETUNICODEFORMAT, Some(WPARAM(1)), None);
             SendMessageW(list, LVM_SETBKCOLOR, None, Some(LPARAM(CLR_NONE as _)));
             SendMessageW(list, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(ext as _)), Some(LPARAM(ext as _)));
+            tip::always(list);
             label_colors(list);
             let work = Arc::new(Work {
                 event: CreateEventW(None, false, false, None)?.0 as isize,
@@ -400,6 +464,7 @@ pub(super) fn create(parent: HWND, path: Option<&Path>) -> Result<Icons> {
                 refresh: AtomicBool::new(true),
                 layouts: Mutex::default(),
                 unread: AtomicBool::new(path.is_none()),
+                unseen: AtomicBool::new(false),
                 flushing: Mutex::default(),
                 save: Mutex::default(),
                 ready: Mutex::new(None),
@@ -407,7 +472,10 @@ pub(super) fn create(parent: HWND, path: Option<&Path>) -> Result<Icons> {
                 again: AtomicBool::new(false),
                 sort: Mutex::default(),
                 art: AtomicI32::new(0),
+                px: AtomicI32::new(0),
                 look: Mutex::default(),
+                asked: Mutex::default(),
+                tip: Mutex::default(),
             });
             let images = art::windows_list(SHIL_EXTRALARGE)?;
             SendMessageW(list, LVM_SETIMAGELIST, None, Some(LPARAM(images.as_raw() as _)));
@@ -429,6 +497,8 @@ pub(super) fn create(parent: HWND, path: Option<&Path>) -> Result<Icons> {
                 layout: RefCell::default(),
                 areas: RefCell::new(vec![Area { w: r.right, h: r.bottom, ..Default::default() }]),
                 icon: Cell::new((48, 70)),
+                faint: RefCell::default(),
+                told: listen(window, path),
                 work: work.clone(),
             });
             native.measure();
@@ -452,6 +522,16 @@ pub(super) fn create(parent: HWND, path: Option<&Path>) -> Result<Icons> {
         make().inspect_err(|_| {
             let _ = DestroyWindow(window);
         })
+    }
+}
+
+/// A sync client and the maker of pictures tell the shell about a file when nothing in its folder has changed.
+/// What the message carries is not looked at: it comes from other programs.
+unsafe fn listen(window: HWND, path: Option<&Path>) -> u32 {
+    unsafe {
+        let Ok(pidl) = folder(path).and_then(|f| SHGetIDListFromObject(&f)).map(Item) else { return 0 };
+        let what = SHChangeNotifyEntry { pidl: pidl.0, fRecursive: false.into() };
+        SHChangeNotifyRegister(window, SHCNRF_ShellLevel, SHCNE_UPDATEITEM.0 as i32, TOLD, 1, &what)
     }
 }
 
@@ -547,6 +627,7 @@ impl List {
             }
         }
         self.entries.replace(rows);
+        self.faint();
         self.dress();
         self.settle(first_new);
         if let Some(n) = renamed {
@@ -564,6 +645,9 @@ impl List {
         let created = created.or_else(|| fresh.and_then(|_| self.entries.borrow().get(first_new).map(|(key, _)| key.into())));
         if let Some(path) = created.filter(|_| unsafe { GetFocus() } == self.list) {
             let row = self.entries.borrow().iter().position(|(key, _)| Path::new(key) == path);
+            if fresh.is_some() {
+                crate::desk_undo::add(crate::desk_undo::Action::Made(vec![path.clone()]));
+            }
             if row.is_some_and(|n| self.choose(n as i32).is_ok()) {
                 let _ = self.edit();
             }
@@ -687,11 +771,15 @@ impl List {
         self.send(LVM_SETITEMSTATE, n as _, &raw const item as isize);
         Ok(())
     }
+    /// The window that hears that the kept places are known.
+    fn teller(&self) -> isize {
+        util::id(unsafe { GetParent(self.list) }.unwrap_or_default())
+    }
     pub(crate) fn flush_now(&self) {
         if !crate::desk_widgets::active() {
             let _guard = self.work.flushing.lock().unwrap_or_else(|e| e.into_inner());
             // Before what was kept is known, only a move is worth waiting for a busy file.
-            if self.work.unread.load(Ordering::Acquire) && (self.work.save.lock().unwrap().is_empty() || !self.work.know(util::id(self.list), desktop::layouts)) {
+            if self.work.unread.load(Ordering::Acquire) && (self.work.save.lock().unwrap().is_empty() || !self.work.know(self.teller(), desktop::layouts)) {
                 return;
             }
             flush_pending(&self.work.save, save_known);
@@ -726,6 +814,8 @@ impl List {
                 self.work.wake();
                 return;
             }
+            // The others may still stand where the list has put them, and not where they were kept.
+            let now = if self.work.unseen.load(Ordering::Acquire) { moved.iter().filter_map(|n| now.get(*n).cloned()).collect() } else { now };
             // Files of a folder that is away for now keep their places.
             let places = Arc::new(smooth_core::session::remember(&now, layouts.get(&key).map(Arc::as_ref)));
             layouts.insert(key.clone(), Arc::clone(&places));
@@ -773,6 +863,51 @@ impl List {
         let command = CMINVOKECOMMANDINFO { cbSize: size_of::<CMINVOKECOMMANDINFO>() as _, hwnd: i.window, lpVerb: verb, nShow: SW_SHOWNORMAL.0, ..Default::default() };
         unsafe { menu.InvokeCommand(&command) }
     }
+    /// What is selected was cut. It looks faint until it is pasted or something else is copied.
+    pub(crate) fn cut(&self, i: &Icons) {
+        let keys = {
+            let entries = self.entries.borrow();
+            self.selected().filter_map(|n| entries.get(n).map(|e| e.0.clone())).collect()
+        };
+        if self.faint.replace(keys).is_empty() {
+            let _ = unsafe { windows::Win32::System::DataExchange::AddClipboardFormatListener(i.window) };
+        }
+        self.faint();
+    }
+    fn faint(&self) {
+        let keys = self.faint.borrow();
+        for (n, (key, _)) in self.entries.borrow().iter().enumerate() {
+            let on = keys.contains(key);
+            if on != (self.send(LVM_GETITEMSTATE, n as _, LVIS_CUT.0 as _) != 0) {
+                let state = LVITEMW { state: if on { LVIS_CUT } else { Default::default() }, stateMask: LVIS_CUT, ..Default::default() };
+                self.send(LVM_SETITEMSTATE, n as _, &raw const state as isize);
+            }
+        }
+    }
+    /// The clipboard has something else, or the same told once more.
+    fn clipboard(&self, i: &Icons, on_it: Option<Vec<PathBuf>>) {
+        let keys = self.faint.borrow();
+        if keys.is_empty() || on_it.is_some_and(|files| files.len() == keys.len() && files.iter().all(|f| keys.iter().any(|k| Path::new(k) == f))) {
+            return;
+        }
+        drop(keys);
+        self.faint.take();
+        let _ = unsafe { windows::Win32::System::DataExchange::RemoveClipboardFormatListener(i.window) };
+        self.faint();
+    }
+    /// Another name for this computer or the bin.
+    pub(crate) fn name_system(&self, i: &Icons, n: i32, name: &str) -> Result<()> {
+        if !name.trim().is_empty() {
+            let id = self.id(n as _)?;
+            unsafe { i.folder()?.SetNameOf(Some(i.window), id.as_ptr().cast(), &HSTRING::from(name.trim()), SHGDN_INFOLDER, None)? };
+            self.work.refresh();
+        }
+        Ok(())
+    }
+    fn can_rename(&self, i: &Icons, n: usize) -> bool {
+        let mut can = CAN_RENAME.0;
+        self.id(n).and_then(|id| unsafe { i.folder()?.GetAttributesOf(&[id.as_ptr().cast()], &mut can) }).is_ok() && can & CAN_RENAME.0 != 0
+    }
     fn open(&self, i: &Icons) {
         if !self.open_folders(i) {
             let _ = self.invoke(i, s!("open"));
@@ -811,7 +946,15 @@ impl List {
                 self.send(LVM_SETITEMSTATE, -1, &raw const state as isize);
             }
             VK_C | VK_X if desk_menu::held(VK_CONTROL) => {
-                let _ = self.invoke(i, if m.wParam.0 == VK_C.0 as usize { s!("copy") } else { s!("cut") });
+                let cut = key == VK_X;
+                if self.invoke(i, if cut { s!("cut") } else { s!("copy") }).is_ok() && cut {
+                    self.cut(i);
+                }
+            }
+            VK_Z | VK_Y if desk_menu::held(VK_CONTROL) && !desk_menu::held(VK_SHIFT) => {
+                if m.lParam.0 & (1 << 30) == 0 {
+                    crate::desk_undo::go(key == VK_Y);
+                }
             }
             _ => return false,
         }
@@ -821,7 +964,14 @@ impl List {
         unsafe {
             match m {
                 READY => self.update(),
+                TOLD => self.work.again(),
+                TIP => self.tell(),
+                WM_CLIPBOARDUPDATE => {
+                    let on_it = OleGetClipboard().ok().filter(crate::desk_files::cut).and_then(|o| crate::desk_files::dropped(&o));
+                    self.clipboard(i, on_it);
+                }
                 PLACES_READ => {
+                    self.work.unseen.store(false, Ordering::Release);
                     self.settle(0);
                     self.close_gaps();
                 }
@@ -852,12 +1002,13 @@ impl List {
                     }
                     match hdr.code {
                         LVN_ITEMACTIVATE => self.open(i),
+                        LVN_GETINFOTIPW => self.ask(l),
                         LVN_BEGINLABELEDITW => {
                             self.cancelling.set(false);
                             let n = (*(l.0 as *const NMLVDISPINFOW)).item.iItem as usize;
                             let edit = HWND(self.send(LVM_GETEDITCONTROL, 0, 0) as _);
                             let entries = self.entries.borrow();
-                            let Some((key, e)) = entries.get(n).filter(|(key, _)| !key.starts_with("::")) else { return Some(LRESULT(1)) };
+                            let Some((key, e)) = entries.get(n).filter(|(key, _)| !key.starts_with("::") || self.can_rename(i, n)) else { return Some(LRESULT(1)) };
                             // Posted: the list selects all of it once it is back.
                             let _ = PostMessageW(Some(edit), EM_SETSEL, WPARAM(0), LPARAM(stem(&e.label, key, e.folder) as _));
                             return None;
@@ -882,6 +1033,7 @@ impl List {
 #[cfg(test)]
 mod tests {
     mod arranging;
+    mod contents;
     mod transfers;
 
     use super::*;
@@ -967,6 +1119,7 @@ mod tests {
             refresh: Default::default(),
             layouts: Mutex::default(),
             unread: AtomicBool::new(true),
+            unseen: Default::default(),
             flushing: Mutex::default(),
             save: Mutex::new([("screen".into(), Arc::new(Places::from([("moved".into(), (5, 6))])))].into()),
             ready: Mutex::default(),
@@ -974,7 +1127,10 @@ mod tests {
             again: Default::default(),
             sort: Mutex::default(),
             art: Default::default(),
+            px: Default::default(),
             look: Mutex::new(Some(Look::default())),
+            asked: Mutex::default(),
+            tip: Mutex::default(),
         };
         let busy = || Err(std::io::ErrorKind::PermissionDenied.into());
         let kept = || Ok([("screen".into(), Places::from([("moved".into(), (1, 2)), ("other".into(), (3, 4))]))].into());
@@ -1121,6 +1277,59 @@ mod tests {
         }
     }
 
+    /// The worker has read what was kept, and the user drops an icon before the list shows it.
+    #[test]
+    fn a_move_before_the_kept_places_show_loses_no_other() {
+        if !crate::away::away("a_move_before_the_kept_places_show_loses_no_other") {
+            return;
+        }
+        let dir = crate::util::long_temp().join(format!("ShelliteKept-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.clone();
+        let result = std::thread::spawn(move || unsafe {
+            OleInitialize(None).unwrap();
+            crate::away::newer_controls();
+            let root = CreateWindowExW(Default::default(), w!("STATIC"), None, WS_POPUP | WS_VISIBLE, 0, 0, 1100, 800, None, None, None, None).unwrap();
+            let [a, b] = ["a.txt", "b.txt"].map(|n| path.join(n).to_string_lossy().into_owned());
+            [&a, &b].into_iter().for_each(|p| fs::write(p, "x").unwrap());
+            let icons = create(root, Some(&path)).unwrap();
+            desk_menu::begin(&icons);
+            let list = icons.native().unwrap();
+            list.set_look(Look { grid: false, ..Default::default() });
+            until(|| icons.places().len() == 2);
+            let queue = list.work.flushing.lock().unwrap(); // the worker of a test folder throws away what is queued
+            let kept = || Ok([(String::new(), Places::from([(a.clone(), (500, 400)), (b.clone(), (600, 500))]))].into());
+            let at = |key: &String| icons.places().iter().find(|p| p.0 == *key).unwrap().1;
+            // Whoever reads it says so to the window of the view. At the end of Shellite that is not the worker.
+            for window in [util::id(icons.window), list.teller()] {
+                list.work.layouts.lock().unwrap().clear();
+                list.work.save.lock().unwrap().clear();
+                list.work.unread.store(true, Ordering::Release);
+                list.put(0, 20, 20);
+                list.put(1, 20, 200);
+                assert!(list.work.know(window, kept));
+                let row = icons.places().iter().position(|p| p.0 == a).unwrap();
+                icons.choose(row as i32).unwrap();
+                list.move_selected(POINT { x: 0, y: 0 }, POINT { x: 60, y: 60 }).unwrap();
+                let moved = at(&a);
+                let wanted = Places::from([(a.clone(), moved), (b.clone(), (600, 500))]);
+                assert_eq!(*list.work.save.lock().unwrap()[""], wanted, "the place of the other one is lost");
+                until(|| at(&b) == (600, 500));
+                assert_eq!(at(&a), moved);
+                // From now on all of them are where they belong.
+                list.move_selected(POINT { x: 0, y: 0 }, POINT { x: 30, y: 30 }).unwrap();
+                assert_eq!(*list.work.save.lock().unwrap()[""], Places::from([(a.clone(), at(&a)), (b.clone(), (600, 500))]));
+            }
+            drop(queue);
+            DestroyWindow(root).unwrap();
+            drop(icons);
+            OleUninitialize();
+        })
+        .join();
+        fs::remove_dir_all(dir).unwrap();
+        result.unwrap();
+    }
+
     #[test]
     fn native_files_on_private_desktop() {
         let name = format!("ShelliteFiles-{}", std::process::id());
@@ -1208,6 +1417,7 @@ mod tests {
             assert!(list.work.know(window, || kept((200, 150))));
             let both = Places::from([(key.clone(), (395, 290)), (other.clone(), (70, 80))]);
             assert_eq!((&*list.work.layouts.lock().unwrap()[""], &*list.work.save.lock().unwrap()[""]), (&both, &both));
+            until(|| icons.places()[0].1 == (395, 290));
             drop(queue);
             list.move_selected(POINT { x: 40, y: 0 }, POINT { x: 0, y: 0 }).unwrap();
             let folder = path.join("Unterlagen");

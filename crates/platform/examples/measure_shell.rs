@@ -8,6 +8,7 @@
 //! A line of its own for every moment with reads or writes says how many, how much, and which threads of Shellite were at work.
 //! It also says when Windows wrote to its list of notifications, which every program on this computer shares: Shellite reads the
 //! ones that are there again then.
+mod input_monitor;
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 use windows::core::*;
@@ -205,6 +206,7 @@ fn main() {
     unsafe {
         let d = CreateDesktopW(&HSTRING::from(&name), None, None, Default::default(), GENERIC_ALL.0, None).expect("desktop");
         SetThreadDesktop(d).expect("a thread without windows");
+        input_monitor::start(&name);
     }
     let what: Vec<(&str, &str, Option<&str>)> = args[1..]
         .iter()

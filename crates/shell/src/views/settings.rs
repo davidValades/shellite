@@ -15,7 +15,7 @@ use std::rc::Rc;
 pub const W: f32 = 880.0;
 pub const H: f32 = 620.0;
 const NAV: f32 = 216.0;
-const ROW_PAD: f32 = 16.0;
+pub(super) const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
 pub const DETAIL_HEIGHT: f32 = 62.0;
 
@@ -41,6 +41,34 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
+        Page::Power => (g::ENERGY, tr("Power")),
+        Page::Startup => (g::BOLT, tr("At startup")),
+        Page::Apps => (g::APPS, tr("Apps")),
+        Page::Wallpaper => (g::PICTURE, tr("Wallpaper")),
+        Page::Time => (g::CLOCK, tr("Date and time")),
+        Page::Display => (g::SCREEN, tr("Display")),
+        Page::Sound => (g::SPEAKER, tr("Sound")),
+        Page::Network => (g::NETWORK, tr("Network and internet")),
+        Page::Bluetooth => (g::BLUETOOTH, "Bluetooth"),
+    }
+}
+
+/// Glyph, name, the page it stands for, and what a click does.
+type NavLine = (char, &'static str, Option<Page>, Act);
+
+/// The pages of Shellite, or those that stand in for the settings of Windows.
+fn nav_lines(p: Page) -> Vec<NavLine> {
+    let open = |x: Page| Act::Open(What::Settings(x));
+    let line = |x: Page| (page(x).0, page(x).1, Some(x), open(x));
+    if Page::WINDOWS.contains(&p) {
+        let mut v = vec![(g::BACK, tr("Back"), None, open(Page::General))];
+        v.extend(Page::WINDOWS.map(line));
+        v.push((g::WINDOW, tr("More in Windows"), None, Act::Url("ms-settings:".into())));
+        v
+    } else {
+        let mut v: Vec<_> = Page::ALL.map(line).into();
+        v.push((g::WINDOW, "Windows", None, open(Page::WINDOWS[0])));
+        v
     }
 }
 
@@ -54,19 +82,24 @@ pub fn draw(ui: &mut Ui, p: Page) {
     top.cut_left(10.0);
     ui.text(smooth_core::APP, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
-    for x in Page::ALL {
-        let r = nav.cut_top(40.0).inset(0.0, 1.5);
-        let on = x == p;
-        let (gl, name) = page(x);
+    let lines = nav_lines(p);
+    // On a low screen the lines move together.
+    let step = (nav.h / lines.len() as f32).min(40.0);
+    for (gl, name, x, act) in lines {
+        let r = nav.cut_top(step).inset(0.0, 1.5);
+        let on = x == Some(p);
         if on {
             ui.out.ring = Some((r, 12.0));
         }
-        ui.spot(r, name, 12.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
+        let s = ui.spot(r, name, 12.0, act);
+        if x.is_some() {
+            s.role = Role::Radio(on);
+        }
         let mut q = r.inset(11.0, 0.0);
         ui.glyph(gl, q.cut_left(18.0), 15.0, if on { c.accent } else { c.dim });
         q.cut_left(11.0);
         ui.text(name, q, 13.0, if on { 600 } else { 400 }, c.text);
-        if x == Page::About && ui.st.update.newer().is_some() {
+        if x == Some(Page::About) && ui.st.update.newer().is_some() {
             ui.p.circle(r.right() - 14.0, r.cy(), 3.5, c.accent);
         }
     }
@@ -74,6 +107,14 @@ pub fn draw(ui: &mut Ui, p: Page) {
     let mut a = a.inset(26.0, 16.0);
     let mut head = a.cut_top(42.0);
     ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
+    if let Some(url) = p.url() {
+        let label = tr("Open in Windows");
+        let w = ui.p.measure(label, 13.0, 600) + 28.0;
+        head.cut_right(8.0);
+        let r = head.cut_right(w);
+        ui.button(r.center(w, 32.0), None, label, Kind::Normal, Act::Url(url.into())).detail = page(p).1.into();
+        head.cut_right(8.0);
+    }
     ui.text(page(p).1, head, 20.0, 600, c.text);
     a.cut_top(8.0);
     // Measure the page by laying it out without painting.
@@ -112,8 +153,8 @@ pub fn account_preview(ui: &mut Ui, i: usize) {
     List { ui, a, dry: false }.account(i, seats(&st.cfg.ai, &st.accounts)[i], &st.accounts[i].id);
 }
 
-struct List<'u, 'a, 'p> {
-    ui: &'u mut Ui<'a, 'p>,
+pub(super) struct List<'u, 'a, 'p> {
+    pub(super) ui: &'u mut Ui<'a, 'p>,
     a: Rect,
     dry: bool,
 }
@@ -121,7 +162,18 @@ struct List<'u, 'a, 'p> {
 type Pick<'x> = (&'x str, bool, Change);
 
 impl List<'_, '_, '_> {
-    fn section(&mut self, s: &str) {
+    /// A strip of the page to draw on freely, or nothing while the page is only being measured.
+    pub(super) fn strip(&mut self, h: f32) -> Option<Rect> {
+        let r = self.a.cut_top(h);
+        (!self.dry).then_some(r)
+    }
+    /// One of several, like the outputs for sound.
+    pub(super) fn radio(&mut self, label: &str, on: bool, act: Act) {
+        if let Some(r) = self.strip(44.0) {
+            super::quick::choice(self.ui, r.inset(0.0, 2.0), label, on, act);
+        }
+    }
+    pub(super) fn section(&mut self, s: &str) {
         self.a.cut_top(8.0);
         let r = self.a.cut_top(28.0);
         if !self.dry {
@@ -129,10 +181,10 @@ impl List<'_, '_, '_> {
         }
     }
     /// Inline controls use the padded content area. A switch uses the entire card.
-    fn row(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
+    pub(super) fn row(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
         self.card(title, sub, 0.0, ctl).map(|r| r.inset(ROW_PAD, 0.0))
     }
-    fn card(&mut self, title: &str, sub: &str, leading: f32, ctl: f32) -> Option<Rect> {
+    pub(super) fn card(&mut self, title: &str, sub: &str, leading: f32, ctl: f32) -> Option<Rect> {
         let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { DETAIL_HEIGHT }).inset(0.0, 3.0);
         if self.dry {
             return None;
@@ -153,7 +205,7 @@ impl List<'_, '_, '_> {
     fn toggle(&mut self, title: &str, sub: &str, on: bool, f: fn(&mut Config)) {
         self.switch(title, sub, on, Act::Set(Rc::new(f)));
     }
-    fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
+    pub(super) fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
         if let Some(r) = self.card(title, sub, 0.0, 44.0) {
             self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
         }
@@ -161,7 +213,7 @@ impl List<'_, '_, '_> {
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
         self.choose(title, sub, &items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect::<Vec<_>>());
     }
-    fn choose(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)]) {
+    pub(super) fn choose(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)]) {
         self.choice_row(title, sub, items, None);
     }
     fn choice_row(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)], account: Option<(&str, &str)>) {
@@ -187,11 +239,28 @@ impl List<'_, '_, '_> {
         self.ui.glyph(g::DOWN, rect(r.right() - 30.0, r.y, 20.0, r.h), 12.0, self.ui.c.dim);
         self.ui.button(r.inset(0.0, 0.0), None, label, Kind::Normal, Act::Open(What::Menu(menu))).detail = title.into();
     }
-    fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
+    /// A choice among a few that are only known once Windows was asked.
+    pub(super) fn options(&mut self, title: &str, sub: &str, list: Vec<(String, bool, Ask)>) {
+        let widest = list.iter().map(|o| self.ui.p.measure(&o.0, 13.0, 600)).fold(0.0, f32::max);
+        let label = list.iter().find(|o| o.1).map_or("—".to_string(), |o| o.0.clone());
+        self.select(title, sub, &label, widest + 8.0, Menu::Pick(list));
+    }
+    pub(super) fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
         if let Some(q) = self.row(title, sub, w) {
             self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail =
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
+        }
+    }
+    /// Several buttons for one line.
+    pub(super) fn buttons(&mut self, title: &str, sub: &str, list: &[(&str, Kind, Act)]) {
+        let widths: Vec<f32> = list.iter().map(|b| self.ui.p.measure(b.0, 13.0, 600) + 32.0).collect();
+        let w = widths.iter().sum::<f32>() + 8.0 * list.len().saturating_sub(1) as f32;
+        let Some(q) = self.row(title, sub, w) else { return };
+        let mut r = rect(q.right() - w, q.cy() - 16.0, w, 32.0);
+        for ((label, kind, act), w) in list.iter().zip(widths) {
+            self.ui.button(r.cut_left(w), None, label, *kind, act.clone()).detail = title.into();
+            r.cut_left(8.0);
         }
     }
     fn accounts(&mut self) {
@@ -262,7 +331,7 @@ impl List<'_, '_, '_> {
         let spot = self.ui.spot(row, &format!("{action}: {title}"), ROW_RADIUS, Act::MoveAccount(id.into()));
         spot.drag = Some(slot.into());
     }
-    fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
+    pub(super) fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
         if let Some(q) = self.row(title, sub, w) {
             self.ui.field(rect(q.right() - w, q.cy() - 17.0, w, 34.0), f, hint, None, 13.0);
@@ -271,7 +340,7 @@ impl List<'_, '_, '_> {
             }
         }
     }
-    fn note(&mut self, s: &str) {
+    pub(super) fn note(&mut self, s: &str) {
         let w = self.a.w - 8.0;
         let h = self.ui.p.shared().measure(s, 12.5, 400, Some(w)).1;
         let r = self.a.cut_top(h + 12.0);
@@ -321,6 +390,7 @@ fn rows(l: &mut List, p: Page) {
     let st = l.ui.st;
     let cfg = &st.cfg;
     match p {
+        Page::Display | Page::Sound | Page::Network | Page::Bluetooth | Page::Power | Page::Startup | Page::Apps | Page::Wallpaper | Page::Time => super::control::rows(l, p),
         Page::General => {
             l.section(tr("Basics"));
             let all = smooth_core::i18n::locales();
@@ -334,6 +404,10 @@ fn rows(l: &mut List, p: Page) {
             l.section("Windows");
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.switch(tr("Sign in without Explorer"), tr("An experiment. Hold Shift while signing in to get Explorer back."), st.desktop, Act::Desktop(!st.desktop));
+            // It stays while it is on, so that it can be turned off again.
+            if let Some(off) = st.search_off.filter(|off| st.desktop || *off) {
+                l.switch(tr("Turn off Windows search"), tr("Saves memory · For all users, from the next sign-in"), off, Act::WindowsSearch(!off));
+            }
             l.toggle(tr("Desktop widgets"), tr("Optional account icons on the desktop for Mail, GitHub and Calendar"), cfg.general.desktop_widgets, |c| c.general.desktop_widgets ^= true);
             if cfg.general.desktop_widgets {
                 use smooth_core::widgets::{ServiceKind, TileSize, TileStyle};

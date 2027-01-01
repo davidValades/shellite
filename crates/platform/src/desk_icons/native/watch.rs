@@ -13,11 +13,14 @@ pub(super) enum Change {
     Wake,
     Files,
     Roots,
+    /// Something was written to a file. Not watched for any more until `written`, as it can go on for long.
+    Written,
 }
 
 enum Trigger {
     Files,
     Settings,
+    Written,
     Parent(PathBuf, Identity),
 }
 
@@ -46,16 +49,18 @@ pub(super) struct Watches {
     pub host: Option<Host>,
     sources: Vec<(Source, Trigger)>,
     handles: Vec<HANDLE>,
+    dirs: Vec<PathBuf>,
 }
 
 impl Watches {
     pub fn new(wake: HANDLE) -> Self {
-        Self { host: None, sources: Vec::new(), handles: vec![wake] }
+        Self { host: None, sources: Vec::new(), handles: vec![wake], dirs: Vec::new() }
     }
 
     pub fn reset(&mut self, path: Option<&Path>) {
         self.sources.clear();
         self.handles.truncate(1);
+        self.dirs.clear();
         if let Some(dir) = path {
             self.host = None;
             self.folder(dir);
@@ -82,7 +87,23 @@ impl Watches {
         self.handles.extend(self.sources.iter().map(|(s, _)| s.handle()));
     }
 
+    /// Whether it matters that somebody writes to a file.
+    pub fn written(&mut self, on: bool) {
+        if on == self.sources.iter().any(|(_, t)| matches!(t, Trigger::Written)) {
+            return;
+        }
+        if on {
+            let all = self.dirs.iter().filter_map(|dir| Source::watch(dir, false, FILE_NOTIFY_CHANGE_LAST_WRITE));
+            self.sources.extend(all.map(|s| (s, Trigger::Written)));
+        } else {
+            self.sources.retain(|(_, t)| !matches!(t, Trigger::Written));
+        }
+        self.handles.truncate(1);
+        self.handles.extend(self.sources.iter().map(|(s, _)| s.handle()));
+    }
+
     fn folder(&mut self, dir: &Path) {
+        self.dirs.push(dir.into());
         // A missing sync root may return before its Desktop child does.
         for child in dir.ancestors() {
             let Some(parent) = child.parent() else { break };
@@ -104,6 +125,10 @@ impl Watches {
         let n = end.0 as usize;
         if n == 0 || end == WAIT_TIMEOUT {
             return Some(Change::Wake);
+        }
+        if matches!(self.sources.get(n - 1)?.1, Trigger::Written) {
+            self.written(false);
+            return Some(Change::Written);
         }
         let (source, trigger) = self.sources.get(n - 1)?;
         let armed = source.arm();

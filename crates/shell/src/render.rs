@@ -95,7 +95,7 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
-        let Some(list) = pick(&mut st, name) else {
+        let Some(list) = pick(&mut st, &gfx.shared, name) else {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
         };
@@ -383,8 +383,8 @@ fn performance_seq(gfx: &Rc<Gfx>, dir: &str, scale: f32, dark: bool, accent: Opt
     Ok(())
 }
 
-fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
-    let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
+fn pick(st: &mut State, fonts: &smooth_compose::painter::Shared, name: &str) -> Option<Vec<What>> {
+    let page = |s: &str| Page::ALL.into_iter().chain(Page::WINDOWS).find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
@@ -448,6 +448,27 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 _ => What::Clips,
             }
+        }
+        "emoji" | "emoji-search" | "emoji-kaomoji" | "emoji-signs" | "emoji-empty" => {
+            use smooth_core::emoji::{Book, Grid, Memory, Shelf};
+            let query = match name {
+                "emoji-search" => "heart",
+                "emoji-empty" => "qwertz",
+                _ => "",
+            };
+            let recent = ["👍", "😂", "❤️", "🎉", "€", "→", "¯\\_(ツ)_/¯"].map(String::from).to_vec();
+            let shelf = match name {
+                "emoji-kaomoji" => Shelf::Kaomoji,
+                "emoji-signs" => Shelf::Signs,
+                _ => Shelf::Emoji,
+            };
+            let book = Book::open(smooth_core::i18n::language_code(), |s| fonts.has_emoji(s));
+            let mut e = Emoji { book, memory: Memory { recent, tone: 3 }, shelf, grid: Grid::default(), lines: vec![], high: 0.0, at: 0, to: 0 };
+            e.look(query);
+            st.emoji = Some(Box::new(e));
+            st.drafts.insert(Field::Emoji, TextBox::new(query));
+            st.field = Some(Field::Emoji);
+            What::Emoji
         }
         "memory" | "basics" | "basics-result" => {
             let result = name == "basics-result";
@@ -650,7 +671,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender });
             What::Toast
         }
+        "toast-network" => {
+            let (title, body) = crate::app::network_words(&os::net::Joined { name: "Harbour Guest".into(), public: true });
+            let note =
+                os::notify::Note { app: smooth_core::APP.into(), title, body: body.into(), aumid: String::new(), face: None, link: None, answer: Default::default(), ..st.notes.first()?.clone() };
+            st.toast = Some(Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Network });
+            What::Toast
+        }
         "tip" => What::Tip("Visual Studio Code".into()),
+        "menu-confirm" => What::Menu(Menu::Confirm(crate::control::Ask::Forget("Attic 5G".into()))),
+        "menu-pick" => What::Menu(Menu::Pick([("1920 × 1200", true), ("1280 × 720", false)].map(|(name, on)| (name.into(), on, crate::control::Ask::Search)).into())),
+        "settings-trial" => {
+            st.trial = Some(crate::control::Trial::demo());
+            What::Settings(Page::Display)
+        }
         "settings-ai-drag" => {
             st.account_move = Some(AccountMove { id: "claude".into(), target: Some("codex".into()), drag: Some(AccountDrag { grip: 28.0, top: 492.0 }) });
             What::Settings(Page::Ai)
@@ -743,7 +777,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
     for (n, full) in names.iter().enumerate() {
         let (name, value) = full.split_once(':').unwrap_or((full, ""));
         let mut st = demo();
-        let Some(list) = pick(&mut st, name) else {
+        let Some(list) = pick(&mut st, sh, name) else {
             eprintln!("unknown view: {name}");
             continue;
         };
@@ -1067,9 +1101,13 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         device: "a".into(),
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
+        inputs: vec![dev("c", "Headset microphone", true), dev("d", "Camera", false)],
+        input: "c".into(),
+        input_volume: 0.85,
+        input_muted: false,
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
+    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery, sound: connected, ids: vec![n.into()], container: Some(Default::default()) };
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),
@@ -1081,6 +1119,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Library", 40, true, false, false)],
         blocked: false,
         failed: Some("Harbour Guest".into()),
+        joined: None,
         devices: vec![bt("Headphones", true, Some(80)), bt("Keyboard", false, None)],
     };
     st.wifi_ask = Some("Library".into());
@@ -1159,5 +1198,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];
+    st.control = crate::control::demo();
+    st.trial = None;
     st
 }

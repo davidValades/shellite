@@ -124,6 +124,25 @@ const LISTS: [(HKEY, &str); 3] = [
 ];
 /// What "Installed apps" in the settings of Windows lists, except packages.
 fn entries() -> Vec<Entry> {
+    each_entry(|e, _, _| e)
+}
+/// A line of that list with what else it says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listed {
+    pub entry: Entry,
+    pub version: String,
+    pub publisher: String,
+    /// In bytes, as the setup program counted them. 0: it did not say.
+    pub size: u64,
+}
+/// Not on the thread of the interface.
+pub fn all_listed() -> Vec<Listed> {
+    each_entry(|entry, root, at| {
+        let text = |v| reg_text(root, at, v).unwrap_or_default().trim().to_string();
+        Listed { entry, version: text("DisplayVersion"), publisher: text("Publisher"), size: reg_u32(root, at, "EstimatedSize").unwrap_or(0) as u64 * 1024 }
+    })
+}
+fn each_entry<T>(make: impl Fn(Entry, HKEY, &str) -> T) -> Vec<T> {
     let mut out = vec![];
     for (n, (root, list)) in LISTS.into_iter().enumerate() {
         for k in reg_keys(root, list) {
@@ -139,7 +158,7 @@ fn entries() -> Vec<Entry> {
                 command = format!("MsiExec.exe /X{k}");
             }
             if !command.is_empty() {
-                out.push(Entry { key: format!("{n}{k}"), name, place: text("InstallLocation"), icon: text("DisplayIcon"), command });
+                out.push(make(Entry { key: format!("{n}{k}"), name, place: text("InstallLocation"), icon: text("DisplayIcon"), command }, root, &at));
             }
         }
     }
@@ -238,6 +257,9 @@ pub fn icon(id: &str, px: i32) -> Option<Pixels> {
     }
     unsafe {
         let it = item(id).ok()?;
+        if let Some(p) = id.contains('!').then(|| logo(&it, px)).flatten() {
+            return Some(image::trim(p));
+        }
         if let Some(p) = drawn(&it, px) {
             return Some(image::trim(p));
         }
@@ -247,6 +269,12 @@ pub fn icon(id: &str, px: i32) -> Option<Pixels> {
         let _ = DeleteObject(b.into());
         p.map(image::trim)
     }
+}
+unsafe fn logo(it: &IShellItem, px: i32) -> Option<Pixels> {
+    const LOGO: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x86D40B4D_9069_443C_819A_2A54090DCCEC), pid: 2 };
+    let i: IShellItem2 = it.cast().ok()?;
+    let (package, logo) = (prop(&i, &PACKAGE_PLACE), prop(&i, &LOGO));
+    (!package.is_empty() && !logo.is_empty()).then(|| crate::app_logo::read(&package, &logo, px)).flatten()
 }
 /// Is there an icon in this program? Some only give one to their windows.
 pub fn has_icon(exe: &str) -> bool {

@@ -1,6 +1,6 @@
 //! A second, tiny process that waits for the first one to end. However that happens, the
-//! Windows taskbar comes back.
-use smooth_platform::{taskbar, util};
+//! Windows taskbar comes back, and so do the screens if they were on trial.
+use smooth_platform::{displays, taskbar, util};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::time::Duration;
@@ -35,7 +35,7 @@ pub fn restore(reason: &'static str, code: Option<u32>) {
 
 /// The guard itself.
 pub fn watch(pid: u32) {
-    let code = unsafe {
+    let (code, owner) = unsafe {
         let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return restore("guard-open", None);
         };
@@ -45,9 +45,12 @@ pub fn watch(pid: u32) {
         WaitForSingleObject(p, INFINITE);
         let mut code = 0;
         let _ = GetExitCodeProcess(p, &mut code);
+        let owner = displays::Owner::of(p);
         let _ = CloseHandle(p);
-        (code, util::now() - started)
+        ((code, util::now() - started), owner)
     };
+    // First of all: without a picture nobody sees the rest. Also when the next copy is there already, which knows nothing of it.
+    displays::recover(owner, "guard-exit", Some(code.0));
     // Only what that process left. A copy that is there already keeps its own.
     smooth_platform::still::recover("effects-guard");
     // The next copy may be there already. It looks after the taskbar itself.

@@ -5,6 +5,8 @@
 use crate::util::{reg_text, take};
 use smooth_core::toast::activator;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_AppUserModel_ToastActivatorCLSID};
@@ -88,25 +90,66 @@ fn shortcut(dir: &Path, aumid: &str, deep: u32) -> Option<u128> {
     })
 }
 
-/// Give the program the answer, starting it if need be, and say whether it took it. That can take as long as the
-/// program likes.
-pub fn press(class: u128, aumid: String, arguments: String, inputs: Vec<(String, String)>, done: impl FnOnce(bool) + Send + 'static) {
+/// How long a program may take for an answer, its start included, before it counts as not taken.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// What became of an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heard {
+    Taken,
+    /// The program does not want it, or is not there.
+    Refused,
+    /// The program has not said anything for `PATIENCE`. Should it take the answer later after all, `Taken` follows.
+    Silent,
+}
+/// What is handed over, and to whom.
+pub struct Reply {
+    /// Where the sender took answers when it was last looked up.
+    pub class: u128,
+    pub aumid: String,
+    pub arguments: String,
+    pub inputs: Vec<(String, String)>,
+}
+/// Give the program the answer, starting it if need be, and say what became of it. An update can move a program to another
+/// class. When nobody is there under the known one, `moved` is told and the sender is looked up again.
+pub fn press(r: Reply, moved: impl FnOnce() + Send + 'static, done: impl FnMut(Heard) + Send + 'static) {
+    press_within(PATIENCE, r, find, moved, done);
+}
+fn press_within(limit: Duration, r: Reply, find: fn(&str) -> Option<u128>, moved: impl FnOnce() + Send + 'static, mut done: impl FnMut(Heard) + Send + 'static) {
+    let (tx, rx) = channel();
     crate::util::thread("notification answer", move || {
-        let sent = tell(class, &aumid, &arguments, &inputs);
+        let program = reach(r.class).or_else(|e| {
+            moved();
+            // Nobody has heard anything yet, so this cannot answer twice.
+            find(&r.aumid).filter(|c| *c != r.class).map_or(Err(e), reach)
+        });
+        let sent = program.and_then(|p| tell(&p, &r));
         if let Err(e) = &sent {
             eprintln!("a notification was not answered: {e}");
         }
-        done(sent.is_ok());
+        let _ = tx.send(if sent.is_ok() { Heard::Taken } else { Heard::Refused });
+    });
+    crate::util::thread("notification wait", move || match rx.recv_timeout(limit) {
+        Err(RecvTimeoutError::Timeout) => {
+            eprintln!("a notification was not answered in time");
+            done(Heard::Silent);
+            if rx.recv() == Ok(Heard::Taken) {
+                done(Heard::Taken);
+            }
+        }
+        heard => done(heard.unwrap_or(Heard::Refused)),
     });
 }
-fn tell(class: u128, aumid: &str, arguments: &str, inputs: &[(String, String)]) -> Result<()> {
-    let text: Vec<_> = inputs.iter().map(|(k, v)| (HSTRING::from(k), HSTRING::from(v))).collect();
+fn reach(class: u128) -> Result<INotificationActivationCallback> {
+    unsafe { CoCreateInstance(&GUID::from_u128(class), None, CLSCTX_LOCAL_SERVER) }
+}
+fn tell(program: &INotificationActivationCallback, r: &Reply) -> Result<()> {
+    let text: Vec<_> = r.inputs.iter().map(|(k, v)| (HSTRING::from(k), HSTRING::from(v))).collect();
     let data: Vec<_> = text.iter().map(|(k, v)| NOTIFICATION_USER_INPUT_DATA { Key: PCWSTR(k.as_ptr()), Value: PCWSTR(v.as_ptr()) }).collect();
     unsafe {
-        let program: INotificationActivationCallback = CoCreateInstance(&GUID::from_u128(class), None, CLSCTX_LOCAL_SERVER)?;
         // Its window may come to the front, as after a click on the notification of Windows.
-        let _ = CoAllowSetForegroundWindow(&program, None);
-        program.Activate(&HSTRING::from(aumid), &HSTRING::from(arguments), &data)
+        let _ = CoAllowSetForegroundWindow(program, None);
+        program.Activate(&HSTRING::from(&r.aumid), &HSTRING::from(&r.arguments), &data)
     }
 }
 
@@ -115,8 +158,7 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
-    use std::sync::mpsc::channel;
-    use std::time::Duration;
+    use std::sync::Mutex;
     use windows::Win32::Foundation::{CLASS_E_NOAGGREGATION, E_FAIL};
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Notifications::INotificationActivationCallback_Impl;
@@ -148,6 +190,9 @@ mod tests {
                 if said.contains("refuse") {
                     return Err(E_FAIL.into());
                 }
+                if said.contains("hang") {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
             }
             Ok(())
         }
@@ -172,10 +217,11 @@ mod tests {
         assert!(!apart(class));
         let ask = |arguments: &str| {
             let (tx, rx) = channel();
-            press(class, "Test.App".into(), arguments.into(), vec![("reply".into(), "Zażółć\n\"1\" & <2>".into()), ("".into(), "".into())], move |ok| tx.send(ok).unwrap());
+            let r = Reply { class, aumid: "Test.App".into(), arguments: arguments.into(), inputs: vec![("reply".into(), "Zażółć\n\"1\" & <2>".into()), ("".into(), "".into())] };
+            press(r, || (), move |heard| tx.send(heard).unwrap());
             rx.recv_timeout(Duration::from_secs(30)).unwrap()
         };
-        assert!(!ask("nobody is there"));
+        assert_eq!(ask("nobody is there"), Heard::Refused);
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "activator::tests::an_answer_reaches_another_program", "--nocapture"])
             .env(CLASS, class.to_string())
@@ -185,10 +231,41 @@ mod tests {
             .unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map_while(std::result::Result::ok);
         assert!(lines.any(|l| l.ends_with("ready")));
-        assert!(ask("a=1&b"));
+        assert_eq!(ask("a=1&b"), Heard::Taken);
         assert_eq!(lines.next().unwrap(), "heard Test.App|a=1&b|reply=Zażółć");
         assert_eq!(lines.next().unwrap(), "\"1\" & <2>|=");
-        assert!(!ask("refuse"));
+        assert_eq!(ask("refuse"), Heard::Refused);
+        // One that hangs gives the notification free in time, and says so if it has taken the answer in the end.
+        let (tx, rx) = channel();
+        let since = std::time::Instant::now();
+        let hang = Reply { class, aumid: "Test.App".into(), arguments: "hang".into(), inputs: vec![] };
+        press_within(Duration::from_millis(300), hang, |_| None, || (), move |heard| tx.send(heard).unwrap());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(Heard::Silent));
+        assert!(since.elapsed() < Duration::from_secs(3), "{:?}", since.elapsed());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(Heard::Taken));
+        assert!(rx.recv_timeout(Duration::from_secs(30)).is_err(), "nothing more to say");
+        assert!(lines.next().unwrap().starts_with("heard Test.App|refuse"));
+        lines.next();
+        assert_eq!(lines.next().unwrap(), "heard Test.App|hang");
+        // An update has moved the program: it is found again, and hears the answer once.
+        static NOW: Mutex<u128> = Mutex::new(0);
+        *NOW.lock().unwrap() = class;
+        type Find = fn(&str) -> Option<u128>;
+        let cases: [(&str, u128, Find, Heard, usize); 4] = [
+            ("moved", 1, |_| Some(*NOW.lock().unwrap()), Heard::Taken, 1),
+            ("gone", 1, |_| None, Heard::Refused, 1),
+            ("the same", 1, |_| Some(1), Heard::Refused, 1),
+            ("refuse again", class, |_| panic!("it is there"), Heard::Refused, 0),
+        ];
+        for (arguments, class, find, heard, told) in cases {
+            let ((tx, rx), (say, said)) = (channel(), channel());
+            let r = Reply { class, aumid: "Test.App".into(), arguments: arguments.into(), inputs: vec![] };
+            press_within(PATIENCE, r, find, move || say.send(()).unwrap(), move |heard| tx.send(heard).unwrap());
+            assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(heard), "{arguments}");
+            assert_eq!(said.iter().count(), told, "{arguments}");
+        }
+        assert_eq!(lines.next().unwrap(), "heard Test.App|moved");
+        assert_eq!(lines.next().unwrap(), "heard Test.App|refuse again");
         drop(child.stdin.take());
         child.wait().unwrap();
     }

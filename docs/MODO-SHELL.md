@@ -1,8 +1,8 @@
 # Shellite sin Explorer: estado del prototipo
 
-Consulta la [documentación del escritorio y widgets](ESCRITORIO.md) y la [maqueta de referencia](escritorio.html). La vista de iconos de Windows sigue activa por defecto; la capa nativa de widgets y persistencia por eventos se activa de forma opcional con `SHELLITE_NATIVE_DESKTOP=1` o se prueba de forma aislada con `shellite --desktop-demo`.
+Consulta la [documentación del escritorio y widgets](ESCRITORIO.md) y la [maqueta de referencia](escritorio.html). Los iconos salen en la lista de Shellite y la vista de Windows queda como último recurso; la capa nativa de widgets y persistencia por eventos se activa de forma opcional con `SHELLITE_NATIVE_DESKTOP=1` o se prueba de forma aislada con `shellite --desktop-demo`.
 
-`shellite --shell` pone a Shellite en el lugar de `explorer.exe` cuando este no está en ejecución. Para Windows, el shell pasa a ser `ShellAppRuntime.exe`: sin él no abren Ajustes ni las aplicaciones de la Tienda. Shellite crea el escritorio y dibuja su barra. Para los iconos de archivos aloja una vista de Windows (`IShellView`). Es un experimento. Si ya hay un shell activo, el programa no cambia nada y termina con el código 3.
+`shellite --shell` pone a Shellite en el lugar de `explorer.exe` cuando este no está en ejecución. Para Windows, el shell pasa a ser `ShellAppRuntime.exe`: sin él no abren Ajustes ni las aplicaciones de la Tienda. Shellite crea el escritorio y dibuja su barra. Los iconos de archivos salen en una lista propia. Si falla, aloja una vista de Windows (`IShellView`). Es un experimento. Si ya hay un shell activo, el programa no cambia nada y termina con el código 3.
 
 ## Qué significa trabajar sin Explorer
 
@@ -11,6 +11,8 @@ Hay tres comprobaciones distintas.
 1. **Quién controla el escritorio.** El valor `Shell` del usuario indica qué se intentará iniciar. Hay que contrastarlo con el propietario de [`GetShellWindow()`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getshellwindow), la ventana de escritorio de Shellite y su vigilante. En Windows 11 puede aparecer `ShellAppRuntime.exe` como anfitrión.
 2. **Qué puede volver a abrir Explorer.** Las aplicaciones pueden invocar directamente `explorer.exe /select`. El traspaso de una carpeta a Shellite puede suceder después de que ya haya arrancado otro proceso. Shellite aloja la vista nativa del Panel de control y de las carpetas virtuales. Si el proveedor no admite la navegación o la selección, se conserva la ventana externa. En una prueba de uso diario hay que registrar arranques transitorios además de procesos residentes.
 3. **Qué interfaces proporciona Windows.** La vista de iconos, las extensiones de menú, Ejecutar y los diálogos comunes de archivos pueden existir sin una barra de Explorer. Sustituirlos visualmente requiere trabajo independiente. Las aplicaciones también pueden dibujar sus propios selectores.
+
+**Memoria.** `ShellAppRuntime.exe` no se puede arrancar bajo demanda: otras aplicaciones abren Ajustes, enlaces `ms-*` o avisos sin pasar por Shellite, y sin él Windows los rechaza. Lo que sí se puede quitar es la búsqueda de Windows, que él carga en cada inicio con sus procesos de WebView2. La opción «Desactivar la búsqueda de Windows» usa la directiva documentada [`DisableSearch`](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-search#disablesearch). Está apagada por defecto, pide administrador, afecta a todos los usuarios, también dentro de Explorer, y se aplica en el siguiente inicio de sesión. La búsqueda de Shellite y el índice de Windows siguen funcionando. Falta medir el ahorro en una sesión real.
 
 Conviene mantener `explorer.exe` instalado para la recuperación. El objetivo de uso diario es poder iniciar sesión, trabajar y salir sin depender de un Explorer residente. Una sesión de prueba en un escritorio Win32 aparte no demuestra que funcionen el arranque en frío o la recuperación de una cuenta real.
 
@@ -28,7 +30,7 @@ En un escritorio Win32 aislado se comprobó el propietario de `GetShellWindow()`
 
 ## Objetivo: uso diario sin Explorer, con rescate
 
-La meta no es borrar `explorer.exe`: es que Windows inicie directamente en Shellite y que Explorer no se ejecute durante el uso normal, ni siquiera de forma transitoria. Explorer debe seguir instalado y poder volver por una acción explícita o automáticamente si Shellite no arranca o falla repetidamente. `ShellAppRuntime.exe` es un componente distinto de Windows y queda fuera de esta sustitución.
+La meta no es borrar `explorer.exe`: es que Windows inicie directamente en Shellite y que Explorer no se ejecute durante el uso normal, ni siquiera de forma transitoria. Explorer debe seguir instalado y poder volver por una acción explícita o automáticamente si Shellite no arranca o falla repetidamente. `ShellAppRuntime.exe` es un componente distinto de Windows y queda fuera de esta sustitución. [Paneles de Windows que siguen cargados](PANELES-DE-WINDOWS.md) explica qué hacen `ShellExperienceHost.exe`, `ShellHost.exe` y los widgets, y qué se perdería sin ellos.
 
 El seguimiento principal está en la [issue #20](https://github.com/davidValades/shellite/issues/20). Sus tareas se dividen en sub-issues para poder implementarlas y cerrarlas por separado:
 
@@ -57,7 +59,9 @@ La documentación describe el estado técnico y las pruebas; las sub-issues son 
 | Carpetas | `shellite-files.exe`, junto a `shellite.exe` | Gestor de archivos `rust-explorer` de [WinRust](https://github.com/HuhDept/WinRust) (MIT o Apache-2.0), con cambios nuestros, en `files/`. Si falta, se usa Explorer |
 | Decisiones | `crates/core/src/session.rs` | Reglas de reinicio, líneas de comando, iconos visibles y medidas, con pruebas unitarias |
 | Carpetas que abren otros programas | `crates/platform/src/folders.rs` | Asocia las carpetas a `shellite-files.exe` mientras dura la sesión. Si aun así aparece una ventana de Explorer, la cierra y abre la misma carpeta con `shellite-files.exe` |
-| Teclas | `crates/platform/src/keys.rs` | `Win` con `E`, `R`, `D`, `I`, `X`, `P`, `Tab`, `Mayús+S`, flechas y `Mayús` con flechas, solo sin Explorer |
+| Teclas | `crates/platform/src/keys.rs` | `Win` con `E`, `R`, `D`, `M`, `I`, `X`, `P`, `.`, `;`, `Espacio`, `Tab`, `Mayús+S`, `Mayús+M`, flechas y `Mayús` con flechas, solo sin Explorer |
+| Emojis y símbolos | `crates/shell/src/emoji.rs` | Panel de `Win+.`. Escribe en el programa que tiene el foco sin quitárselo. Detalles en [Entrada de texto](ENTRADA-DE-TEXTO.md) |
+| Idioma del teclado | `crates/platform/src/layouts.rs` | Distribución siguiente o anterior con `Win+Espacio` |
 | Bandeja | `crates/platform/src/tray.rs` | Ofrece la ventana de tareas que buscan los programas que usan `ITaskbarList`. Muestra su progreso e insignias en la barra y sus botones en la vista previa |
 | Comprobación | `crates/platform/examples/isolated.rs` | Ejecuta el modo en un escritorio Win32 aislado, sin afectar a la sesión |
 
@@ -111,9 +115,10 @@ Cada línea contiene la hora Unix en segundos, el motivo, la acción o resultado
 | `workspace-write` | Cancelación del cambio de escritorio por un fallo al guardar las ventanas |
 | `area-journal-damaged` | El registro de áreas de trabajo no se podía leer y cada pantalla recuperó su área completa |
 | `files-create`, `files-load` | Fallo al crear o cargar la lista nativa e intento de abrir la vista de Windows |
+| `desktop-exit`, `guard-exit` con `display-restored` o `display-failed` | Shellite terminó durante la prueba de 15 segundos de un cambio de pantalla. El supervisor (`desktop-exit`) o el guardián (`guard-exit`) pidió la configuración guardada por Windows, con éxito o sin él |
 | `guard-open`, `guard-exit`, `guard-retry`, `guard-crash`, `manual` | Rescate de la barra de Windows o reinicio tras un fallo en modo compatible |
 
-`explorer` confirma que Explorer controla el escritorio. `explorer-requested` solo confirma que la tarea pudo solicitar su inicio. `simulated` identifica una prueba aislada. Para actualizar una tarea antigua hay que volver a activar el ajuste.
+`explorer` confirma que Explorer controla el escritorio. `explorer-requested` solo confirma que la tarea pudo solicitar su inicio. `simulated` y `display-simulated` identifican una prueba aislada. Para actualizar una tarea antigua hay que volver a activar el ajuste.
 
 ### Probar el inicio y los bloqueos sin cambiar la sesión
 
@@ -123,11 +128,14 @@ Con una copia de prueba del ejecutable, ejecuta cada caso por separado desde la 
 cargo run --locked -p smooth-platform --example isolated -- target\fast\shellite.exe --sign-in
 cargo run --locked -p smooth-platform --example isolated -- target\fast\shellite.exe --recovery-start
 cargo run --locked -p smooth-platform --example isolated -- target\fast\shellite.exe --recovery
+cargo run --locked -p smooth-platform --example isolated -- target\fast\shellite.exe --display-trial
 ```
 
 El caso `--sign-in` comprueba que un escritorio que responde borra el contador al minuto, que la salida es limpia y que dos fallos previos impiden otro intento. Usa un directorio temporal y no lanza los programas de inicio.
 
 `--recovery-start` bloquea la interfaz durante el arranque. `--recovery` espera al final de la comprobación inicial y pide salir con `--quit`. Ambos comprueban que terminan el proceso bloqueado y su supervisor. En este escritorio privado el supervisor simula la entrega a Explorer. Las pruebas no validan Winlogon ni la tarea programada.
+
+`--display-trial` termina de golpe un proceso con un cambio de pantalla a prueba y comprueba que el guardián y el supervisor lo detectan. También comprueba que no hacen nada con la marca de otro proceso ni tras un cierre normal. La pantalla no cambia: la restauración se simula.
 
 ### Usar Explorer en el próximo inicio
 
@@ -225,7 +233,8 @@ En la sesión real, con el valor `Shell` puesto y Explorer cerrado a mano: arran
 - Las ubicaciones virtuales usan una ventana de Shellite Files con la vista de Windows. Alt+Izquierda, Alt+Derecha y Alt+Arriba navegan por ella. Las extensiones de terceros pueden iniciar otros procesos al ejecutar sus verbos.
 - Probar en una sesión real las barras de otros programas que piden espacio (AppBar), con varias pantallas, escalas distintas y un portátil que se desacopla. Shellite ya las atiende y las pruebas aisladas cubren el reparto, la recuperación y la vuelta de una pantalla.
 - Los programas de inicio de la Tienda y las entradas `RunOnce` del equipo no se ejecutan en el inicio habitual. Es un límite conocido, con [una sesión de Explorer](#usar-explorer-en-el-próximo-inicio) como alternativa.
-- Faltan `Win+.` y `Win+;` (panel de emojis) y `Win+Mayús+M`: los registra `explorer.exe`, que no está en marcha. `Win+M` ya lo atiende Shellite; queda por probar en una sesión real.
+- `Win+M` y `Win+Mayús+M` ya los atiende Shellite; quedan por probar en una sesión real.
+- Probar en una sesión real el [panel de emojis y el cambio de idioma](ENTRADA-DE-TEXTO.md): en un escritorio privado Windows no deja enviar teclas.
 - La selección de carpetas conserva el diálogo de Windows.
 - Comprobar en un inicio real que los iconos copiados de Explorer quedan en su sitio. La lectura desde Explorer ya se ha comprobado.
 - Probar en una sesión real el arrastre de ventanas a bordes y esquinas, y los cuartos entre pantallas con escalas distintas.

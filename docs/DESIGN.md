@@ -101,6 +101,10 @@ Both states are marked on the window itself (`platform::still`), with the proces
 supervisor or the next start undoes them. Marks of a copy that still runs are left alone. A window that takes no mark, such as one of
 a program that runs as administrator, keeps the movement of Windows.
 
+The last picture has to lie exactly on the real window. Two things see to that. A spring is cut off while it is still up to 2 percent
+away, so `passage::way` spreads that over the whole way. And the picture of a window begins with its invisible edges, although its size
+leaves them out, so `thumbs::part` skips them. A test compares the last picture with the window pixel by pixel.
+
 The whole of it runs in a test that starts the shell on a private desktop. It needs an empty folder:
 `SMOOTH_HOME=<folder> cargo test -p smooth-shell every_effect -- --ignored`.
 `measure_shell` in the examples of `platform` compares what builds and settings cost at rest.
@@ -167,6 +171,20 @@ but takes that right back at the next key, and the release of Enter is one. A br
 lie on top without the keyboard. So whoever starts something says so (`App::expect`), and the first window that is new, or that flashes because it may
 not come forward, is brought to the front by us. If the keyboard has moved on in the meantime, nothing happens. If no window comes, the keyboard
 goes back to where it was before Start.
+
+## Emojis and signs
+
+`core/emoji.rs` has the list, the names and the way the arrows go; `shell/emoji.rs` is the panel. Unlike all others it leaves the keyboard where it is:
+the program keeps its caret and its selection, the hook hands over what is typed (`keys::pick`), and what is chosen is typed with `SendInput`,
+not pasted. Clicks elsewhere close the panel. They are heard as raw input, which is only asked for while it is open. If 32 keys wait
+without an answer, the hook lets go of the keyboard. Where nothing can be typed, as in programs of an administrator, the clipboard is the last resort.
+
+The names come packed in the program and are unpacked when the panel opens. They go when it closes. `tools/emoji/build.mjs` makes the files
+from the data of Unicode. An emoji is drawn from its flat layers (`Painter::emoji`). The gradients that Windows 11 has as well took 6 ms for each one, every time: 64 of
+them took 394 ms and 40 MB, the layers 4 ms and 3 MB.
+
+Without Explorer nobody answers Win+Space either. `platform/layouts.rs` asks Windows for the layouts and the input methods, chooses the next one and tells
+the window in front. [What still depends on TextInputHost.exe](ENTRADA-DE-TEXTO.md) has the rest, in Spanish.
 
 ## What was copied
 
@@ -284,6 +302,15 @@ Notices of the shell between programs (`SHChangeNotify`) go through one relay wi
 window: Explorer, or `ShellAppRuntime.exe` under Shellite. The file manager needs them for pictures OneDrive finishes later (`sh/later.rs`). A relay that starts
 again forgets its listeners, so every listing registers anew. Folder contents do not depend on it; those are watched through the file system.
 
+`ShellAppRuntime.exe` stays for the whole session. Other programs open Store apps, `ms-*` links and notices without asking Shellite, and Windows refuses those without
+it, so there is no moment at which Shellite could still start it. It also has to come before any other program owns the desktop window.
+At every start it loads the Start menu and the search of Windows. "Turn off Windows search" (`search_policy.rs`) sets the documented policy
+`DisableSearch`, which the host checks before it loads the search. Shellite writes it only on request, through an elevated copy of itself with a fixed option, marks it as its own,
+and never changes one that somebody else has set. Microsoft documents no such switch for the Start menu.
+
+Phones, players and media servers appear under This PC without a drive. Listing This PC to find them loads 25 DLLs and 1.1 MiB into every window of the
+file manager, so `sh/portable.rs` first asks the Plug and Play manager whether any such device is present at all.
+
 ## What programs put on their buttons
 
 Without Explorer the list of tasks is ours (`tray/tasks.rs`). `ITaskbarList3` sends it progress, a small picture with a text, and buttons for the
@@ -330,8 +357,10 @@ Its buttons and its field for an answer are in there too. Windows has no call to
 `INotificationActivationCallback`, an interface of a class that each program declares, in the registry, on its shortcut in the Start menu or in the
 description of its package. Any program of the same user may ask for that class, so `platform/activator.rs` does, starts the program if need be and hands
 it the words. Only classes that run as a program of their own are asked for; nothing is loaded into Smooth. The search happens once for each sender, on the
-thread for notifications. Without such a class only buttons that open an address are shown and the rest is done in the app. Choices from a list are not shown, and
-neither are the buttons that would send one. A notification stays until its program has taken the answer, and so does a text that nobody took.
+thread for notifications, and again when nobody is there under the class it found, as after an update. The answer then goes to the new one. Without such a class only buttons that open an address are shown and the rest is done in the app. Choices from a list are not shown, and
+neither are the buttons that would send one. A notification stays until its program has taken the answer, and so does a text that nobody took. A program that
+says nothing for 30 seconds, its start included, no longer holds the notification up: it can be answered again or put away, with the text still there. If the
+answer is taken later after all, the notification goes then, unless the text has been changed in the meantime.
 
 Balloons of the notification area are older and need none of that: the program hears through its icon that one was shown, clicked or is over.
 Next to Explorer the first and the last come from there.
@@ -343,7 +372,8 @@ is added on the far side of the menu, so no line moves away from under the point
 the list is forgotten when the menu closes. Reading takes a few milliseconds, or some 50 for the list of Explorer.
 
 The files are named after a checksum of the id of the app. A program without an id goes by its path, in which Windows writes the well-known folders
-as ids. A document opens in the app whose list it is from, if that app has told Windows that it opens such files, and otherwise in the usual one. A task is
+as ids. A document opens in the app whose list it is from, if that app has told Windows that it opens such files, and otherwise in the usual one. A program or
+a script among the documents is shown in its folder instead, because the usual way would run it. A task is
 started the way its shortcut says. Those of Store apps have a made-up path, so there the app is activated with what the task has to tell it.
 
 The same thread then loads the pictures (`platform/jumps/icons.rs`), and until one arrives its line has a symbol in the same place. Files on other computers get
@@ -353,13 +383,35 @@ closes, and the thread stops with it.
 The pin at the end of a line changes the list of Windows itself, and the menu stays open and shows what came of it. Windows does the
 writing, through the class its own taskbar uses (`platform/jumps/pins.rs`). That class is not documented and its id changes between versions, so
 where it is missing there are no pins to press. A list that cannot be read is never handed to it, and one that comes back damaged or
-without what was in it is put back as it was. The tests give Windows a profile of its own, so no real list is written.
+without anything that was in it, other than what was to be taken off, is put back as it was. The tests give Windows a profile of its own, so no real list is written.
+
+## Pages instead of the settings of Windows
+
+Opening the Settings app wakes up `ShellAppRuntime`, and with it the Start menu and the search of Windows. What is used every day has a page of its own:
+`Page::WINDOWS` in `shell/state.rs`, drawn in `views/control.rs`. `shell/control.rs` has what they know (`Control`) and what they can change (`Ask`).
+Each page reads on a thread when it opens, forgets everything when it closes, and keeps a button that opens the one of Windows. Nothing is read on a timer.
+Only documented interfaces are used. [AJUSTES-WINDOWS.md](AJUSTES-WINDOWS.md) lists them, the links that stay and why, and what has to be tried by hand.
+
+A change of the screens is on trial for 15 seconds (`core/screens.rs`, `platform/displays.rs`). A thread of its own waits for the answer and puts the
+screens back, so it works even if the panel is gone or the interface hangs. Windows is told to remember the change only once it is confirmed, so a
+restart brings the old one back in any case.
+
+That thread dies with the process, so a note stays on disk during the trial (`display-trial-<session>.json`), and without a note nothing is changed.
+Whoever watches the process reads it when the process ends and asks Windows for the setup it has written down (`displays::recover`): the guard
+(`shell/guard.rs`) next to Explorer, the supervisor (`shell/alone.rs`) without it. The note names the process by its number and the moment it
+started, so one of another session or from before a restart changes nothing. The guard is not always there: `--try` starts none, and it can fail to
+start or be ended itself. If it is gone and the process dies too, the screens stay as they are until they are set up again or the computer restarts.
+
+An entry of the user that is switched off at startup is moved out of the place Windows looks at and kept whole in the folder `startup` of our data
+(`platform/startup.rs`). It is written there and read back before it is deleted, a list that cannot be read is never replaced, and uninstalling puts
+all of it back. Every switch runs on a thread of its own, and uninstalling is another process, so all of them take a lock on `startup/run.lock` first.
+Whoever does not get it within five seconds changes nothing and says so.
 
 ## Uninstalling
 
 Windows has a list of apps and a list of uninstallers, and nothing that ties one to the other. `core/removal.rs` does, by the name without its
 version, the program the entry shows as its icon, and the folder. A folder that holds several entries proves nothing, and two entries that fit equally
-well are none. Then, and for everything without an entry, the menu leads to *Installed apps* in the settings of Windows.
+well are none. Then, and for everything without an entry, the menu leads to the page *Apps*, which shows the whole list of Windows.
 
 Packages are removed by Windows directly, games by Steam, and the rest by their own uninstaller. Quite a few of those ask nothing, so Smooth does, and
 names what the entry says: “Git”, not the “Git Bash” that was clicked. As uninstallers copy themselves elsewhere and end at once, the end of the
@@ -396,6 +448,7 @@ In `%LOCALAPPDATA%\Shellite` (or the folder in `SMOOTH_HOME`):
 |---|---|
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
 | `todos.json`, `events.json`, `stash.json`, `screen.json` | your data |
+| `emoji.json` | the emojis you used last, and their skin tone |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
 | `timer.json` | there only during an update: the timer that was running |
@@ -433,7 +486,7 @@ Render these views with `--render tasks` and `--render tasks-performance`. The o
 
 - `shellite --try` starts beside the taskbar and takes no keys.
 - `shellite --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg] [scroll=300] [effect=drop]` paints one view with made-up data and no window: `bar`, `home`,
-  `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `overview`, `overview-empty`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
+  `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `emoji`, `emoji-search`, `emoji-kaomoji`, `emoji-signs`, `emoji-empty`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `overview`, `overview-empty`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
 - `shellite --render overview out.png es previews=docs/images` uses four sample screenshots from the repository for the Win+Tab thumbnails. It never captures open windows.
 - `shellite --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.

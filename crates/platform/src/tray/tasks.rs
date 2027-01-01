@@ -222,7 +222,6 @@ pub fn press(h: isize, button: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::id;
     use smooth_core::badges::Phase;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -265,6 +264,14 @@ mod tests {
             t.ThumbBarAddButtons(h, &b).unwrap();
             b[1].dwFlags = THBF_DISMISSONCLICK;
             t.ThumbBarUpdateButtons(h, &b[1..]).unwrap();
+            // Progress is posted, and what a window that is gone has posted does not count. So it stays until all has been read.
+            let named = FindWindowW(w!("Shell_TrayWnd"), None).unwrap();
+            PostMessageW(Some(named), WM_APP, WPARAM(0), LPARAM(0)).unwrap();
+            let since = std::time::Instant::now();
+            while IsWindow(Some(named)).as_bool() {
+                assert!(since.elapsed() < Duration::from_secs(20), "nobody reads");
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 
@@ -296,7 +303,7 @@ mod tests {
             let tx = Mutex::new(tx);
             let tasks = open(named, Arc::new(move |n| tx.lock().unwrap().send(n).unwrap())).unwrap();
             SetPropW(named, w!("TaskbandHWND"), Some(HANDLE(tasks.0))).unwrap();
-            up.send(id(named)).unwrap();
+            up.send(()).unwrap();
             let mut m = MSG::default();
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
                 if m.message == WM_APP {
@@ -306,10 +313,9 @@ mod tests {
             }
             let _ = (DestroyWindow(named), DestroyWindow(bar));
         });
-        let named = there.recv().unwrap();
+        there.recv().unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "tray::tasks::tests::program", "--ignored"]).env(DESK, &name).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-        let _ = unsafe { PostMessageW(Some(hwnd(named)), WM_APP, WPARAM(0), LPARAM(0)) };
         bar.join().unwrap();
         let _ = unsafe { CloseDesktop(d) };
         let all: Vec<_> = std::iter::from_fn(|| news.recv_timeout(Duration::from_millis(1)).ok()).map(|(_, n)| n).collect();

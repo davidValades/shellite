@@ -96,10 +96,68 @@ fn crop(i: &Pixels, w: u32, h: u32) -> Pixels {
     Pixels { w, h, bgra: out }
 }
 
+/// How a picture of another shape fills the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    Fill,
+    Fit,
+    Stretch,
+    Tile,
+    Center,
+    Span,
+}
+impl Fit {
+    pub const ALL: [Fit; 6] = [Fit::Fill, Fit::Fit, Fit::Stretch, Fit::Tile, Fit::Center, Fit::Span];
+    fn windows(self) -> DESKTOP_WALLPAPER_POSITION {
+        match self {
+            Fit::Fill => DWPOS_FILL,
+            Fit::Fit => DWPOS_FIT,
+            Fit::Stretch => DWPOS_STRETCH,
+            Fit::Tile => DWPOS_TILE,
+            Fit::Center => DWPOS_CENTER,
+            Fit::Span => DWPOS_SPAN,
+        }
+    }
+}
+/// What the desktop looks like now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    /// Nothing while it is a plain colour.
+    pub path: String,
+    /// The position and the colour around the picture, 0xRRGGBB. Only the desktop of Explorer has them: ours always fills
+    /// the screen.
+    pub around: Option<(Fit, u32)>,
+}
+fn swap(c: u32) -> u32 {
+    (c & 0xff) << 16 | c & 0xff00 | c >> 16 & 0xff
+}
+/// Not on the thread of the interface.
+pub fn look() -> Look {
+    let around = || unsafe {
+        let d = desktop().ok()?;
+        let at = d.GetPosition().ok()?;
+        Some((Fit::ALL.into_iter().find(|f| f.windows() == at)?, swap(d.GetBackgroundColor().ok()?.0)))
+    };
+    let path = match current(0, 0) {
+        Picture::File(p) => p,
+        Picture::Colour(..) => String::new(),
+    };
+    Look { path, around: if crate::desktop::alone() { None } else { around() } }
+}
+pub fn set_fit(f: Fit) -> bool {
+    unsafe { desktop().and_then(|d| d.SetPosition(f.windows())).is_ok() }
+}
+pub fn set_colour(c: u32) -> bool {
+    unsafe { desktop().and_then(|d| d.SetBackgroundColor(windows::Win32::Foundation::COLORREF(swap(c)))).is_ok() }
+}
+/// An empty path takes the picture away.
 pub fn set(path: &str) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::*;
     let name = HSTRING::from(path);
     let how = SPIF_UPDATEINIFILE | SPIF_SENDCHANGE;
+    if path.is_empty() {
+        return unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(w!("").as_ptr() as _), how).is_ok() };
+    }
     // The second way does without Explorer.
     unsafe { desktop().and_then(|d| d.SetWallpaper(PCWSTR::null(), &name)).is_ok() || SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(name.as_ptr() as _), how).is_ok() }
 }
@@ -136,4 +194,16 @@ pub fn choices(max: usize) -> Vec<String> {
     }
     out.truncate(max);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn positions_and_colours_survive_the_way_through_windows() {
+        for f in Fit::ALL {
+            assert_eq!(Fit::ALL.into_iter().filter(|o| o.windows() == f.windows()).collect::<Vec<_>>(), [f]);
+        }
+        assert_eq!((swap(0x123456), swap(swap(0x123456))), (0x563412, 0x123456));
+    }
 }

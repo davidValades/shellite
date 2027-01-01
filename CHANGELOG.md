@@ -3,6 +3,43 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.10
+
+### Windows settings
+
+- Without Explorer, Win+I opens the settings of Shellite. They have pages for sound, network, Bluetooth, screens, power, startup apps, installed apps, the wallpaper and the time zone. Each page keeps a button that opens the one of Windows.
+- A change of the screens goes back by itself after 15 seconds unless you keep it.
+- Settings can turn off the search of Windows, which Shellite does not use, to save memory. It asks for an administrator, counts for all users from the next sign-in, and can be undone there. It is not turned off unless you do so.
+
+### Writing
+
+- Without Explorer, Win+. opens a panel of emojis, faces and signs, with a search in your language. Win+Space changes the keyboard layout.
+
+### The desktop
+
+- Without Explorer, the icons on the desktop are drawn by Shellite itself. Undo, redo and small pictures of files work there. If its view cannot start, the one of Windows takes over.
+- Rest the pointer on an icon to see what kind of file it is, its size and when it was last changed.
+- Moving an icon right after the start no longer changes the places of the others when another program had their file open.
+
+### On the bar
+
+- Shellite tells you when your computer joins a network for the first time, and whether it is hidden from others there.
+- Without Explorer, Win+Shift+M brings back the windows that Win+M put away.
+- A recent document that is a program or a script is shown in its folder instead of being started.
+
+### Notifications
+
+- If a program hangs while it takes your answer, the notification is free again after 30 seconds and keeps what you wrote.
+
+### Files
+
+- Each window needs about 0.8 MB less memory.
+
+### Effects for windows
+
+- With Drop, Blind, Flight and Funnel, the picture of a window ends exactly where the window is. It was a few pixels off, which showed as a small jump at the end.
+- The previews of windows on the bar are no longer cut off by a few pixels on the right.
+
 ## 0.3.9
 
 ### On the bar

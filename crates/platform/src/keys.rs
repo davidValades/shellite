@@ -23,6 +23,12 @@ pub enum Key {
     Search,
     /// Win+V: what was copied.
     Clips,
+    /// Win+. and Win+; when there is no Explorer to answer them.
+    Emoji,
+    /// A key pressed while the panel of emojis is open. The keyboard stays with the program that has it.
+    Pick(Stroke),
+    /// Win+Space without Explorer: the next keyboard layout; with Shift the one before.
+    Layout(bool),
     /// Ctrl+Win+V: the volume of each app, and where the sound goes.
     Sound,
     /// Alt+Tab pressed; true goes backwards.
@@ -38,6 +44,8 @@ pub enum Key {
     Files,
     Run,
     Desktop,
+    /// Win+Shift+M: what those two put away comes back.
+    Restore,
     CreateDesktop,
     PreviousDesktop,
     NextDesktop,
@@ -57,6 +65,16 @@ pub enum Key {
     Native(u16, bool),
 }
 
+/// A key together with all that decides what it types.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stroke {
+    pub vk: u16,
+    pub scan: u16,
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
 /// Handle standalone Win while leaving Win combinations to Windows.
 pub static WIN_ONLY: AtomicBool = AtomicBool::new(false);
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -64,6 +82,14 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
+/// Win+. is ours.
+pub static EMOJI: AtomicBool = AtomicBool::new(false);
+/// Set by the shell while the panel of emojis is open.
+static PICKING: AtomicBool = AtomicBool::new(false);
+/// Keys for that panel which the shell has not looked at yet.
+static WAITING: AtomicU32 = AtomicU32::new(0);
+/// With more than this the shell does not answer, and the keyboard goes back to the program in front.
+const PATIENCE: u32 = 32;
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -74,6 +100,16 @@ static SNIP: AtomicU64 = AtomicU64::new(0);
 pub fn since_snip() -> Option<u64> {
     let t = SNIP.load(Relaxed);
     (t != 0).then(|| unsafe { GetTickCount64() }.saturating_sub(t) / 1000)
+}
+
+/// Take the keys for the panel of emojis, or give them back.
+pub fn pick(on: bool) {
+    WAITING.store(0, Relaxed);
+    PICKING.store(on, Relaxed);
+}
+/// The shell has looked at one of them.
+pub fn picked() {
+    let _ = WAITING.fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(1)));
 }
 
 /// What to do with one key event. No system calls, so it can be tested.
@@ -100,6 +136,8 @@ struct Machine {
     down: [bool; 256],
     /// Keys whose press never got to Windows.
     eaten: [bool; 256],
+    /// The last key that went to the panel of emojis, until it is let go.
+    held: Option<u16>,
 }
 impl Default for Machine {
     fn default() -> Self {
@@ -117,6 +155,7 @@ impl Default for Machine {
             hidden: false,
             down: [false; 256],
             eaten: [false; 256],
+            held: None,
         }
     }
 }
@@ -134,6 +173,9 @@ struct On {
     volume: bool,
     clips: bool,
     notes: bool,
+    emoji: bool,
+    /// The panel of emojis is open.
+    picking: bool,
     switching: bool,
     /// Explorer is not there.
     alone: bool,
@@ -202,6 +244,13 @@ impl Machine {
         }
         let was = std::mem::replace(&mut self.down[i], down);
         let mut out = self.decide(vk, down, was, on, now);
+        if matches!(out.key, Some(Key::Pick(_))) {
+            self.held = Some(vk);
+        } else if self.held == Some(vk) {
+            // Enter closes the panel. Held a little longer it would send the message the emoji is for.
+            out.swallow |= down && was;
+            self.held = self.held.filter(|_| down && was);
+        }
         if !down {
             out.swallow = std::mem::take(&mut self.eaten[i]);
         } else if !out.swallow {
@@ -286,6 +335,11 @@ impl Machine {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchKey(vk)) };
         }
+        if on.picking && !self.win {
+            if let Some(out) = self.pick(v, down, was) {
+                return out;
+            }
+        }
         if self.win {
             let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
             if !self.alt && ctrl && !self.shift {
@@ -305,6 +359,9 @@ impl Machine {
             if !self.alt && !ctrl {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
+                    // The full stop, and the key that has the semicolon in the United States.
+                    0xBE | 0xBA if on.emoji && !self.shift => Some(Key::Emoji),
+                    0x20 if on.alone => Some(Key::Layout(self.shift)),
                     0x49 if on.alone && !self.shift => Some(Key::Settings),
                     0x53 if on.alone && self.shift => Some(Key::Snip),
                     0x25 | 0x27 if on.alone && self.shift => Some(Key::Throw(vk == 0x27)),
@@ -318,6 +375,7 @@ impl Machine {
                     0x45 if on.alone && !self.shift => Some(Key::Files),
                     0x52 if on.alone && !self.shift => Some(Key::Run),
                     0x44 | 0x4D if on.alone && !self.shift => Some(Key::Desktop),
+                    0x4D if on.alone && self.shift => Some(Key::Restore),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -345,6 +403,24 @@ impl Machine {
             }
         }
         out
+    }
+    /// A key while the panel of emojis is open; `None` when it goes to the program in front as always.
+    fn pick(&self, v: VIRTUAL_KEY, down: bool, was: bool) -> Option<Verdict> {
+        let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+        let moves = matches!(v, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_BACK);
+        // Ctrl and Alt together are AltGr. Each on its own is a shortcut of the program, but for a few.
+        let ours = match (ctrl, self.alt) {
+            (true, false) => matches!(v, VK_TAB | VK_BACK | VK_HOME | VK_END),
+            (false, true) => false,
+            _ => !matches!(v.0, 0x14 | 0x2C | 0x5D | 0x5F | 0x70..=0x91 | 0xA6..=0xB7 | 0xE5),
+        };
+        // Held since before the panel opened: the program has seen it go down.
+        if !ours || was && !self.eaten[v.0 as usize & 255] {
+            return None;
+        }
+        let stroke = Stroke { vk: v.0, scan: 0, shift: self.shift, ctrl, alt: self.alt };
+        // Letters do not repeat: the full stop that opened the panel may still be down.
+        Some(Verdict { swallow: true, mask: false, key: (down && (!was || moves)).then_some(Key::Pick(stroke)) })
     }
 }
 
@@ -378,6 +454,43 @@ pub fn paste() {
         SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
     }
 }
+/// The events that type a text whatever the keyboard has on it.
+fn typing(text: &str) -> Vec<INPUT> {
+    let key = |c: u16, up| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: c, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } },
+    };
+    text.encode_utf16().flat_map(|c| [key(c, false), key(c, true)]).collect()
+}
+/// Type a text into the window that has the keyboard, without the clipboard. False if Windows did not take it.
+pub fn write(text: &str) -> bool {
+    let all = typing(text);
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) as usize == all.len() }
+}
+/// Is something held down that would turn typed text into shortcuts?
+pub fn commanding() -> bool {
+    [VK_LWIN, VK_RWIN, VK_CONTROL, VK_MENU].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
+}
+pub fn shift() -> bool {
+    unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 }
+}
+/// What a key types with the keyboard layout of a window.
+pub fn character(k: Stroke, window: isize) -> Option<char> {
+    // What programs type without a key, such as the keyboard on the screen, says so itself.
+    if k.vk == VK_PACKET.0 {
+        return char::from_u32(k.scan as u32).filter(|c| !c.is_control());
+    }
+    let mut state = [0u8; 256];
+    for (key, on) in [(VK_SHIFT, k.shift), (VK_CONTROL, k.ctrl), (VK_MENU, k.alt)] {
+        state[key.0 as usize] = if on { 0x80 } else { 0 };
+    }
+    let mut out = [0u16; 8];
+    // Leaves alone what the program has typed so far of an accent.
+    const LEAVE: u32 = 4;
+    let n = unsafe { ToUnicodeEx(k.vk as u32, k.scan as u32, &state, &mut out, LEAVE, Some(GetKeyboardLayout(GetWindowThreadProcessId(crate::util::hwnd(window), None)))) };
+    let c = char::decode_utf16(out[..n.clamp(0, 8) as usize].iter().copied()).next()?.ok()?;
+    (!c.is_control()).then_some(c)
+}
 /// Is something held down that would turn Ctrl+V into something else, or Enter, which would repeat?
 pub fn busy() -> bool {
     [VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_RETURN, VK_V].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
@@ -398,6 +511,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
                     notes: NOTES.load(Relaxed),
+                    emoji: EMOJI.load(Relaxed),
+                    picking: PICKING.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     // Tried out before it matters: once Windows has seen Win it is too late.
                     deaf: down && matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN) && !mask_key(),
@@ -416,7 +531,13 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                             p(Key::SwitchDone);
                         }
                     }
-                    let v = m.step(k.vkCode as u16, down, &on, k.time, injected);
+                    let mut v = m.step(k.vkCode as u16, down, &on, k.time, injected);
+                    if let Some(Key::Pick(s)) = &mut v.key {
+                        s.scan = k.scanCode as u16;
+                        if WAITING.fetch_add(1, Relaxed) >= PATIENCE {
+                            PICKING.store(false, Relaxed);
+                        }
+                    }
                     if v.key == Some(Key::Native(VK_S.0, true)) {
                         SNIP.store(GetTickCount64(), Relaxed);
                     }
@@ -462,6 +583,10 @@ pub fn start(post: Post<Key>) {
     });
     let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
 }
+/// Whether keys are taken at all.
+pub fn running() -> bool {
+    THREAD.load(Relaxed) != 0
+}
 /// Remove the hook entirely.
 pub fn stop() {
     let t = THREAD.load(Relaxed);
@@ -476,13 +601,14 @@ pub fn stop() {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         SWITCHING.store(false, Relaxed);
+        pick(false);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false, alone: false };
+    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, emoji: true, picking: false, switching: false, deaf: false, alone: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -547,7 +673,7 @@ mod tests {
     }
     #[test]
     fn game_mode_keeps_win_combinations_native() {
-        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, switching: false, deaf: false, alone: false };
+        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, emoji: false, picking: false, switching: false, deaf: false, alone: false };
         for win in [LWIN, VK_RWIN.0] {
             let press = [(win, true), (win, false)];
             assert_eq!(run(&mut Machine::default(), &on, &press)[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
@@ -596,7 +722,7 @@ mod tests {
     #[test]
     fn game_switcher_works_with_or_without_start() {
         for win_only in [false, true] {
-            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, switching: false, deaf: false, alone: false };
+            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, emoji: false, picking: false, switching: false, deaf: false, alone: false };
             let mut m = Machine::default();
             let start = run(&mut m, &on, &[(ALT, true), (TAB, true)]);
             assert_eq!(start[1], Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) });
@@ -655,7 +781,10 @@ mod tests {
         }
         assert!(run(&mut Machine::default(), &ALL, &keys).iter().all(|v| *v == Verdict::default()));
         let shift = [(LWIN, true), (VK_LSHIFT.0, true), (M, true), (M, false), (VK_LSHIFT.0, false), (LWIN, false)];
-        assert!(run(&mut Machine::default(), &On { alone: true, ..ALL }, &shift).iter().all(|v| !v.swallow));
+        assert!(run(&mut Machine::default(), &ALL, &shift).iter().all(|v| *v == Verdict::default()));
+        let v = run(&mut Machine::default(), &On { alone: true, ..ALL }, &shift);
+        assert_eq!(v[2], Verdict { swallow: true, mask: true, key: Some(Key::Restore) });
+        assert!(v[3].swallow && v[5].key.is_none(), "Start must not open afterwards");
     }
     #[test]
     fn sound_shortcut() {
@@ -838,5 +967,80 @@ mod tests {
         let off = On { win: false, alt_tab: false, volume: false, clips: false, notes: false, ..ALL };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
+    fn emojis_and_layouts_only_when_they_are_ours() {
+        const STOP: u16 = 0xBE;
+        for (k, on, want) in [
+            (STOP, ALL, Some(Key::Emoji)),
+            (0xBA, ALL, Some(Key::Emoji)),
+            (STOP, On { emoji: false, ..ALL }, None),
+            (VK_SPACE.0, On { alone: true, ..ALL }, Some(Key::Layout(false))),
+            (VK_SPACE.0, ALL, None),
+        ] {
+            let v = run(&mut Machine::default(), &on, &[(LWIN, true), (k, true), (k, false), (LWIN, false)]);
+            assert_eq!((v[1].key, v[1].swallow, v[2].swallow), (want, want.is_some(), want.is_some()), "{k:x}");
+            assert!(want.is_none() || v[3].key.is_none(), "letting go of Win is not Start");
+        }
+        let v = run(&mut Machine::default(), &On { alone: true, ..ALL }, &[(LWIN, true), (VK_LSHIFT.0, true), (VK_SPACE.0, true)]);
+        assert_eq!(v[2].key, Some(Key::Layout(true)));
+    }
+    #[test]
+    fn the_panel_gets_what_is_typed_and_the_program_its_shortcuts() {
+        let on = On { picking: true, ..ALL };
+        let (a, ctrl, alt, right) = (0x41, VK_LCONTROL.0, VK_LMENU.0, VK_RIGHT.0);
+        let stroke = |vk| Stroke { vk, ..Default::default() };
+        // A letter comes once, an arrow repeats, and neither gets to the program.
+        let v = run(&mut Machine::default(), &on, &[(a, true), (a, true), (a, false), (right, true), (right, true), (right, false)]);
+        assert!(v.iter().all(|v| v.swallow));
+        assert_eq!(v.iter().map(|v| v.key).collect::<Vec<_>>(), [Some(Key::Pick(stroke(a))), None, None, Some(Key::Pick(stroke(right))), Some(Key::Pick(stroke(right))), None]);
+        // Shortcuts and modifiers are not ours; AltGr types.
+        let v = run(&mut Machine::default(), &on, &[(ctrl, true), (0x43, true), (0x43, false), (VK_TAB.0, true), (ctrl, false), (alt, true), (a, true), (VK_F4.0, true)]);
+        assert_eq!(v.iter().map(|v| v.swallow).collect::<Vec<_>>(), [false, false, false, true, false, false, false, false]);
+        let v = run(&mut Machine::default(), &on, &[(ctrl, true), (VK_RMENU.0, true), (0x32, true)]);
+        assert_eq!(v[2].key, Some(Key::Pick(Stroke { vk: 0x32, ctrl: true, alt: true, ..Default::default() })));
+        // Win still means Win.
+        assert_eq!(run(&mut Machine::default(), &on, &[(LWIN, true), (LWIN, false)])[1].key, Some(Key::Win));
+    }
+    #[test]
+    fn a_key_goes_up_where_it_went_down() {
+        let (open, closed) = (On { picking: true, ..ALL }, ALL);
+        let mut m = Machine::default();
+        // Down before the panel, up after it opened: all of it belongs to the program.
+        assert!(!m.step(0x41, true, &closed, 0, false).swallow);
+        assert_eq!(m.step(0x41, true, &open, 1, false), Verdict::default());
+        assert!(!m.step(0x41, false, &open, 2, false).swallow);
+        // Enter closes the panel; its release does not reach the program.
+        assert!(m.step(VK_RETURN.0, true, &open, 3, false).key.is_some());
+        // Nor do its repeats, which would send the message. Pressed again it is the program's.
+        assert_eq!(m.step(VK_RETURN.0, true, &closed, 4, false), Verdict { swallow: true, ..Default::default() });
+        assert!(m.step(VK_RETURN.0, false, &closed, 4, false).swallow);
+        assert!(!m.step(VK_RETURN.0, true, &closed, 4, false).swallow && !m.step(VK_RETURN.0, false, &closed, 4, false).swallow);
+        // The full stop that opened it is still down.
+        m.step(LWIN, true, &closed, 5, false);
+        assert_eq!(m.step(0xBE, true, &closed, 6, false).key, Some(Key::Emoji));
+        m.step(LWIN, false, &open, 7, false);
+        assert_eq!(m.step(0xBE, true, &open, 8, false), Verdict { swallow: true, ..Default::default() });
+        assert!(m.step(0xBE, false, &open, 9, false).swallow);
+    }
+    #[test]
+    fn a_text_is_typed_as_it_is() {
+        let all: Vec<_> = typing("👋🏽é").iter().map(|i| unsafe { (i.Anonymous.ki.wVk.0, i.Anonymous.ki.wScan, i.Anonymous.ki.dwFlags.contains(KEYEVENTF_KEYUP), i.Anonymous.ki.dwExtraInfo) }).collect();
+        let units: Vec<u16> = "👋🏽é".encode_utf16().collect();
+        assert_eq!(all.len(), units.len() * 2);
+        for (pair, u) in all.chunks(2).zip(units) {
+            assert_eq!(pair, [(0, u, false, OURS), (0, u, true, OURS)]);
+        }
+    }
+    #[test]
+    fn a_shell_that_hangs_loses_the_keyboard_and_not_the_user() {
+        pick(true);
+        assert_eq!(WAITING.load(Relaxed), 0);
+        picked();
+        assert_eq!(WAITING.load(Relaxed), 0, "never below zero");
+        assert!(PICKING.load(Relaxed));
+        pick(false);
+        assert!(!PICKING.load(Relaxed));
+        assert_eq!(character(Stroke { vk: VK_PACKET.0, scan: 'ñ' as u16, ..Default::default() }, 0), Some('ñ'));
     }
 }

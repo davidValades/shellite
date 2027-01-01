@@ -82,5 +82,6 @@ jobs:
           subject-path: |
             out/shellite.exe
             out/shellite-files.exe
-      # Running copies look for a file of this name, and compare it with the sum GitHub keeps.
-      - run: gh release create "$TAG" out/shellite.exe out/shellite-files.exe out/shellite-licences.txt out/SHA256SUMS.txt --verify-tag --title "Shellite ${TAG#v}" --notes-file out/notes.md
+      # Running copies look for a file of this name, and compare it with the sum GitHub keeps. They ignore a pre-release, so
+      # nobody is offered this before it has been tried and marked as a normal release.
+      - run: gh release create "$TAG" out/shellite.exe out/shellite-files.exe out/shellite-licences.txt out/SHA256SUMS.txt --prerelease --verify-tag --title "Shellite ${TAG#v}" --notes-file out/notes.md

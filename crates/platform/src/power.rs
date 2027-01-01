@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Power::*;
+use windows::Win32::System::SystemServices::{GUID_SLEEP_SUBGROUP, GUID_STANDBY_TIMEOUT, GUID_VIDEO_POWERDOWN_TIMEOUT, GUID_VIDEO_SUBGROUP};
 use windows::Win32::System::IO::DeviceIoControl;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,6 +105,119 @@ pub fn plans() -> Vec<Plan> {
 }
 fn set_plan(id: u128) {
     let _ = unsafe { PowerSetActiveScheme(None, Some(&GUID::from_u128(id))) };
+}
+
+/// What Windows does by itself after a while without input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    Screen,
+    Sleep,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Mains,
+    Battery,
+}
+/// One of these waits, in seconds. 0: never.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wait {
+    pub rest: Rest,
+    pub source: Source,
+    pub secs: u32,
+    /// Whether it can be changed: a company can fix it.
+    pub free: bool,
+}
+/// The waits to choose from, with the one in use among them.
+pub fn waits(now: u32) -> Vec<u32> {
+    let mut v: Vec<u32> = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 120, 180, 300].map(|m| m * 60).into();
+    if now > 0 && !v.contains(&now) {
+        v.push(now);
+        v.sort();
+    }
+    v.push(0);
+    v
+}
+/// The plan in use, so that tests need not touch it.
+trait Scheme {
+    fn read(&self, rest: Rest, source: Source) -> Option<u32>;
+    fn write(&mut self, rest: Rest, source: Source, secs: u32) -> bool;
+    fn free(&self, rest: Rest, source: Source) -> bool;
+    /// Windows only looks at the numbers of a plan when that plan is chosen.
+    fn apply(&mut self) -> bool;
+}
+struct Active(GUID);
+impl Active {
+    fn now() -> Option<Active> {
+        unsafe {
+            let mut p = std::ptr::null_mut();
+            PowerGetActiveScheme(None, &mut p).ok().ok()?;
+            let g = *p.as_ref()?;
+            let _ = LocalFree(Some(HLOCAL(p as _)));
+            Some(Active(g))
+        }
+    }
+}
+fn names(r: Rest) -> (GUID, GUID) {
+    match r {
+        Rest::Screen => (GUID_VIDEO_SUBGROUP, GUID_VIDEO_POWERDOWN_TIMEOUT),
+        Rest::Sleep => (GUID_SLEEP_SUBGROUP, GUID_STANDBY_TIMEOUT),
+    }
+}
+impl Scheme for Active {
+    fn read(&self, rest: Rest, source: Source) -> Option<u32> {
+        let (group, id) = names(rest);
+        let mut v = 0;
+        let code = unsafe {
+            match source {
+                Source::Mains => PowerReadACValueIndex(None, Some(&self.0), Some(&group), Some(&id), &mut v).0,
+                Source::Battery => PowerReadDCValueIndex(None, Some(&self.0), Some(&group), Some(&id), &mut v),
+            }
+        };
+        (code == 0).then_some(v)
+    }
+    fn write(&mut self, rest: Rest, source: Source, secs: u32) -> bool {
+        let (group, id) = names(rest);
+        0 == unsafe {
+            match source {
+                Source::Mains => PowerWriteACValueIndex(None, &self.0, Some(&group), Some(&id), secs).0,
+                Source::Battery => PowerWriteDCValueIndex(None, &self.0, Some(&group), Some(&id), secs),
+            }
+        }
+    }
+    fn free(&self, rest: Rest, source: Source) -> bool {
+        let what = if source == Source::Mains { ACCESS_AC_POWER_SETTING_INDEX } else { ACCESS_DC_POWER_SETTING_INDEX };
+        unsafe { PowerSettingAccessCheck(what, Some(&names(rest).1)).is_ok() }
+    }
+    fn apply(&mut self) -> bool {
+        unsafe { PowerSetActiveScheme(None, Some(&self.0)).is_ok() }
+    }
+}
+fn resting(s: &impl Scheme, battery: bool, sleeps: bool) -> Vec<Wait> {
+    let all = [(Rest::Screen, Source::Mains), (Rest::Screen, Source::Battery), (Rest::Sleep, Source::Mains), (Rest::Sleep, Source::Battery)];
+    let real = all.into_iter().filter(|(r, s)| (battery || *s == Source::Mains) && (sleeps || *r == Rest::Screen));
+    real.filter_map(|(rest, source)| Some(Wait { rest, source, secs: s.read(rest, source)?, free: s.free(rest, source) })).collect()
+}
+fn put(s: &mut impl Scheme, rest: Rest, source: Source, secs: u32) -> bool {
+    let Some(old) = s.read(rest, source) else { return false };
+    if old == secs {
+        return true;
+    }
+    if s.write(rest, source, secs) && s.apply() {
+        return true;
+    }
+    // Not to find it changed after the next start.
+    s.write(rest, source, old);
+    false
+}
+/// When the screen goes off and the computer goes to sleep with the plan in use. Not on the thread of the interface.
+pub fn rests() -> Vec<Wait> {
+    let mut can = SYSTEM_POWER_CAPABILITIES::default();
+    let known = unsafe { GetPwrCapabilities(&mut can) };
+    let sleeps = !known || can.SystemS1 || can.SystemS2 || can.SystemS3 || can.AoAc;
+    Active::now().map(|s| resting(&s, battery().is_some(), sleeps)).unwrap_or_default()
+}
+pub fn rest_after(rest: Rest, source: Source, secs: u32) -> bool {
+    Active::now().is_some_and(|mut s| put(&mut s, rest, source, secs))
 }
 
 fn restore_game(previous: &mut Option<Mode>) {
@@ -431,6 +545,61 @@ mod tests {
     use super::*;
     fn screen(id: isize, name: &str, primary: bool) -> crate::util::Monitor {
         crate::util::Monitor { id, name: name.into(), x: 0, y: 0, w: 1920, h: 1200, scale: 1.0, primary }
+    }
+    /// A plan that only exists here.
+    #[derive(Default)]
+    struct Made {
+        secs: Vec<(Rest, Source, u32)>,
+        refuses: bool,
+        applied: usize,
+    }
+    impl Scheme for Made {
+        fn read(&self, rest: Rest, source: Source) -> Option<u32> {
+            self.secs.iter().find(|v| (v.0, v.1) == (rest, source)).map(|v| v.2)
+        }
+        fn write(&mut self, rest: Rest, source: Source, secs: u32) -> bool {
+            self.secs.iter_mut().filter(|v| (v.0, v.1) == (rest, source)).for_each(|v| v.2 = secs);
+            true
+        }
+        fn free(&self, rest: Rest, _: Source) -> bool {
+            rest == Rest::Screen
+        }
+        fn apply(&mut self) -> bool {
+            self.applied += 1;
+            !self.refuses
+        }
+    }
+    fn made() -> Made {
+        Made { secs: vec![(Rest::Screen, Source::Mains, 600), (Rest::Screen, Source::Battery, 180), (Rest::Sleep, Source::Mains, 0), (Rest::Sleep, Source::Battery, 900)], ..Default::default() }
+    }
+    #[test]
+    fn a_wait_changes_alone_and_takes_effect() {
+        let mut s = made();
+        assert!(put(&mut s, Rest::Screen, Source::Mains, 300));
+        assert_eq!((s.secs[0].2, s.secs[1].2, s.secs[3].2, s.applied), (300, 180, 900, 1));
+        assert!(put(&mut s, Rest::Screen, Source::Mains, 300) && s.applied == 1, "nothing to do");
+        s.refuses = true;
+        assert!(!put(&mut s, Rest::Sleep, Source::Battery, 60));
+        assert_eq!(s.secs[3].2, 900, "a refusal leaves everything as it was");
+        s.secs.clear();
+        assert!(!put(&mut s, Rest::Sleep, Source::Battery, 60));
+    }
+    /// Only reads.
+    #[test]
+    fn the_plan_of_this_computer_can_be_read() {
+        let all = rests();
+        println!("{all:?}");
+        assert!(all.iter().all(|w| waits(w.secs).contains(&w.secs)));
+    }
+    #[test]
+    fn only_waits_that_can_happen_are_listed() {
+        let s = made();
+        assert_eq!(resting(&s, true, true).len(), 4);
+        let plugged = resting(&s, false, true);
+        assert!(plugged.len() == 2 && plugged.iter().all(|w| w.source == Source::Mains) && plugged[0].free && !plugged[1].free);
+        assert_eq!(resting(&s, false, false).len(), 1);
+        assert_eq!(waits(0).last(), Some(&0));
+        assert!(!waits(600).contains(&601) && waits(601).windows(2).all(|w| w[0] < w[1] || w[1] == 0) && waits(601).contains(&601));
     }
     #[test]
     fn the_laptop_panel_need_not_be_the_main_screen() {

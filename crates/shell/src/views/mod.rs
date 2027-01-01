@@ -1,6 +1,8 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
 pub mod clips;
+mod control;
+pub mod emoji;
 pub mod home;
 pub mod menu;
 mod overview;
@@ -65,6 +67,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Start => tr("Start").into(),
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
+        What::Emoji => tr("Emojis and symbols").into(),
         What::Shot => tr("Screenshot").into(),
         What::Update => tr("New version").into(),
         What::Quick(_) => tr("Quick settings").into(),
@@ -75,6 +78,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Welcome(_) => smooth_core::APP.into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
+        What::Menu(Menu::Confirm(ask)) => ask.question().0,
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::Performance(i) if st.cfg.bar.members(*i).len() == 1 => settings::island_name(*i).into(),
@@ -113,6 +117,7 @@ pub fn topics(st: &State, w: &What) -> u32 {
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
+        What::Emoji => EDIT | VIEW,
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Update => UPDATE | VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
@@ -122,6 +127,13 @@ pub fn topics(st: &State, w: &What) -> u32 {
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
+        // `SOUND` also stands for the brightness.
+        What::Settings(Page::Sound | Page::Display) => VIEW | SOUND | ICONS,
+        What::Settings(Page::Power) => VIEW | POWER,
+        What::Settings(Page::Time) => VIEW | EDIT | CLOCK,
+        What::Settings(Page::Wallpaper) => VIEW | WALL | ICONS,
+        What::Settings(Page::Apps) => VIEW | EDIT | ICONS,
+        What::Settings(Page::Network | Page::Bluetooth) => VIEW | NET | EDIT,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
@@ -136,6 +148,7 @@ pub enum Key {
     Toast(Option<(u32, String, String)>),
     Home(Tab),
     Clips(smooth_core::stash::Sort),
+    Emoji(smooth_core::emoji::Shelf),
     Start(bool),
     Update(std::mem::Discriminant<Stage>),
     Settings(Page),
@@ -156,7 +169,7 @@ pub enum Change {
 pub fn change(old: &Key, new: &Key) -> Change {
     if old == new {
         Change::InPlace
-    } else if matches!((old, new), (Key::Home(_), Key::Home(_)) | (Key::Clips(_), Key::Clips(_)) | (Key::Settings(_), Key::Settings(_))) {
+    } else if matches!((old, new), (Key::Home(_), Key::Home(_)) | (Key::Clips(_), Key::Clips(_)) | (Key::Emoji(_), Key::Emoji(_)) | (Key::Settings(_), Key::Settings(_))) {
         Change::Content
     } else {
         Change::Page
@@ -174,6 +187,7 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Toast => Key::Toast(st.toast.as_ref().map(|t| (t.note.id, t.note.title.clone(), t.note.body.clone()))),
         What::Home => Key::Home(st.tab),
         What::Clips => Key::Clips(st.sort),
+        What::Emoji => Key::Emoji(st.emoji.as_ref().map_or(Default::default(), |e| e.shelf)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => Key::Start(st.draft(Field::Search).is_empty()),
         What::Update => Key::Update(std::mem::discriminant(&st.update.stage)),
@@ -191,6 +205,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
+        What::Emoji => emoji::size(ctx),
         What::Shot => clips::shot_size(st),
         What::Update => update::size(st, sh, ctx),
         What::Switcher => switcher::size(st, ctx),
@@ -234,6 +249,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
+        What::Emoji => emoji::draw(ui),
         What::Shot => clips::shot(ui),
         What::Update => update::draw(ui),
         What::Switcher => switcher::draw(ui),
@@ -259,6 +275,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Home => home::body(ui),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),
+        What::Emoji => emoji::body(ui),
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),

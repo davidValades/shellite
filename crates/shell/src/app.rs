@@ -54,6 +54,8 @@ pub enum Tick {
     Passing,
     /// Put what was chosen where the user was writing.
     Paste,
+    /// Type the emoji that was chosen there.
+    Write,
     /// The picture of a screenshot reaches the pill.
     Land,
     /// What is being dragged hangs straight again.
@@ -86,6 +88,8 @@ pub enum Tick {
     Save,
     Restyle,
     Display,
+    /// A second less to confirm a change of the screens.
+    Trial,
     Trim,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
@@ -116,6 +120,7 @@ pub struct Unsaved {
     pub stash: bool,
     pub screen: bool,
     pub places: bool,
+    pub emoji: Option<smooth_core::emoji::Memory>,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -241,6 +246,8 @@ pub struct App {
     hidden_apps: HashMap<(isize, u32), String>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
+    /// Emojis on their way to a window.
+    pub writing: Option<crate::emoji::Writing>,
     pub flight: Option<crate::clips::Flight>,
     pub shots: smooth_core::stash::ShotOffers,
     /// What Windows shows the volume in, and whether the pill does it instead.
@@ -254,6 +261,8 @@ pub struct App {
     failures: u32,
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
+    /// The same, with it at the top.
+    pub reveal_top: bool,
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
@@ -270,6 +279,12 @@ pub fn file(name: &str) -> PathBuf {
 
 fn power_source_changed(before: Option<power::Battery>, after: Option<power::Battery>) -> bool {
     before.map(|b| (b.plugged, b.saver)) != after.map(|b| (b.plugged, b.saver))
+}
+
+/// What is said about a new network.
+pub fn network_words(j: &net::Joined) -> (String, &'static str) {
+    let body = if j.public { tr("Public: other devices cannot see this PC") } else { tr("Private: other devices can see this PC") };
+    (tr("New network: {}").replace("{}", &j.name), body)
 }
 
 impl App {
@@ -360,6 +375,7 @@ impl App {
             switch_all: vec![],
             hidden_apps: HashMap::new(),
             pasting: None,
+            writing: None,
             flight: None,
             shots: Default::default(),
             bubble: Default::default(),
@@ -368,6 +384,7 @@ impl App {
             fx: crate::effects::Effects::new(),
             failures: 0,
             reveal: false,
+            reveal_top: false,
             apps_at: None,
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
@@ -513,6 +530,10 @@ impl App {
         self.timers.iter().map(|t| t.1).chain(next).min()
     }
 
+    #[cfg(test)]
+    pub fn settle_now(&mut self) {
+        self.settle();
+    }
     fn refresh(&mut self, dirty: u32) {
         if dirty & topic::ICONS != 0 {
             self.cancel(Tick::Icons);
@@ -540,11 +561,12 @@ impl App {
         }
         let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
         self.take_off();
-        if std::mem::take(&mut self.reveal) {
+        let top = std::mem::take(&mut self.reveal_top);
+        if std::mem::take(&mut self.reveal) || top {
             if let Some((n, slot)) = self.front() {
                 let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
                     let what = s.what.clone();
-                    s.page.reveal(cx, &what)
+                    s.page.reveal(cx, &what, top)
                 });
             }
         }
@@ -716,6 +738,7 @@ impl App {
                 }
             }
             Tick::Paste => self.go_on_pasting(),
+            Tick::Write => self.go_on_writing(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
             Tick::Lasso => self.lasso = None,
@@ -816,8 +839,8 @@ impl App {
             }
             Tick::Rescan => {
                 let cmd = match self.panel() {
-                    Some(What::Quick(Quick::Wifi)) => net::Cmd::Scan,
-                    Some(What::Quick(Quick::Bluetooth)) => net::Cmd::Devices,
+                    Some(What::Quick(Quick::Wifi) | What::Settings(Page::Network)) => net::Cmd::Scan,
+                    Some(What::Quick(Quick::Bluetooth) | What::Settings(Page::Bluetooth)) => net::Cmd::Devices,
                     _ => return,
                 };
                 let _ = self.to.net.send(cmd);
@@ -875,6 +898,7 @@ impl App {
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Display => self.rebuild(),
+            Tick::Trial => self.trial_goes_on(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
@@ -922,6 +946,7 @@ impl App {
                 }
             }
             Ev::Shell(code, h) => self.shell(code, h),
+            Ev::Elsewhere => self.clicked_elsewhere(),
             Ev::Clipboard => {
                 if self.st.cfg.feeds.clipboard {
                     let _ = self.to.clips.send(());
@@ -1096,6 +1121,7 @@ impl App {
         if self.screens.iter().any(|s| s.input == h) || h == 0 {
             return;
         }
+        self.emoji_left(h);
         if self.st.active != h {
             self.screen_time();
             self.st.active = h;
@@ -1132,6 +1158,7 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::Layout((language, name)) => self.say(&name, &language),
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
@@ -1161,7 +1188,7 @@ impl App {
             }
             Msg::Sound(s) => {
                 // While a slider is being dragged it knows better.
-                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
+                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::Input | Slide::App(_), ..));
                 if !mine && st.sound != s {
                     let turned = st.sound.device == s.device && (st.sound.volume, st.sound.muted) != (s.volume, s.muted);
                     st.sound = s;
@@ -1173,10 +1200,19 @@ impl App {
             }
             Msg::Net(n) => {
                 if st.net != n {
+                    let joined = n.joined.clone().filter(|_| st.net.joined != n.joined);
                     st.net = n;
                     self.dirty |= topic::NET;
+                    if let Some(j) = joined {
+                        self.new_network(j);
+                    }
+                    // Addresses follow the connection.
+                    if self.panel() == Some(&What::Settings(Page::Network)) {
+                        self.read_control(Page::Network);
+                    }
                 }
             }
+            Msg::Control(p, a) => self.control_answer(p, a),
             Msg::Screens(v) => {
                 if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
                     st.screens = v;
@@ -1187,6 +1223,10 @@ impl App {
                 if (st.mode, &st.plans) != (mode, &plans) {
                     (st.mode, st.plans) = (mode, plans);
                     self.dirty |= topic::POWER;
+                    // Every plan has its own times.
+                    if self.panel() == Some(&What::Settings(Page::Power)) {
+                        self.read_control(Page::Power);
+                    }
                 }
             }
             Msg::InUse(v) => {
@@ -1195,7 +1235,7 @@ impl App {
             }
             Msg::Usb(e) => self.usb(e),
             Msg::Notes(e) => self.notes(e),
-            Msg::Answered(id, taken, written) => self.answered(id, taken, written),
+            Msg::Answered(id, heard, written) => self.answered(id, heard, written.as_deref()),
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
@@ -1351,6 +1391,13 @@ impl App {
                     self.say(tr("That did not work"), &format!("PawnIO · {e}"))
                 }
             }
+            Msg::WindowsSearch(r) => {
+                self.st.search_off = smooth_platform::search_policy::off();
+                self.dirty |= topic::VIEW;
+                if let Err(e) = r {
+                    self.say(tr("That did not work"), &format!("Shellite · {e}"));
+                }
+            }
             Msg::Desktop(r) => {
                 self.st.desktop = crate::entry::enabled();
                 self.dirty |= topic::VIEW;
@@ -1390,6 +1437,9 @@ impl App {
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
+                if self.panel() == Some(&What::Settings(Page::Apps)) {
+                    self.read_control(Page::Apps);
+                }
             }
             Msg::AppsChanged => {
                 self.apps_changed(1200);
@@ -1417,6 +1467,9 @@ impl App {
                 // Its shortcut may go a moment later, so rescan once it has settled.
                 self.apps_changed(2000);
                 self.say(&tr("{} is uninstalled").replace("{}", &name), "");
+                if self.panel() == Some(&What::Settings(Page::Apps)) {
+                    self.read_control(Page::Apps);
+                }
             }
             Msg::Pins(v) => {
                 st.taskbar_pins = v.iter().map(|p| p.id.clone()).collect();
@@ -1671,9 +1724,16 @@ impl App {
             for s in &mut self.screens {
                 s.check_strip(&self.st);
             }
+            if self.panel() == Some(&What::Settings(Page::Display)) {
+                self.read_control(Page::Display);
+            }
             return;
         }
         self.start_over();
+        // The question whether to keep the change went with everything else.
+        if self.st.trial.is_some() && !self.screens.is_empty() {
+            self.open(What::Settings(Page::Display), None, None);
+        }
     }
     pub fn start_over(&mut self) {
         // A monitor change discards the sheet and its input window together.
@@ -1682,6 +1742,9 @@ impl App {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
         self.st.account_move = None;
+        // The panel that was looking is gone.
+        let _ = self.to.audio.send(audio::Cmd::Watch(false));
+        self.st.control = Default::default();
         self.gfx.recover();
         if self.build().is_ok() {
             if self.failed >= GIVE_BACK {
@@ -1726,7 +1789,9 @@ impl App {
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
         // The list of Windows does the job when ours has nothing to show.
-        let clips = g.clips_key && self.st.cfg.feeds.clipboard;
+        // Without Explorer nobody else answers, and ours says where to switch it on.
+        let clips = g.clips_key && (self.st.cfg.feeds.clipboard || desktop::alone());
+        keys::EMOJI.store(on && desktop::alone(), Relaxed);
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
         if win_only || alt_tab || on && (desktop::alone() || g.win_key || g.media_keys || clips) {
@@ -2251,6 +2316,7 @@ impl App {
         }
         if fresh {
             self.clear_programs();
+            self.end_emoji();
         }
         let was = std::mem::take(&mut self.soft);
         if what != What::Settings(Page::Bar) {
@@ -2274,6 +2340,9 @@ impl App {
         }
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.
+        if what == What::Emoji {
+            return self.aim_emoji(monitor);
+        }
         let switcher = what == What::Switcher;
         if !self.run.hands_off && (!switcher || self.st.overview.is_some() || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
@@ -2297,6 +2366,7 @@ impl App {
             self.clear_switch();
         }
         self.clear_programs();
+        self.end_emoji();
         self.clear_metric_preview();
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
@@ -2306,8 +2376,9 @@ impl App {
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
         self.st.mixer = false;
-        let watch = matches!(w, What::Quick(Quick::Sound));
+        let watch = matches!(w, What::Quick(Quick::Sound) | What::Settings(Page::Sound));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
+        self.st.control = Default::default();
         match w {
             What::Start => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
@@ -2319,6 +2390,7 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
+            What::Emoji => self.open_emoji(),
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
@@ -2351,6 +2423,22 @@ impl App {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
+            What::Settings(p) if Page::WINDOWS.contains(p) => {
+                self.forget_password();
+                if *p == Page::Display {
+                    let _ = self.to.light.send(power::Cmd::Refresh);
+                }
+                for f in [Field::Programs, Field::Zone] {
+                    self.st.drafts.remove(&f);
+                }
+                if *p == Page::Wallpaper {
+                    jobs::wallpapers(&self.link);
+                }
+                if *p == Page::Power {
+                    let _ = self.to.power.send(power::Pick::Refresh);
+                }
+                self.read_control(*p);
+            }
             What::Settings(_) => {
                 self.st.pawn_installed = smooth_platform::pawnio::installed();
                 self.st.service_installed = smooth_platform::thermal_service::installed();
@@ -2360,6 +2448,7 @@ impl App {
                 }
                 self.st.autostart = crate::install::autostart();
                 self.st.desktop = crate::entry::enabled();
+                self.st.search_off = smooth_platform::search_policy::off();
                 self.st.claude_ready = crate::install::claude_ready();
             }
             _ => {}
@@ -2387,6 +2476,7 @@ impl App {
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
         self.clear_programs();
+        self.end_emoji();
         if p.what == What::Switcher {
             self.clear_switch();
         }
@@ -2397,6 +2487,7 @@ impl App {
             self.set(|c| c.general.welcomed = true);
         }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
+        self.st.control = Default::default();
         self.focus = None;
         self.soft = false;
         self.switch_cursor = None;
@@ -2508,6 +2599,17 @@ impl App {
         if self.st.cfg.alerts.in_pill && !self.quiet() {
             self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
             self.dirty |= topic::NOTES;
+        }
+    }
+    /// Explorer would ask whether others may see this computer. Changing that takes an administrator, so the way there has to do.
+    fn new_network(&mut self, j: net::Joined) {
+        if self.quiet() {
+            return;
+        }
+        let (title, body) = network_words(&j);
+        self.say(&title, body);
+        if let Some(t) = &mut self.st.toast {
+            t.to = To::Network;
         }
     }
     /// A message of our own.
@@ -2887,6 +2989,9 @@ impl App {
         if u.places {
             ok &= store::save(&file("places.json"), &self.fx.places).is_ok();
         }
+        if let Some(m) = &u.emoji {
+            ok &= store::save(&file("emoji.json"), m).is_ok();
+        }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
             self.unsaved = u;
@@ -2899,6 +3004,10 @@ impl App {
     }
     fn leave(&mut self) {
         self.end_effects();
+        // Nobody is left to confirm it.
+        if let Some(t) = self.st.trial.take() {
+            t.give_up(Duration::from_secs(3));
+        }
         if self.st.cfg.games.boost || self.st.boosting {
             let (tx, rx) = std::sync::mpsc::channel();
             let _ = self.to.power.send(power::Pick::Finish(tx));
@@ -2922,6 +3031,10 @@ impl App {
 
     pub fn link_host(&self) -> isize {
         self.host
+    }
+    /// A panel is about to take the keyboard from this window.
+    pub fn take_keyboard(&mut self, from: isize) {
+        self.before = from;
     }
     /// Whose keyboard it was before a panel took it, or 0.
     pub fn before(&self) -> isize {

@@ -33,6 +33,11 @@ const PAGES: &[(&str, &str, char)] = &[
     ("About this PC", "ms-settings:about", g::INFO),
 ];
 
+/// Our own page if there is one, or that of Windows.
+pub fn settings(url: &str) -> Act {
+    Page::of(url).map_or_else(|| Act::Url(url.into()), |p| Act::Open(What::Settings(p)))
+}
+
 fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, score: i32) -> Hit {
     Hit { title: title.into(), sub: sub.into(), icon, act, kind, more: vec![], score }
 }
@@ -75,7 +80,7 @@ pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
         Remove::No => vec![],
         // Steam asks by itself, and the list of Windows has a button of its own.
         Remove::Steam(_) => vec![(g::DELETE, tr("Uninstall…"), Act::Uninstall(id.into()))],
-        Remove::List => vec![(g::DELETE, tr("Uninstall…"), Act::Url("ms-settings:appsfeatures".into()))],
+        Remove::List => vec![(g::DELETE, tr("Uninstall…"), Act::Open(What::Settings(Page::Apps)))],
         Remove::Package(_) | Remove::Entry(_) => vec![(g::DELETE, tr("Uninstall…"), Act::Open(What::Menu(Menu::Uninstall(id.into()))))],
     };
     [run, v, gone]
@@ -119,7 +124,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 14] = [
+    let commands: [(&'static str, char, Act); 15] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -130,6 +135,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Quick settings", g::SETTINGS, Act::Open(What::Quick(Quick::Main))),
         ("Screenshot", g::PICTURE, Act::Url("ms-screenclip:".into())),
         ("Clipboard", g::STASH, Act::Open(What::Clips)),
+        ("Emojis and symbols", g::EMOJI, Act::Open(What::Emoji)),
         ("Colour picker", g::PICKER, Act::ColorPicker),
         ("Task Manager", g::SPEED, Act::TaskManager),
         ("Safely remove", g::USB, Act::Open(What::Quick(Quick::Drives))),
@@ -145,7 +151,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     }
     for (name, url, glyph) in PAGES {
         if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
-            v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));
+            v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), settings(url), s - 45));
         }
     }
     for w in &st.wins {
@@ -200,6 +206,18 @@ mod tests {
         assert_eq!(first("shut"), "Shut down");
         assert_eq!(first("how tall is the eiffel tower"), "how tall is the eiffel tower");
         assert!(results(&st, "  ").is_empty());
+    }
+    #[test]
+    fn pages_of_our_own_come_before_those_of_windows() {
+        let st = state();
+        let opens = |q: &str, p: Page| results(&st, q).iter().any(|h| matches!(&h.act, Act::Open(What::Settings(x)) if *x == p));
+        for p in Page::WINDOWS {
+            let (name, ..) = PAGES.iter().find(|x| Some(x.1) == p.url()).expect("every page can be found");
+            assert!(opens(name, p), "{name}");
+        }
+        assert!(opens("Wi-Fi", Page::Network));
+        // The rest still leads to Windows.
+        assert!(results(&st, "Printers").iter().any(|h| matches!(&h.act, Act::Url(u) if u == "ms-settings:printers")));
     }
     #[test]
     fn pinning_from_the_results_can_be_taken_back() {

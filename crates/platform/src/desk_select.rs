@@ -72,7 +72,7 @@ struct Drag {
     shift: bool,
     icons: Vec<Icon>,
     moved: bool,
-    /// Icons have been moved since their places were read.
+    /// Icons have come or been moved since their places were read.
     stale: bool,
 }
 thread_local! {
@@ -113,6 +113,9 @@ unsafe fn set(list: HWND, n: usize, on: bool) {
     let i = LVITEMW { stateMask: LVIS_SELECTED, state: if on { LVIS_SELECTED } else { Default::default() }, ..Default::default() };
     unsafe { SendMessageW(list, LVM_SETITEMSTATE, Some(WPARAM(n)), Some(LPARAM(&raw const i as isize))) };
 }
+unsafe fn is_set(list: HWND, n: usize) -> bool {
+    unsafe { SendMessageW(list, LVM_GETITEMSTATE, Some(WPARAM(n)), Some(LPARAM(LVIS_SELECTED.0 as isize))) }.0 != 0
+}
 unsafe fn parts(list: HWND, n: usize) -> [RECT; 2] {
     [LVIR_ICON, LVIR_LABEL].map(|which| {
         let mut r = RECT { left: which as i32, ..Default::default() };
@@ -134,7 +137,7 @@ unsafe fn start(list: HWND) {
         let n = SendMessageW(list, LVM_GETITEMCOUNT, None, None).0.max(0) as usize;
         let icons = (0..n)
             .map(|i| {
-                let before = SendMessageW(list, LVM_GETITEMSTATE, Some(WPARAM(i)), Some(LPARAM(LVIS_SELECTED.0 as isize))).0 != 0;
+                let before = is_set(list, i);
                 Icon { parts: parts(list, i), before, now: before }
             })
             .collect();
@@ -153,10 +156,10 @@ unsafe fn follow(list: HWND, to: POINT) {
         let _ = GetClientRect(list, &mut r);
         let to = POINT { x: to.x.clamp(r.left, (r.right - 1).max(r.left)), y: to.y.clamp(r.top, (r.bottom - 1).max(r.top)) };
         if let Some(n) = DRAG.with_borrow_mut(|d| d.as_mut().and_then(|d| std::mem::take(&mut d.stale).then_some(d.icons.len()))) {
-            let now: Vec<_> = (0..n).map(|n| parts(list, n)).collect();
+            let now: Vec<_> = (0..n).map(|n| (parts(list, n), is_set(list, n))).collect();
             DRAG.with_borrow_mut(|d| {
-                for (i, parts) in d.iter_mut().flat_map(|d| &mut d.icons).zip(now) {
-                    i.parts = parts;
+                for (i, now) in d.iter_mut().flat_map(|d| &mut d.icons).zip(now) {
+                    (i.parts, i.now) = now;
                 }
             });
         }
@@ -241,8 +244,22 @@ pub(crate) unsafe fn message(list: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option
             WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => {
                 finish(list, false);
             }
-            // Icons come and go by themselves. Then the numbers are no longer right.
-            LVM_INSERTITEMW | LVM_DELETEITEM | LVM_DELETEALLITEMS | WM_CAPTURECHANGED | WM_CANCELMODE => {
+            // Icons come and go by themselves. Those behind them get other numbers.
+            LVM_INSERTITEMW | LVM_DELETEITEM | LVM_DELETEALLITEMS => {
+                let r = DefSubclassProc(list, m, w, l);
+                DRAG.with_borrow_mut(|d| {
+                    let Some(d) = d else { return };
+                    match m {
+                        LVM_INSERTITEMW if r.0 >= 0 => d.icons.insert((r.0 as usize).min(d.icons.len()), Icon { parts: Default::default(), before: false, now: false }),
+                        LVM_DELETEITEM if r.0 != 0 && w.0 < d.icons.len() => drop(d.icons.remove(w.0)),
+                        LVM_DELETEALLITEMS if r.0 != 0 => d.icons.clear(),
+                        _ => {}
+                    }
+                    d.stale = true;
+                });
+                return Some(r);
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
                 finish(list, true);
                 return None;
             }
@@ -300,6 +317,7 @@ mod tests {
             let desk = CreateDesktopW(&HSTRING::from(format!("ShelliteSelect-{}", std::process::id())), None, None, Default::default(), GENERIC_ALL.0, None).unwrap();
             SetThreadDesktop(desk).unwrap();
             assert!(GetShellWindow().is_invalid());
+            crate::away::newer_controls();
             let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
             let root = CreateWindowExW(Default::default(), w!("STATIC"), None, WS_POPUP | WS_VISIBLE, 40, 30, 800, 600, None, None, None, None).unwrap();
             let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE(LVS_ICON);
@@ -411,11 +429,45 @@ mod tests {
             place(0, 100);
             to(WM_LBUTTONUP, 201, 300);
             assert_eq!(chosen(), [true, false, false]);
-            // An icon that goes ends it, and nothing stays on screen.
-            drag(false, true);
+            // Icons come and go meanwhile, in the middle of the others, and it goes on.
+            let insert = |n: i32, x: i32| {
+                let i = LVITEMW { mask: LVIF_TEXT, iItem: n, pszText: PWSTR(w!("new").as_ptr().cast_mut()), ..Default::default() };
+                assert_eq!(SendMessageW(list, LVM_INSERTITEMW, None, Some(LPARAM(&raw const i as isize))).0, n as isize);
+                place(n as usize, x);
+            };
+            let all = || {
+                (0..SendMessageW(list, LVM_GETITEMCOUNT, None, None).0 as usize)
+                    .map(|n| SendMessageW(list, LVM_GETITEMSTATE, Some(WPARAM(n)), Some(LPARAM(LVIS_SELECTED.0 as isize))).0 != 0)
+                    .collect::<Vec<_>>()
+            };
+            [100, 300, 500].into_iter().enumerate().for_each(|(n, x)| place(n, x));
+            (0..3).for_each(|n| set(list, n, n == 2));
+            drag(true, false);
+            to(WM_MOUSEMOVE, 200, 300);
+            assert_eq!(all(), [true, false, true]);
+            insert(1, 100);
+            assert!(now().is_some() && GetCapture() == list, "a new icon ends it");
+            to(WM_MOUSEMOVE, 201, 300);
+            assert_eq!(all(), [true, true, false, true]);
+            SendMessageW(list, LVM_DELETEITEM, Some(WPARAM(0)), None);
+            assert!(now().is_some() && GetCapture() == list, "an icon that goes ends it");
+            to(WM_MOUSEMOVE, 400, 300);
+            assert_eq!(all(), [true, true, true]);
+            // Somebody else has changed one of them. It is still chosen by where it is.
+            set(list, 1, false);
+            place(1, 300);
+            to(WM_MOUSEMOVE, 401, 300);
+            assert_eq!(all(), [true, true, true]);
+            SendMessageW(list, WM_KEYDOWN, Some(WPARAM(VK_ESCAPE.0 as usize)), None);
+            assert_eq!((all(), now()), (vec![false, false, true], None), "each as it was");
+            // All of them go, and one is there again.
+            drag(false, false);
             to(WM_MOUSEMOVE, 420, 300);
-            SendMessageW(list, LVM_DELETEITEM, Some(WPARAM(2)), None);
-            assert!(now().is_none() && DRAG.with_borrow(Option::is_none));
+            SendMessageW(list, LVM_DELETEALLITEMS, None, None);
+            insert(0, 100);
+            to(WM_LBUTTONUP, 200, 300);
+            assert_eq!((all(), now()), (vec![true], None));
+            assert!(GetCapture() != list && DRAG.with_borrow(Option::is_none));
             *TELL.lock().unwrap() = None;
             let _ = DestroyWindow(root);
         })

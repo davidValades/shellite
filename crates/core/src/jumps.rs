@@ -4,6 +4,8 @@
 //! stream called `DestList`), the other comes from the program (categories and tasks). Neither is documented by Microsoft.
 //! Everything here accepts any bytes without panicking.
 
+use std::collections::HashMap;
+
 /// The most that is shown of the documents, like in Windows. Pins and tasks count on their own.
 pub const DOCUMENTS: usize = 10;
 
@@ -24,6 +26,8 @@ pub fn file_name(id: &str) -> String {
 pub struct Entry {
     /// The stream that holds its shortcut.
     pub stream: String,
+    /// What it leads to, in the words of Windows. Only good for telling entries apart.
+    pub path: String,
     /// Its place among the pinned ones.
     pub pin: Option<u32>,
     /// When it was used last, in the units of Windows.
@@ -50,6 +54,10 @@ impl<'a> Bytes<'a> {
     }
 }
 
+fn utf16(b: &[u8]) -> String {
+    String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())
+}
+
 /// The documents of a `DestList` stream, in the order they are in. What cannot be read ends the list.
 pub fn documents(list: &[u8]) -> Vec<Entry> {
     let mut b = Bytes(list);
@@ -67,12 +75,96 @@ pub fn documents(list: &[u8]) -> Vec<Entry> {
         let pin = b.u32()? as i32;
         // Windows 10 made the entries longer, at both ends of the path.
         b.take(if version > 1 { 16 } else { 0 })?;
-        let path = b.u16()? as usize * 2;
-        b.take(path + if version > 1 { 4 } else { 0 })?;
-        Some(Entry { stream: format!("{number:x}"), pin: u32::try_from(pin).ok(), used, count: if count.is_finite() { count } else { 0.0 } })
+        let n = b.u16()? as usize * 2;
+        let path = utf16(b.take(n)?);
+        b.take(if version > 1 { 4 } else { 0 })?;
+        Some(Entry { stream: format!("{number:x}"), path, pin: u32::try_from(pin).ok(), used, count: if count.is_finite() { count } else { 0.0 } })
     };
     while let Some(e) = one() {
         out.push(e);
+    }
+    out
+}
+
+/// Whether opening this file the usual way could run what is in it. Windows has a list of its own, without the languages that
+/// bring their own program along.
+pub fn runs(path: &str) -> bool {
+    const KINDS: [&str; 46] = [
+        "exe",
+        "com",
+        "scr",
+        "pif",
+        "cpl",
+        "msc",
+        "msi",
+        "msp",
+        "msix",
+        "appx",
+        "msixbundle",
+        "appxbundle",
+        "appinstaller",
+        "appref-ms",
+        "application",
+        "gadget",
+        "bat",
+        "cmd",
+        "ps1",
+        "psm1",
+        "psc1",
+        "vbs",
+        "vbe",
+        "vb",
+        "js",
+        "jse",
+        "ws",
+        "wsf",
+        "wsh",
+        "wsc",
+        "sct",
+        "hta",
+        "reg",
+        "inf",
+        "lnk",
+        "url",
+        "scf",
+        "jar",
+        "py",
+        "pyw",
+        "pyz",
+        "pl",
+        "rb",
+        "sh",
+        "ahk",
+        "au3",
+    ];
+    // Windows leaves out dots and spaces at the end of a name.
+    let name = path.rsplit(['\\', '/']).next().unwrap_or_default().trim_end_matches(['.', ' ']);
+    name.rsplit_once('.').is_some_and(|(_, kind)| KINDS.iter().any(|k| kind.eq_ignore_ascii_case(k)))
+}
+
+/// Which entries are gone from a list, or are no longer pinned. Where several lead to the same place, the one with the same
+/// stream is the same.
+pub fn lost<'a>(was: &'a [Entry], now: &[Entry]) -> Vec<&'a Entry> {
+    let mut left: HashMap<String, Vec<&Entry>> = HashMap::new();
+    for e in now {
+        left.entry(e.path.to_lowercase()).or_default().push(e);
+    }
+    let (mut out, mut moved) = (vec![], vec![]);
+    for e in was {
+        match left.get_mut(&e.path.to_lowercase()).and_then(|v| Some(v.swap_remove(v.iter().position(|n| n.stream == e.stream)?))) {
+            Some(n) if e.pin.is_some() && n.pin.is_none() => out.push(e),
+            Some(_) => {}
+            None => moved.push(e),
+        }
+    }
+    // Pins first, so that no other entry takes theirs.
+    moved.sort_by_key(|e| e.pin.is_none());
+    for e in moved {
+        let v = left.entry(e.path.to_lowercase()).or_default();
+        match v.iter().position(|n| n.pin.is_some() == e.pin.is_some()).or_else(|| v.iter().position(|n| n.pin.is_some())) {
+            Some(i) => drop(v.swap_remove(i)),
+            None => out.push(e),
+        }
     }
     out
 }
@@ -107,8 +199,7 @@ pub fn categories<T>(file: &[u8], mut object: impl FnMut([u8; 16], &[u8]) -> Opt
             let kind = b.u32()?;
             let name = if kind == 0 {
                 let n = b.u16()? as usize * 2;
-                let text: Vec<u16> = b.take(n)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-                String::from_utf16_lossy(&text)
+                utf16(b.take(n)?)
             } else {
                 String::new()
             };
@@ -253,7 +344,35 @@ mod tests {
         for version in [1, 3, 4, 6] {
             let d = documents(&dest_list(version));
             assert_eq!(d.iter().map(|e| (e.stream.as_str(), e.pin, e.used, e.count)).collect::<Vec<_>>(), [("1f", None, 20, 1.0), ("2", Some(0), 10, 5.0)]);
+            assert!(d.iter().all(|e| e.path == "C:x"));
         }
+    }
+
+    #[test]
+    fn programs_and_scripts_are_told_from_documents() {
+        for path in [r"C:\a\Setup.EXE", r"C:\a.txt\b.cmd", "x.ps1", r"C:\a\b.py", r"C:\a\letter.txt.vbs", r"C:\a\b.bat. ", "https://x/y.js"] {
+            assert!(runs(path), "{path}");
+        }
+        for path in ["", r"C:\a\letter.txt", r"C:\a.exe\letter", r"C:\a\exe", r"C:\a\b.exe.txt", r"C:\a\page.html", r"C:\a\b.json"] {
+            assert!(!runs(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn every_entry_that_is_gone_is_noticed() {
+        let list = |all: &[(&str, &str, Option<u32>)]| all.iter().map(|(s, p, pin)| Entry { stream: (*s).into(), path: (*p).into(), pin: *pin, used: 0, count: 0.0 }).collect::<Vec<_>>();
+        let was = list(&[("1", "a", None), ("2", "b", Some(0)), ("3", "c", Some(1)), ("4", "x", None), ("5", "x", Some(2))]);
+        let gone = |now: &[(&str, &str, Option<u32>)]| lost(&was, &list(now)).iter().map(|e| e.stream.clone()).collect::<Vec<_>>().join("");
+        // In another order, with other numbers and places, with something new, and one more pinned.
+        assert_eq!(gone(&[("9", "C", Some(0)), ("5", "x", Some(1)), ("4", "x", None), ("1", "A", Some(3)), ("7", "b", Some(2)), ("8", "new", None)]), "");
+        // One is gone, and another in its place does not hide that.
+        assert_eq!(gone(&[("2", "b", Some(0)), ("3", "c", Some(1)), ("4", "x", None), ("5", "x", Some(2)), ("6", "new", Some(3))]), "1");
+        // Still there, but not pinned.
+        assert_eq!(gone(&[("1", "a", None), ("2", "b", None), ("3", "c", Some(1)), ("4", "x", None), ("5", "x", Some(2))]), "2");
+        // Two that lead to the same place are two.
+        assert_eq!(gone(&[("1", "a", None), ("2", "b", Some(0)), ("3", "c", Some(1)), ("4", "x", None)]), "5");
+        assert_eq!(gone(&[("1", "a", None), ("2", "b", Some(0)), ("3", "c", Some(1)), ("7", "x", Some(2))]), "4");
+        assert_eq!(gone(&[]), "23514");
     }
 
     /// An object here is a length and that many bytes.
@@ -312,7 +431,7 @@ mod tests {
     }
 
     fn doc(pin: Option<u32>, used: u64, count: f32, x: u8) -> (Entry, u8) {
-        (Entry { stream: String::new(), pin, used, count }, x)
+        (Entry { stream: String::new(), path: String::new(), pin, used, count }, x)
     }
 
     #[test]
