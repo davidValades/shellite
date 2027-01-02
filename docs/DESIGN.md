@@ -623,6 +623,11 @@ The bar menu, Start search, the processor and memory panels and Shellite's Win+X
 `shellite --tasks`. This opens a separate, resizable window without taking over the desktop.
 Ctrl+Shift+Esc still reaches Windows Task Manager even if Shellite fails.
 
+The manager paints a single window at a low refresh rate. It requests WARP
+without parallel rendering workers to reduce private memory. If this fails,
+it uses the same device choices as the shell. Hiding or minimising the window
+trims graphics caches once, even if sampling was already paused.
+
 The manager has its own window icon (resource 2). The bar and switcher use a
 separate picture key for this window so the icon of `shellite.exe` stays intact.
 During an interactive resize Windows dispatches messages in a nested loop.
@@ -635,7 +640,10 @@ below each name. The arrow headings still sort the rates.
 Use `--render tasks out.png es compact` to see the smallest layout. Run
 `verify_tasks` with `--measure` after the executable path to compare previous
 builds. It checks four intermediate sizes per drag and reports process CPU
-during resizing and while paused on the private desktop.
+during resizing and while paused on the private desktop. Use `--memory` instead
+to compare private bytes and CPU time across the three tabs, minimisation and
+restore. Run it on both release builds in the same sitting. The timing checks
+use UI Automation, so they include polling and do not measure displayed frames.
 
 Overview groups processes by executable path when the program has a window on the current desktop.
 Closing an application requests a normal close from the windows in the confirmed snapshot. In Processes,

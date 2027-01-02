@@ -1,5 +1,5 @@
 //! Exercise only the standalone monitor on a private Win32 desktop, never switch desktops.
-//! cargo run --locked -p smooth-platform --example verify_tasks -- <shellite.exe>
+//! cargo run --locked -p smooth-platform --example verify_tasks -- <shellite.exe> [--measure | --memory]
 use std::{
     thread::sleep,
     time::{Duration, Instant},
@@ -50,7 +50,8 @@ fn main() {
         sleep(Duration::from_secs(60));
         return;
     }
-    let name = format!("ShelliteTasksTest-{}", std::process::id());
+    // A previous interrupted run can leave a directory behind when Windows reuses its PID.
+    let name = format!("ShelliteTasksTest-{:032x}", GUID::new().unwrap().to_u128());
     let home = std::env::temp_dir().join(&name);
     std::fs::create_dir(&home).unwrap();
     std::fs::write(home.join("config.toml"), "[general]\nlanguage = \"es\"\n").unwrap();
@@ -63,6 +64,7 @@ fn main() {
         let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desk.as_mut_ptr()), ..Default::default() };
         let mut command: Vec<_> = format!("\"{exe}\" --tasks\0").encode_utf16().collect();
         let mut pi = PROCESS_INFORMATION::default();
+        let launched = Instant::now();
         CreateProcessW(None, Some(PWSTR(command.as_mut_ptr())), None, None, false, Default::default(), None, None, &startup, &mut pi).unwrap();
         let child = Child(Owned::new(pi.hProcess));
         CloseHandle(pi.hThread).unwrap();
@@ -82,6 +84,39 @@ fn main() {
             button.Invoke().unwrap();
             sleep(Duration::from_millis(160));
         };
+        if std::env::args().nth(2).as_deref() == Some("--memory") {
+            use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+            let sample = |state: &str| {
+                sleep(Duration::from_secs(1));
+                let before = cpu(*child.0);
+                sleep(Duration::from_secs(3));
+                let mut counters = PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+                GetProcessMemoryInfo(*child.0, &mut counters as *mut _ as _, counters.cb).unwrap();
+                println!("{state} private_bytes={} CPU over 3 s: {:.2} ms", counters.PrivateUsage, (cpu(*child.0) - before) as f64 / 10000.);
+            };
+            find("Pausar");
+            println!("launch to accessible pause button: {} ms", launched.elapsed().as_millis());
+            sample("overview");
+            press("Procesos");
+            find("Búsqueda");
+            sample("processes");
+            press("Rendimiento");
+            sample("performance");
+            press("Minimizar");
+            wait("minimise", || IsIconic(h).as_bool().then_some(()));
+            sample("minimised");
+            let restored = Instant::now();
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+            wait("restore", || (!IsIconic(h).as_bool()).then_some(()));
+            let processes: IUIAutomationInvokePattern = find("Procesos").GetCurrentPatternAs(UIA_InvokePatternId).unwrap();
+            processes.Invoke().unwrap();
+            find("Búsqueda");
+            println!("restore and switch to searchable processes: {} ms", restored.elapsed().as_millis());
+            sample("restored");
+            PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+            assert_eq!(WaitForSingleObject(*child.0, 3000), WAIT_OBJECT_0);
+            return;
+        }
         let measure = std::env::args().nth(2).as_deref() == Some("--measure");
         // Keep Windows' sizing loop open while changing the bounds from this
         // private desktop. No global input or changes to the user's settings.
@@ -115,9 +150,11 @@ fn main() {
             }
             let mut updated = 0;
             let begin = cpu(*child.0);
+            let mut sizing_time = Duration::ZERO;
             for (w, b) in [(470, 450), (785, 560), (540, 420), (width, height)] {
                 let start = Instant::now();
                 SetWindowPos(h, None, 0, 0, w, b, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+                sizing_time += start.elapsed();
                 let mut now = RECT::default();
                 GetWindowRect(h, &mut now).unwrap();
                 if measure {
@@ -142,7 +179,7 @@ fn main() {
             }
             PostMessageW(Some(h), WM_LBUTTONUP, WPARAM(0), LPARAM(0)).unwrap();
             wait("end sizing loop", || (!sizing()).then_some(()));
-            println!("{updated}/4 layouts matched during sizing, CPU {:.2} ms", (cpu(*child.0) - begin) as f64 / 10000.);
+            println!("{updated}/4 layouts matched during sizing, CPU {:.2} ms, SetWindowPos {:.2} ms", (cpu(*child.0) - begin) as f64 / 10000., sizing_time.as_secs_f64() * 1000.);
         };
         if measure {
             sleep(Duration::from_secs(2));
