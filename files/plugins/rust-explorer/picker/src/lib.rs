@@ -256,10 +256,11 @@ unsafe fn run(window: &Window, folder: PathBuf, host: HWND, now: Question, mut u
     let mut history = Vec::<PathBuf>::new();
     let mut back = false;
     if window.loading.as_ref() != Some(&folder) && !load(vec![folder.clone()], Request::Browse) { return Choice::Windows; }
-    if !host.is_null() && (IsWindow(host) == 0 || SetTimer(h, 1, 150, None) == 0) { return Choice::Windows; }
+    if !host.is_null() && IsWindow(host) == 0 { return Choice::Windows; }
     let mut first = if pending { reader.first(std::time::Duration::from_millis(80)) } else { None };
     if !host.is_null() && pending && first.is_none() { return Choice::Windows; }
     let mut shown = false;
+    let mut first_hide_pending = !host.is_null();
     let mut settled = host.is_null();
     let mut insists = 0;
     let mut order_checks = 2;
@@ -306,7 +307,9 @@ unsafe fn run(window: &Window, folder: PathBuf, host: HWND, now: Question, mut u
             if !uncover(h) { return Choice::Windows; }
             if host.is_null() { winrust_common::fg::force(h); } else {
                 focus_if_active(h, host);
-                if !companion::hide(host) { return Choice::Windows; }
+                // The native dialog is already transparent. Let its first show finish while our list
+                // is usable. Hiding it mid-show can raise the owner before the dialog shows again.
+                if SetTimer(h, 1, 250, None) == 0 { return Choice::Windows; }
             }
             SetFocus(control(NAME));
         }
@@ -319,8 +322,13 @@ unsafe fn run(window: &Window, folder: PathBuf, host: HWND, now: Question, mut u
             companion::above_owner(h, host);
             order_checks = 2;
         }
+        if first_hide_pending && m.hwnd == h && m.message == WM_TIMER && m.wParam == 1 {
+            first_hide_pending = false;
+            if SetTimer(h, 1, 150, None) == 0 || !companion::hide(host) { return Choice::Windows; }
+            continue;
+        }
         // Question with every message, since a menu takes the one that tells of it.
-        if !settled {
+        if !settled && !first_hide_pending {
             match update() {
                 HostUpdate::Waiting => {}
                 HostUpdate::Windows => return Choice::Windows,
