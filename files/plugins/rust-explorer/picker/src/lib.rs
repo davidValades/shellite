@@ -315,7 +315,7 @@ unsafe fn run(window: &Window, folder: PathBuf, host: HWND, now: Question, mut u
             if m.message == WM_QUIT { PostQuitMessage(m.wParam as i32); }
             return Choice::Windows;
         }
-        if !host.is_null() && m.hwnd.is_null() && m.message == companion::HIDDEN && m.wParam == host as usize {
+        if !host.is_null() && m.hwnd.is_null() && m.message == companion::CHECK_ORDER && m.wParam == host as usize {
             companion::above_owner(h, host);
             order_checks = 2;
         }
