@@ -69,7 +69,7 @@ pub struct Ask<'a> {
 }
 
 static FACE: OnceLock<fn() -> &'static str> = OnceLock::new();
-/// Where the typeface comes from. Asked before each window, so that it can also look for new colours and another language.
+/// Where the typeface comes from. Question before each window, so that it can also look for new colours and another language.
 pub fn dress_with(f: fn() -> &'static str) { let _ = FACE.set(f); }
 
 pub(crate) struct View {
@@ -83,7 +83,7 @@ pub(crate) struct View {
     pub(crate) face: &'static str,
     pub(crate) many: Cell<bool>,
     pub(crate) saving: bool,
-    pub(crate) kinds: Vec<(String, String)>,
+    pub(crate) kinds: RefCell<Vec<(String, String)>>,
     pub(crate) kind: Cell<usize>,
     pub(crate) order: Cell<listing::Order>,
     pub(crate) icons: icons::Cache,
@@ -126,12 +126,127 @@ pub(crate) fn quoted<S: AsRef<str>>(names: &[S]) -> String {
     }
 }
 
-unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
-    let Ok(reader) = listing::Reader::new(h as isize) else { return Choice::Windows };
+/// The host can finish setting its name and file types after the first paint.
+pub(crate) enum HostUpdate {
+    /// The original dialog is still busy.
+    Waiting,
+    /// Reconcile the final controls with any edits already made in our window.
+    Settled(Question),
+    /// Return control to the original dialog.
+    Windows,
+}
+/// What a program asks for, apart from the folder.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Question {
+    pub title: String,
+    /// See `Ask`.
+    pub spec: String,
+    pub kind: usize,
+    /// Only for saving.
+    pub name: Option<String>,
+}
+
+/// The window before anybody sees it. Most of what it takes is the same for every question, so it can be made before that is known.
+pub(crate) struct Window {
+    pub(crate) h: HWND,
+    view: Box<View>,
+    reader: listing::Reader,
+    loading: Option<PathBuf>,
+    painted: Option<Question>,
+}
+impl Window {
+    /// In the middle of the screen `owner` is on.
+    unsafe fn place(owner: HWND) -> Option<(i32, RECT)> {
+        let mut area = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut area) == 0 { return None; }
+        let (r, dpi) = (area.rcWork, owner_dpi(owner));
+        let (width, height) = ((900 * dpi / 96).min(r.right - r.left), (600 * dpi / 96).min(r.bottom - r.top));
+        let (left, top) = ((r.left + r.right - width) / 2, (r.top + r.bottom - height) / 2);
+        Some((dpi, RECT { left, top, right: left + width, bottom: top + height }))
+    }
+    pub(crate) unsafe fn new(owner: HWND, parent: HWND, saving: bool) -> Option<Window> {
+        let face = FACE.get().map_or_else(ui_face, |f| f());
+        let instance = GetModuleHandleW(null());
+        let class = w(CLASS);
+        let wc = WNDCLASSW { lpfnWndProc: Some(wnd), hInstance: instance, lpszClassName: class.as_ptr(), hIcon: LoadIconW(instance, 1 as _),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW), ..Default::default() };
+        if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS { return None; }
+        let (dpi, r) = Self::place(owner)?;
+        let h = CreateWindowExW(WS_EX_CONTROLPARENT, class.as_ptr(), null(),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN, r.left, r.top, r.right - r.left, r.bottom - r.top, parent, null_mut(), instance, null());
+        if h.is_null() { return None; }
+        winrust_common::icons::apply_explorer(h);
+        let font = |face: &str, size: i32, weight: i32| CreateFontW(-size * dpi / 96, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, CLEARTYPE_QUALITY as _, 0, w(face).as_ptr());
+        let view = Box::new(View {
+            icons: icons::Cache::new(h), active_place: Cell::new(None),
+            dpi, face, font: font(face, 14, 400), bold: font(face, 14, 600), glyphs: font(icon_face(), 16, 400),
+            surface: CreateSolidBrush(paint::list()), sunk: CreateSolidBrush(paint::pill()),
+            saving, many: Cell::new(false), kind: Cell::new(0), kinds: RefCell::default(), order: Cell::new((0, true)), places: names::places(),
+            current: RefCell::default(), rows: RefCell::default(), visible: RefCell::default(), focus: Cell::new(null_mut()), over: Cell::new((0, -1)),
+        });
+        let p = pal();
+        for (what, value) in [(20, !style().light() as i32), (33, if style().square() { 1 } else { 2 }), (34, p.line as i32), (35, p.bg as i32), (36, p.text as i32)] {
+            DwmSetWindowAttribute(h, what, &value as *const _ as _, 4); // dark, corners, border, title and its text
+        }
+        SetWindowLongPtrW(h, GWLP_USERDATA, &raw const *view as _);
+        let Ok(reader) = listing::Reader::new(h as isize) else { DestroyWindow(h); return None };
+        let made = Window { h, view, reader, loading: None, painted: None };
+        controls(h, &made.view).then_some(made)
+    }
+    /// The dialog may have gone to another screen since the window was made.
+    unsafe fn suits(&self, owner: HWND, saving: bool) -> bool {
+        let Some((dpi, r)) = Self::place(owner) else { return false };
+        if IsWindow(self.h) == 0 || self.view.saving != saving || self.view.dpi != dpi { return false; }
+        let mut now = RECT::default();
+        GetWindowRect(self.h, &mut now);
+        if (now.left, now.top, now.right, now.bottom) != (r.left, r.top, r.right, r.bottom) {
+            SetWindowPos(self.h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        true
+    }
+    /// The first directory may be known while Windows is still building the dialog.
+    fn start(&mut self, folder: PathBuf) {
+        if self.reader.request(vec![folder.clone()], listing::Request::Browse) { self.loading = Some(folder); }
+    }
+    unsafe fn paint_first(&mut self, a: Question) {
+        if self.view.saving != a.name.is_some() || !sync_fields(self.h, &self.view, &a, None) { return; }
+        let Some(listing::Result::Folder(path, mut rows)) = self.reader.next() else { self.loading = None; return };
+        listing::sort(&mut rows, self.view.order.get());
+        fill(self.h, &self.view, path, rows);
+        EnableWindow(GetDlgItem(self.h, BACK), 0);
+        if paint_covered(self.h) { self.painted = Some(a); }
+    }
+}
+impl Drop for Window {
+    fn drop(&mut self) { unsafe { if IsWindow(self.h) != 0 { DestroyWindow(self.h); } } }
+}
+
+/// Shows what is asked for. `was`: what it showed until now. What somebody has changed in the meantime stays.
+unsafe fn sync_fields(h: HWND, v: &View, a: &Question, was: Option<&Question>) -> bool {
+    if was.is_none_or(|w| w.title != a.title) {
+        let title = if !a.title.is_empty() { &a.title } else if v.saving { save_text() } else { open_text() };
+        SetWindowTextW(h, w(&format!("{title}  ·  Shellite")).as_ptr());
+    }
+    if was.is_none_or(|w| (&w.spec, w.kind) != (&a.spec, a.kind)) {
+        let all: Vec<(String, String)> = listing::filters(&a.spec).into_iter().map(|(a, b)| (a.into(), b.into())).collect();
+        if all.is_empty() { return false; }
+        let kind = if was.is_none_or(|w| w.kind == v.kind.get()) { a.kind } else { v.kind.get() }.min(all.len() - 1);
+        *v.kinds.borrow_mut() = all;
+        offer(h, v, kind);
+        if was.is_some() { refresh(h, v); }
+    }
+    if let Some(name) = &a.name && was.is_none_or(|w| w.name != a.name && w.name.as_deref() == Some(&*text(GetDlgItem(h, NAME)))) { propose(h, name); }
+    true
+}
+
+/// Keep the native window in front while we draw. Hiding it earlier can activate an unrelated program.
+unsafe fn run(window: &Window, folder: PathBuf, host: HWND, now: Question, mut update: impl FnMut() -> HostUpdate) -> Choice {
+    let (h, v) = (window.h, &*window.view);
+    let reader = &window.reader;
     let control = |id| GetDlgItem(h, id);
     let set = |id, s: &str| { SetDlgItemTextW(h, id, w(s).as_ptr()); };
     use listing::Request;
-    let mut pending = true;
+    let mut pending = window.painted.is_none();
     let mut before_create = None;
     let load = |paths: Vec<PathBuf>, request: Request| {
         if paths.is_empty() || paths.iter().any(|p| p.as_os_str().is_empty()) { return false; }
@@ -140,10 +255,12 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
     };
     let mut history = Vec::<PathBuf>::new();
     let mut back = false;
-    if !load(vec![folder], Request::Browse) { return Choice::Windows; }
+    if window.loading.as_ref() != Some(&folder) && !load(vec![folder.clone()], Request::Browse) { return Choice::Windows; }
     if !host.is_null() && (IsWindow(host) == 0 || SetTimer(h, 1, 150, None) == 0) { return Choice::Windows; }
-    let mut first = reader.first(std::time::Duration::from_millis(80));
+    let mut first = if pending { reader.first(std::time::Duration::from_millis(80)) } else { None };
+    if !host.is_null() && pending && first.is_none() { return Choice::Windows; }
     let mut shown = false;
+    let mut settled = host.is_null();
     let mut insists = 0;
     let mut m = MSG::default();
     loop {
@@ -156,24 +273,12 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
             pending = false;
             match answer {
                 listing::Result::Files(p) => return Choice::Files(p),
-                listing::Result::Folder(p, rows) => {
+                listing::Result::Folder(p, mut rows) => {
                     if let Some(name) = before_create.take() { finish_folder(h, v, name); }
-                    v.icons.reset();
-                    v.active_place.set(names::active_place(&v.places, &p));
-                    let was = v.current.replace(p);
+                    listing::sort(&mut rows, v.order.get());
+                    let was = fill(h, v, p, rows);
                     if back { history.pop(); } else if !was.as_os_str().is_empty() && was != *v.current.borrow() { history.push(was); }
-                    set(LOCATION, &v.current.borrow().to_string_lossy());
-                    // The end of a long path says more than its beginning.
-                    SendMessageW(control(LOCATION), EM_SETSEL, 32767, 32767);
-                    SendMessageW(control(LOCATION), EM_SCROLLCARET, 0, 0);
-                    if !v.saving { set(NAME, ""); }
-                    if GetWindowTextLengthW(control(QUERY)) > 0 { set(QUERY, ""); }
-                    *v.rows.borrow_mut() = rows;
-                    listing::sort(&mut v.rows.borrow_mut(), v.order.get());
-                    refresh(h, v);
                     EnableWindow(control(BACK), !history.is_empty() as _);
-                    EnableWindow(control(UP), v.current.borrow().parent().is_some() as _);
-                    for i in 0..v.places.len() as i32 { InvalidateRect(control(PLACE + i), null(), 0); }
                 }
                 listing::Result::Failed if before_create.is_some() => {
                     status(h, t!("Не удалось создать папку", "Could not create the folder", es: "No se pudo crear la carpeta", de: "Ordner konnte nicht erstellt werden", fr: "Impossible de créer le dossier"));
@@ -192,11 +297,12 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
         if !shown {
             shown = true;
             v.focus.set(control(NAME));
-            show_painted(h);
+            if window.painted.is_none() && !paint_covered(h) { return Choice::Windows; }
+            if !host.is_null() && !companion::can_show(host, &folder, v.saving) { return Choice::Windows; }
+            if !uncover(h) { return Choice::Windows; }
             if host.is_null() { winrust_common::fg::force(h); } else {
-                // Windows may think it over for a while whether we may come to the front. Meanwhile the window has to work.
-                let h = h as isize;
-                std::thread::spawn(move || winrust_common::fg::force(h as HWND));
+                focus_if_active(h, host);
+                if !companion::hide(host) { return Choice::Windows; }
             }
             SetFocus(control(NAME));
         }
@@ -204,6 +310,23 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
         if !winrust_common::msg::next(&mut m) {
             if m.message == WM_QUIT { PostQuitMessage(m.wParam as i32); }
             return Choice::Windows;
+        }
+        // Question with every message, since a menu takes the one that tells of it.
+        if !settled {
+            match update() {
+                HostUpdate::Waiting => {}
+                HostUpdate::Windows => return Choice::Windows,
+                HostUpdate::Settled(a) => {
+                    settled = true;
+                    // While a folder is made, its name stands in place of the one of the file.
+                    match &mut before_create {
+                        Some(name) if now.name.as_ref() == Some(name) => if let Some(new) = &a.name { name.clone_from(new); },
+                        _ => {}
+                    }
+                    if !sync_fields(h, v, &a, Some(&now)) { return Choice::Windows; }
+                    focus_if_active(h, host);
+                }
+            }
         }
         if m.hwnd == h && m.message == READY { continue; }
         let key = (m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN) && (m.hwnd == h || IsChild(h, m.hwnd) != 0);
@@ -319,16 +442,20 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
             if m.message == WM_TIMER && m.hwnd == h && !host.is_null() {
                 // Its program may show it again, and needs a moment to hide it again. It is clear meanwhile. Only if it stays there is it
                 // wanted in place of ours: after eight times in a row, 1.2 seconds.
-                insists = if IsWindowVisible(host) != 0 { insists + 1 } else { 0 };
+                insists = if settled && IsWindowVisible(host) != 0 { insists + 1 } else { 0 };
                 if IsWindow(host) == 0 || insists == 8 { return Choice::Windows; }
-                // Its program waits for us. Whoever clicks on it wants to go on here.
-                let front = GetForegroundWindow();
-                if !front.is_null() && (front == host || front == GetWindow(host, GW_OWNER)) && IsIconic(h) == 0 { winrust_common::fg::force(h); }
+                focus_if_active(h, host);
                 continue;
             }
             if IsDialogMessageW(h, &m) == 0 { TranslateMessage(&m); DispatchMessageW(&m); }
         }
     }
+}
+
+/// Its program waits for us. Whoever clicks on it wants to go on here.
+unsafe fn focus_if_active(h: HWND, host: HWND) {
+    let front = GetForegroundWindow();
+    if !front.is_null() && (front == host || front == GetWindow(host, GW_OWNER)) && IsIconic(h) == 0 { winrust_common::fg::force(h); }
 }
 
 /// One file for a program of ours. The last folder is kept for this thread only. Whoever asks for the dialog of Windows here
@@ -367,71 +494,46 @@ unsafe fn owner_dpi(owner: HWND) -> i32 {
 /// A local dialog disables its owner for the modal loop. The dialog of another program stays enabled but hidden. `begun`
 /// gets the window before it is shown.
 pub fn open(ask: &Ask, begun: impl FnOnce(HWND)) -> Choice {
-    show(ask, None, begun)
+    show(ask, None, None, || HostUpdate::Waiting, begun).0
 }
 
-/// Only a recognised Save As host may accept a path which does not exist.
-fn show(ask: &Ask, save_as: Option<&str>, begun: impl FnOnce(HWND)) -> Choice {
-    let kinds: Vec<(String, String)> = listing::filters(ask.spec).into_iter().map(|(a, b)| (a.into(), b.into())).collect();
-    if kinds.is_empty() { return Choice::Windows; }
+/// Only a recognised Save As host may accept a path which does not exist. `ready`: a window made for this dialog before.
+/// `news` is asked until the dialog of the other program has settled.
+pub(crate) fn show(ask: &Ask, save_as: Option<&str>, ready: Option<Window>, news: impl FnMut() -> HostUpdate, begun: impl FnOnce(HWND)) -> (Choice, Option<Window>) {
     let owner = ask.owner;
+    // An owner in another process would tie the input of both together. That program has to stay free to hide its dialog
+    // and to say what it thinks of the answer.
+    let (parent, host) = if ask.external { (null_mut(), owner) } else { (owner, null_mut()) };
+    let question = Question { title: ask.title.into(), spec: ask.spec.into(), kind: ask.kind.get(), name: save_as.map(Into::into) };
     unsafe {
-        let face = FACE.get().map_or_else(ui_face, |f| f());
-        let instance = GetModuleHandleW(null());
-        let class = w(CLASS);
-        let wc = WNDCLASSW { lpfnWndProc: Some(wnd), hInstance: instance, lpszClassName: class.as_ptr(), hIcon: LoadIconW(instance, 1 as _),
-            hCursor: LoadCursorW(null_mut(), IDC_ARROW), ..Default::default() };
-        if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS { return Choice::Windows; }
-        let mut area = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut area) == 0 { return Choice::Windows; }
-        let r = area.rcWork;
-        let dpi = owner_dpi(owner);
-        let width = (900 * dpi / 96).min(r.right - r.left);
-        let height = (600 * dpi / 96).min(r.bottom - r.top);
-        let title = format!("{}  ·  Shellite", if !ask.title.is_empty() { ask.title } else if save_as.is_some() { save_text() } else { open_text() });
-        // An owner in another process would tie the input of both together. That program has to stay free to hide its dialog
-        // and to say what it thinks of the answer.
-        let (parent, host) = if ask.external { (null_mut(), owner) } else { (owner, null_mut()) };
-        let h = CreateWindowExW(WS_EX_CONTROLPARENT, class.as_ptr(), w(&title).as_ptr(),
-            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN, (r.left + r.right - width) / 2, (r.top + r.bottom - height) / 2, width, height, parent, null_mut(), instance, null());
-        if h.is_null() { return Choice::Windows; }
-        winrust_common::icons::apply_explorer(h);
-        let font = |face: &str, size: i32, weight: i32| CreateFontW(-size * dpi / 96, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, CLEARTYPE_QUALITY as _, 0, w(face).as_ptr());
-        let view = View {
-            icons: icons::Cache::new(h), active_place: Cell::new(None),
-            dpi, face, font: font(face, 14, 400), bold: font(face, 14, 600), glyphs: font(icon_face(), 16, 400),
-            surface: CreateSolidBrush(paint::list()), sunk: CreateSolidBrush(paint::pill()),
-            saving: save_as.is_some(), many: Cell::new(false), kind: Cell::new(ask.kind.get().min(kinds.len() - 1)), kinds, order: Cell::new((0, true)), places: names::places(),
-            current: RefCell::default(), rows: RefCell::default(), visible: RefCell::default(), focus: Cell::new(null_mut()), over: Cell::new((0, -1)),
+        let folder = ask.folder.map_or_else(names::home, Path::to_path_buf);
+        let window = match ready.filter(|w| {
+            w.loading.as_ref().is_none_or(|p| p == &folder) && w.painted.as_ref().is_none_or(|a| a == &question)
+                && w.suits(owner, save_as.is_some())
+        }) {
+            Some(w) => w,
+            None => match Window::new(owner, parent, save_as.is_some()) { Some(w) => w, None => return (Choice::Windows, None) },
         };
-        let p = pal();
-        for (what, value) in [(20, !style().light() as i32), (33, if style().square() { 1 } else { 2 }), (34, p.line as i32), (35, p.bg as i32), (36, p.text as i32)] {
-            DwmSetWindowAttribute(h, what, &value as *const _ as _, 4); // dark, corners, border, title and its text
-        }
-        SetWindowLongPtrW(h, GWLP_USERDATA, &view as *const _ as _);
+        let h = window.h;
+        if window.painted.is_none() && !sync_fields(h, &window.view, &question, None) { return (Choice::Windows, None); }
         let disable = !ask.external && !owner.is_null() && IsWindowEnabled(owner) != 0;
         if disable { EnableWindow(owner, 0); }
         begun(h);
-        let result = if controls(h, &view) {
-            if let Some(name) = save_as {
-                SetDlgItemTextW(h, NAME, w(name).as_ptr());
-                SendMessageW(GetDlgItem(h, NAME), EM_SETSEL, 0, save::selection(name));
-            }
-            run(h, &view, ask.folder.map_or_else(names::home, Path::to_path_buf), host)
-        } else { Choice::Windows };
-        ask.kind.set(view.kind.get());
+        let result = run(&window, folder, host, question, news);
+        ask.kind.set(window.view.kind.get());
         if disable { EnableWindow(owner, 1); }
-        if IsWindow(h) != 0 {
-            // While we are in front we may say who is next.
-            if ask.external {
-                let mut pid = 0;
-                GetWindowThreadProcessId(owner, &mut pid);
-                AllowSetForegroundWindow(pid);
-            }
-            DestroyWindow(h);
+        // While we are in front we may say who is next.
+        if ask.external && GetForegroundWindow() == h {
+            let mut pid = 0;
+            GetWindowThreadProcessId(owner, &mut pid);
+            if pid != 0 { AllowSetForegroundWindow(pid); }
+            // Keep our window in front while the program closes its dialog and enables its owner.
+            // Destroying it first lets Windows activate an unrelated window.
+            if result != Choice::Windows { return (result, Some(window)); }
         }
+        drop(window);
         if !parent.is_null() && IsWindow(parent) != 0 { SetActiveWindow(parent); }
-        result
+        (result, None)
     }
 }
 

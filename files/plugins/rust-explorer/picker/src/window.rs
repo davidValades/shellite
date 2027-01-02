@@ -176,7 +176,7 @@ pub(crate) unsafe fn controls(h: HWND, v: &View) -> bool {
     let name = add(NAME, "EDIT", "", edit);
     SendMessageW(name, EM_LIMITTEXT, 0, 0);
     hint(name, t!("Имя файла", "File name", ar: "اسم الملف", ja: "ファイル名", pt: "Nome do arquivo", zh: "文件名", es: "Nombre de archivo", fr: "Nom du fichier", tw: "檔案名稱", uk: "Ім'я файлу", de: "Dateiname", pl: "Nazwa pliku"));
-    add(TYPES, "BUTTON", &v.kinds[v.kind.get()].0, button);
+    add(TYPES, "BUTTON", "", button); // see `offer`
     add(NATIVE, "BUTTON", t!("Диалог Windows", "Windows dialog", ar: "مربع حوار Windows", ja: "Windows ダイアログ", pt: "Diálogo do Windows", zh: "Windows 对话框", es: "Diálogo de Windows", fr: "Dialogue Windows", tw: "Windows 對話方塊", uk: "Діалог Windows", de: "Windows-Dialog", pl: "Okno systemu Windows"), button);
     add(STATUS, "STATIC", "", 0x4000 | 0x80); // SS_ENDELLIPSIS, SS_NOPREFIX
     add(IDCANCEL, "BUTTON", t!("Отмена", "Cancel", ar: "إلغاء الأمر", ja: "キャンセル", pt: "Cancelar", zh: "取消", es: "Cancelar", fr: "Annuler", tr: "İptal", tw: "取消", ko: "취소", uk: "Скасувати", de: "Abbrechen", pl: "Anuluj"), button);
@@ -217,13 +217,32 @@ unsafe fn several(h: HWND, v: &View) {
     RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
-/// On screen only once it is painted, or it would be white for a moment. See `ui/frame.rs` of the folders.
-pub(crate) unsafe fn show_painted(h: HWND) {
-    let cloak = |on: i32| { DwmSetWindowAttribute(h, 13, &on as *const _ as _, 4); };
-    cloak(1);
+unsafe fn cloak(h: HWND, on: bool) -> bool { DwmSetWindowAttribute(h, 13, &(on as i32) as *const _ as _, 4) >= 0 }
+/// Painted, but not seen before `uncover`, or it would be white for a moment. See `ui/frame.rs` of the folders.
+pub(crate) unsafe fn paint_covered(h: HWND) -> bool {
+    if !cloak(h, true) { return false; }
     ShowWindow(h, SW_SHOWNA); // coming to the front is a matter of its own
-    RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
-    cloak(0);
+    RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW) != 0
+}
+pub(crate) unsafe fn uncover(h: HWND) -> bool { cloak(h, false) }
+
+/// Shows a folder, whose rows are in order already, and tells which one it was before.
+pub(crate) unsafe fn fill(h: HWND, v: &View, folder: PathBuf, rows: Vec<listing::Row>) -> PathBuf {
+    let control = |id| GetDlgItem(h, id);
+    v.icons.reset();
+    v.active_place.set(names::active_place(&v.places, &folder));
+    let was = v.current.replace(folder);
+    SetWindowTextW(control(LOCATION), w(&v.current.borrow().to_string_lossy()).as_ptr());
+    // The end of a long path says more than its beginning.
+    SendMessageW(control(LOCATION), EM_SETSEL, 32767, 32767);
+    SendMessageW(control(LOCATION), EM_SCROLLCARET, 0, 0);
+    if !v.saving { SetWindowTextW(control(NAME), null()); }
+    if GetWindowTextLengthW(control(QUERY)) > 0 { SetWindowTextW(control(QUERY), null()); }
+    *v.rows.borrow_mut() = rows;
+    refresh(h, v);
+    EnableWindow(control(UP), v.current.borrow().parent().is_some() as _);
+    for i in 0..v.places.len() as i32 { InvalidateRect(control(PLACE + i), null(), 0); }
+    was
 }
 
 /// Reuse the name box and restore the proposed file name on both Create and Cancel.
@@ -246,25 +265,34 @@ pub(crate) unsafe fn begin_folder(h: HWND, v: &View) -> String {
 }
 pub(crate) unsafe fn finish_folder(h: HWND, v: &View, name: String) {
     browsing(h, v, true);
-    SetDlgItemTextW(h, NAME, w(&name).as_ptr());
     SetDlgItemTextW(h, IDOK, w(save_text()).as_ptr());
     SetFocus(GetDlgItem(h, NAME));
-    SendDlgItemMessageW(h, NAME, EM_SETSEL, 0, save::selection(&name));
+    propose(h, &name);
 }
 
 /// Lets choose the kind of files. True when it is another one now.
 pub(crate) unsafe fn kinds(h: HWND, v: &View) -> bool {
     let (at, m) = (GetDlgItem(h, TYPES), CreatePopupMenu());
-    for (i, (name, _)) in v.kinds.iter().enumerate() { AppendMenuW(m, MF_STRING | if i == v.kind.get() { MF_CHECKED } else { 0 }, i + 1, w(&name.replace('&', "&&")).as_ptr()); }
+    for (i, (name, _)) in v.kinds.borrow().iter().enumerate() { AppendMenuW(m, MF_STRING | if i == v.kind.get() { MF_CHECKED } else { 0 }, i + 1, w(&name.replace('&', "&&")).as_ptr()); }
     let mut r = RECT::default();
     GetWindowRect(at, &mut r);
     let n = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_LEFTBUTTON, r.right, r.top - v.px(4), 0, h, null()) as usize;
     DestroyMenu(m);
     if n == 0 || n - 1 == v.kind.get() { return false; }
-    v.kind.set(n - 1);
-    SetWindowTextW(at, w(&v.kinds[n - 1].0).as_ptr());
-    InvalidateRect(at, null(), 0);
+    offer(h, v, n - 1);
     true
+}
+/// Shows which kind of files is chosen.
+pub(crate) unsafe fn offer(h: HWND, v: &View, kind: usize) {
+    v.kind.set(kind);
+    let at = GetDlgItem(h, TYPES);
+    SetWindowTextW(at, w(&v.kinds.borrow()[kind].0).as_ptr());
+    InvalidateRect(at, null(), 0);
+}
+/// The name a program proposes, with what stands before its ending selected.
+pub(crate) unsafe fn propose(h: HWND, name: &str) {
+    SetDlgItemTextW(h, NAME, w(name).as_ptr());
+    SendDlgItemMessageW(h, NAME, EM_SETSEL, 0, save::selection(name));
 }
 
 /// The chosen lines, as numbers of `rows`.
@@ -303,7 +331,8 @@ unsafe fn count(h: HWND, v: &View, chosen: usize) {
 pub(crate) unsafe fn refresh(h: HWND, v: &View) {
     if v.saving { SetDlgItemTextW(h, IDOK, w(save_text()).as_ptr()); }
     let query = text(GetDlgItem(h, QUERY)).to_lowercase();
-    let mask = &v.kinds[v.kind.get()].1;
+    let kinds = v.kinds.borrow();
+    let mask = &kinds[v.kind.get()].1;
     let mut visible = v.visible.borrow_mut();
     visible.clear();
     for (i, row) in v.rows.borrow().iter().enumerate() {
