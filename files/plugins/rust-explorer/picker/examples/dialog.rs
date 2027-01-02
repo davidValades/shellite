@@ -1,15 +1,54 @@
 //! The dialog of Windows as other programs open it, to try the picker with.
 //!
-//!     dialog <kind> <folder> [--dump] [--name x] [--title x] [--busy] [--times n] [--answer text] [--with shellite-files.exe [--say what] [--wait ms] [--into folder] [--expect path]]
+//!     dialog <kind> <folder> [--dump] [--name x] [--title x] [--busy | --busy-again] [--asks] [--follow | --unseen] [--times n] [--answer text] [--with shellite-files.exe [--say what] [--wait ms] [--into folder] [--replace] [--expect path]]
 //!
 //! `kind`: watch (none; answers those of other programs for `--times` seconds), open, many, save, download, folder, link (a filter whose name has no mask) or old (`GetOpenFileNameW`). `folder` may be `shell:Downloads`.
 //! `--with` starts the picker for as long as this runs, answers in its window and tells how long everything took. What to
 //! say: `accept` for the proposed name, names as in the box for the name (`'a.txt' 'b.txt'`), `cancel`, `windows` or `die` (the picker is ended at once), or `lines 3 5` to choose those and cancel after `--wait`.
-//! --busy holds the test application for 600 ms when it shows the first dialog.
+//! --busy holds the test application for 600 ms when it shows the first dialog, --busy-again when it shows that one a second time.
+//! --asks makes the application call an object of another apartment when a file is accepted or another kind is chosen, as programs
+//! do whose dialog stands in another process. Windows refuses such calls while a message is handled that another program waits for.
+//! --replace says yes when Windows asks whether to write over the file.
+//! --follow tells when each dialog of Windows could be seen, from its creation to its end. --unseen also fails if one could.
 //! Run it on a desktop nobody sees (`crates/platform/examples/desk`, `on`).
 use std::{cell::Cell, time::{Duration, Instant}};
-use windows::Win32::{Foundation::*, System::{Com::*, Threading::GetCurrentThreadId}, UI::{Controls::Dialogs::*, Shell::{Common::COMDLG_FILTERSPEC, *}, WindowsAndMessaging::*}};
+use windows::Win32::{Foundation::*, System::{Com::*, Threading::GetCurrentThreadId}, UI::{Controls::{Dialogs::*, TDM_CLICK_BUTTON}, Shell::{Common::COMDLG_FILTERSPEC, *}, WindowsAndMessaging::*}};
 use windows::core::*;
+
+/// Lives in an apartment of its own, so whoever calls it from elsewhere leaves theirs.
+#[implement(IPersist, Agile = false)]
+struct Far;
+impl IPersist_Impl for Far_Impl {
+    fn GetClassID(&self) -> Result<GUID> { Ok(CLIENT) }
+}
+fn far() -> Result<AgileReference<IPersist>> {
+    let (send, made) = std::sync::mpsc::channel();
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let object: IPersist = Far.into();
+        let _ = send.send(AgileReference::new(&object));
+        loop { std::thread::park(); } // the object stays as long as the program
+    });
+    made.recv().unwrap()
+}
+#[implement(IFileDialogEvents, Agile = false)]
+struct Asks(AgileReference<IPersist>);
+impl Asks {
+    fn ask(&self, when: &str) -> Result<()> {
+        let answer = self.0.resolve().and_then(|far| unsafe { far.GetClassID() });
+        println!("the application asks elsewhere for {when}: {:?}", answer.as_ref().err().map(|e| e.code()));
+        answer.map(|_| ())
+    }
+}
+impl IFileDialogEvents_Impl for Asks_Impl {
+    fn OnFileOk(&self, _: Ref<IFileDialog>) -> Result<()> { self.ask("the file") }
+    fn OnFolderChanging(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+    fn OnFolderChange(&self, _: Ref<IFileDialog>) -> Result<()> { Ok(()) }
+    fn OnSelectionChange(&self, _: Ref<IFileDialog>) -> Result<()> { Ok(()) }
+    fn OnShareViolation(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> Result<FDE_SHAREVIOLATION_RESPONSE> { Ok(FDESVR_DEFAULT) }
+    fn OnTypeChange(&self, _: Ref<IFileDialog>) -> Result<()> { self.ask("the kind") }
+    fn OnOverwrite(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> Result<FDE_OVERWRITE_RESPONSE> { Ok(FDEOR_DEFAULT) }
+}
 
 const CLIENT: GUID = GUID::from_u128(0x6d0c1a52_5f0e_4f0e_9b5a_5e11e6c0d1a9);
 
@@ -78,8 +117,40 @@ unsafe fn walk(a: &windows::Win32::UI::Accessibility::IAccessible, d: usize) {
     }
 }
 
+/// Whether `follow` has found one that could be seen.
+static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What becomes of each dialog of Windows, for as long as this runs: when it can be seen and when not, from the moment it exists.
+/// Unlike a look at its beginning, this also finds one that comes back for a moment.
+fn follow() {
+    unsafe {
+        let begun = Instant::now();
+        let mut all: Vec<(HWND, Instant, Option<(bool, u8)>)> = vec![];
+        loop {
+            let mut h = HWND::default();
+            while let Ok(next) = FindWindowExW(None, Some(h).filter(|h| !h.is_invalid()), w!("#32770"), None) {
+                h = next;
+                if !all.iter().any(|d| d.0 == h) { all.push((h, Instant::now(), None)); }
+            }
+            all.retain_mut(|(h, made, was)| {
+                let there = IsWindow(Some(*h)).as_bool();
+                let mut alpha = 255u8;
+                let _ = GetLayeredWindowAttributes(*h, None, Some(&mut alpha), None);
+                let now = (there && IsWindowVisible(*h).as_bool(), alpha);
+                if now == (true, 255) { SEEN.store(true, std::sync::atomic::Ordering::Relaxed); }
+                if *was != Some(now) {
+                    println!("at {:>6} ms, dialog {:x} after {:>6.1} ms: {}", begun.elapsed().as_millis(), h.0 as usize, made.elapsed().as_secs_f64() * 1e3,
+                        match now { _ if !there => "gone", (false, 0) => "hidden and clear", (false, _) => "hidden", (true, 0) => "shown, but clear", _ => "SEEN" });
+                    *was = Some(now);
+                }
+                there
+            });
+            std::thread::sleep(Duration::from_micros(300));
+        }
+    }
+}
+
 /// Answers in the window of the picker, once for each dialog.
-fn drive(picker: std::sync::Arc<std::sync::Mutex<std::process::Child>>, say: String, wait: u64, into: Option<String>) {
+fn drive(picker: std::sync::Arc<std::sync::Mutex<std::process::Child>>, say: String, wait: u64, into: Option<String>, replace: bool) {
     let visible = |c: PCWSTR| unsafe { FindWindowW(c, None).ok().filter(|h| IsWindowVisible(*h).as_bool()) };
     let (dialog, ours) = (w!("#32770"), w!("Shellite.OpenPicker"));
     // On screen and not clear: what somebody at the computer would see.
@@ -159,6 +230,11 @@ fn drive(picker: std::sync::Arc<std::sync::Mutex<std::process::Child>>, say: Str
             let closed = answered.elapsed();
             let back = turn(1200, &|| visible(dialog).is_some());
             println!("said {say:?}: ours gone after {closed:?}, the dialog of Windows {}", if back { "came back" } else { "did not come back" });
+            if back && replace {
+                std::thread::sleep(Duration::from_millis(300));
+                if let Some(ask) = visible(dialog) { let _ = PostMessageW(Some(ask), TDM_CLICK_BUTTON.0 as u32, WPARAM(IDYES.0 as usize), LPARAM(0)); }
+                continue;
+            }
             if back {
                 std::thread::sleep(Duration::from_millis(wait.max(1200)));
                 if let Some(h) = visible(dialog) { let _ = PostMessageW(Some(h), WM_COMMAND, WPARAM(2), LPARAM(0)); }
@@ -187,13 +263,15 @@ fn main() -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let me = GetCurrentThreadId();
-        if args.iter().any(|a| a == "--busy") {
+        if let Some(busy) = args.iter().find(|a| a.starts_with("--busy")) {
             // Simulate a browser that is still busy setting up the dialog when it first appears.
             use windows_sys::Win32::UI::{Accessibility::*, WindowsAndMessaging::*};
+            use std::sync::atomic::{AtomicU32, Ordering};
+            /// How often it may still be shown until then.
+            static LEFT: AtomicU32 = AtomicU32::new(0);
+            LEFT.store(if busy == "--busy" { 1 } else { 2 }, Ordering::Relaxed);
             unsafe extern "system" fn delay(_: HWINEVENTHOOK, _: u32, h: windows_sys::Win32::Foundation::HWND, obj: i32, id: i32, _: u32, _: u32) {
-                use std::sync::atomic::{AtomicBool, Ordering};
-                static HELD: AtomicBool = AtomicBool::new(false);
-                if obj == OBJID_WINDOW && id == 0 && class(HWND(h)) == "#32770" && !HELD.swap(true, Ordering::Relaxed) {
+                if obj == OBJID_WINDOW && id == 0 && class(HWND(h)) == "#32770" && LEFT.load(Ordering::Relaxed) > 0 && LEFT.fetch_sub(1, Ordering::Relaxed) == 1 {
                     println!("Holding the test dialog for 600 ms");
                     std::thread::sleep(Duration::from_millis(600));
                 }
@@ -245,14 +323,16 @@ fn main() -> Result<()> {
             let child = std::sync::Arc::new(std::sync::Mutex::new(child));
             let (c, say, wait) = (child.clone(), after("--say").unwrap_or_else(|| "cancel".into()), after("--wait").and_then(|n| n.parse().ok()).unwrap_or(50));
             let into = after("--into");
-            std::thread::spawn(move || drive(c, say, wait, into));
+            let replace = args.iter().any(|a| a == "--replace");
+            if args.iter().any(|a| a == "--follow" || a == "--unseen") { std::thread::spawn(follow); }
+            std::thread::spawn(move || drive(c, say, wait, into, replace));
             child
         });
         // The dialogs of somebody else, a browser for example.
         if kind == "watch" { std::thread::sleep(Duration::from_secs(times)); }
         for _ in 0..if kind == "watch" { 0 } else { times } {
             let begun = Instant::now();
-            let out = if kind == "old" { old(&folder) } else { new(&kind, &folder, after("--name"), after("--title")) };
+            let out = if kind == "old" { old(&folder) } else { new(&kind, &folder, after("--name"), after("--title"), args.iter().any(|a| a == "--asks")) };
             if let Some(expected) = after("--expect") {
                 assert_eq!(out.as_deref().ok(), Some(expected.as_str()), "the host must receive the selected path");
             }
@@ -268,10 +348,11 @@ fn main() -> Result<()> {
             let _ = c.kill();
         }
     }
+    assert!(!args.iter().any(|a| a == "--unseen") || !SEEN.load(std::sync::atomic::Ordering::Relaxed), "the dialog of Windows could be seen");
     Ok(())
 }
 
-unsafe fn new(kind: &str, folder: &str, name: Option<String>, title: Option<String>) -> Result<String> {
+unsafe fn new(kind: &str, folder: &str, name: Option<String>, title: Option<String>, asks: bool) -> Result<String> {
     unsafe {
         let d: IFileDialog = if matches!(kind, "save" | "download") { CoCreateInstance::<_, IFileSaveDialog>(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?.cast()? }
             else { CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?.cast()? };
@@ -297,6 +378,7 @@ unsafe fn new(kind: &str, folder: &str, name: Option<String>, title: Option<Stri
         if let Some(n) = name { d.SetFileName(&HSTRING::from(n))?; }
         let start: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(folder), None)?;
         d.SetFolder(&start)?;
+        if asks { d.Advise(&IFileDialogEvents::from(Asks(far()?)))?; }
         let shown = d.Show(None);
         let _ = d.ClearClientData();
         shown?;

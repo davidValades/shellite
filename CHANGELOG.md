@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.16
+
+- Saving works in programs that said no to every name you typed in the Save As window of Shellite. Many apps from the Store save that way.
+- In Save As you can type or paste a whole path, such as C:\Photos\beach.jpg, as you already could when opening a file.
+- The Open or Save As window of Windows no longer flashes before the one of Shellite. If Shellite cannot show its own, you still get the one of Windows.
+- On a busy computer, the window for opening a file could close by itself and leave you with the one of Windows. It stays now.
+
 ## 0.3.15
 
 - A new window of Files always shows the icons of its list. In the details view they were missing now and then, until you closed the window.

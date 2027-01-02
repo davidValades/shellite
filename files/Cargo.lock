@@ -760,6 +760,7 @@ version = "0.1.0"
 dependencies = [
  "shellite-look",
  "windows",
+ "windows-core",
  "windows-sys",
  "winrust-common",
 ]

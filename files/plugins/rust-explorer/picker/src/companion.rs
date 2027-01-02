@@ -30,6 +30,8 @@ const VEIL_LIMIT: Duration = Duration::from_millis(200);
 const VEIL_FORGET: Duration = Duration::from_secs(3);
 /// How long the second process waits for programs that hang, once all their dialogs can be seen.
 const RECOVER_LIMIT: Duration = Duration::from_secs(2);
+/// How long a program may take to hide its dialog.
+const HIDE_LIMIT: Duration = Duration::from_millis(1200);
 const RESTORE_EVENT_TIMEOUT: Duration = Duration::from_secs(2);
 // The numbers of the box for the name and of the one for the kinds of files.
 const NAME: i32 = 0x47c;
@@ -262,7 +264,7 @@ unsafe fn veil(h: HWND, token: HANDLE, pipe: &mut ChildStdin) {
 
 #[derive(Default)]
 struct Cover {
-    /// Being looked at right now, which takes as long as it takes.
+    /// Being dealt with, which takes as long as somebody looks for a file in ours. `lift` always follows.
     held: bool,
     /// It has to be seen again.
     over: bool,
@@ -280,8 +282,9 @@ fn cover(h: HWND, token: HANDLE, state: &(Mutex<Cover>, Condvar)) {
         if begun.elapsed() > VEIL_FORGET || !s.over && SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA) == 0 { s.over = true; }
         let mut shown = None;
         while !s.over {
+            if s.held { s = state.1.wait(s).unwrap(); continue; }
             if IsWindowVisible(h) != 0 { shown.get_or_insert_with(Instant::now); }
-            let late = !s.held && shown.is_some_and(|t| t.elapsed() > VEIL_LIMIT);
+            let late = shown.is_some_and(|t| t.elapsed() > VEIL_LIMIT);
             if late || begun.elapsed() > VEIL_FORGET || IsWindow(h) == 0 { s.over = true; break; }
             s = state.1.wait_timeout(s, Duration::from_millis(20)).unwrap().0;
         }
@@ -422,16 +425,20 @@ unsafe fn answer(h: HWND, d: &Dialog, files: &[PathBuf], kind: usize) -> bool {
     }
     if GetPropW(h, MARK) != GetCurrentProcessId() as usize as HANDLE || parts(h, false).as_ref() != Some(&d.parts)
         || message(d.parts.types, CB_GETCURSEL, 0, 0) != Some(kind) { return false; }
-    message(d.parts.ok, BM_CLICK, 0, 0);
-    true
+    // Posted, not sent: COM refuses calls out of a program that handles a message somebody waits for (RPC_E_CANTCALLOUT_ININPUTSYNCCALL),
+    // and some make one before they take the file, such as the host of the dialogs of packaged apps.
+    PostMessageW(d.parts.ok, BM_CLICK, 0, 0) != 0
 }
 /// Whether the dialog goes away by itself. It does not when its program has something to say about the answer.
 unsafe fn leaves(h: HWND) -> bool {
     let begun = Instant::now();
+    let mut shown = None;
     while begun.elapsed() < Duration::from_secs(3) {
         if IsWindow(h) == 0 { return true; }
         let above = GetWindow(h, GW_ENABLEDPOPUP);
-        if IsWindowVisible(h) != 0 || !above.is_null() && above != h && IsWindowVisible(above) != 0 { return false; }
+        // A busy program may not have hidden it again yet, see `present`. It is clear until then.
+        if IsWindowVisible(h) == 0 { shown = None; } else if shown.get_or_insert_with(Instant::now).elapsed() > HIDE_LIMIT { return false; }
+        if !above.is_null() && above != h && IsWindowVisible(above) != 0 { return false; }
         std::thread::sleep(Duration::from_millis(5));
     }
     false
@@ -454,15 +461,15 @@ unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, sever
     let mut retry = Duration::ZERO;
     while IsWindowVisible(h) != 0 {
         let elapsed = start.elapsed();
-        if elapsed >= Duration::from_millis(1200) || GetPropW(h, MARK) != token { return; }
+        if elapsed >= HIDE_LIMIT || GetPropW(h, MARK) != token { return; }
         if elapsed >= retry {
             if ShowWindowAsync(h, SW_HIDE) == 0 { return; }
             retry = elapsed + Duration::from_millis(40);
         }
         std::thread::sleep(Duration::from_millis(3));
     }
-    // Hidden is enough from here on. Whoever gets it back sees it.
-    lift(h);
+    // It stays clear as well for as long as it is hidden: many programs show it again once they are idle, and it takes them a moment
+    // to hide it a second time. Whoever gets it back sees it, since `lift` follows when this returns.
     // Give the controls their own deadline, independent of how long the host took to hide.
     let hidden = Instant::now();
     let dialog = loop {
@@ -485,7 +492,7 @@ unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, sever
     if result == Choice::Windows || GetPropW(h, MARK) != token || identify(h).as_ref() != Some(&dialog) { return; }
     match result {
         Choice::Files(files) => { if !answer(h, &dialog, &files, ask.kind.get()) { return; } }
-        Choice::Cancel => { message(h, WM_COMMAND, IDCANCEL as _, 0); }
+        Choice::Cancel => { if PostMessageW(h, WM_COMMAND, IDCANCEL as _, 0) == 0 { return; } }
         Choice::Windows => return,
     }
     if leaves(h) && !owner.is_null() && IsWindowVisible(owner) != 0 { SetForegroundWindow(owner); }

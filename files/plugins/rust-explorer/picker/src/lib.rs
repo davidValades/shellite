@@ -144,6 +144,7 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
     if !host.is_null() && (IsWindow(host) == 0 || SetTimer(h, 1, 150, None) == 0) { return Choice::Windows; }
     let mut first = reader.first(std::time::Duration::from_millis(80));
     let mut shown = false;
+    let mut insists = 0;
     let mut m = MSG::default();
     loop {
         let news = match first.take() {
@@ -292,12 +293,13 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
                         Some((vec![current.join(&v.rows.borrow()[i].name)], Request::Browse))
                     } else {
                         let name = text(control(NAME));
-                        if !save::valid_name(&name) {
+                        let full = save::full_path(&name).filter(|_| before_create.is_none());
+                        if full.is_none() && !save::valid_name(&name) {
                             status(h, t!("Проверьте имя", "Check the name", es: "Revisa el nombre", de: "Namen prüfen", fr: "Vérifiez le nom"));
                             SetFocus(control(NAME));
                             continue;
                         }
-                        Some((vec![current.join(name)], if before_create.is_some() { Request::CreateFolder } else { Request::Save }))
+                        Some((vec![full.unwrap_or_else(|| current.join(name))], if before_create.is_some() { Request::CreateFolder } else { Request::Save }))
                     }
                 }
                 LOCATION | IDOK if event == 0 => {
@@ -315,7 +317,10 @@ unsafe fn run(h: HWND, v: &View, folder: PathBuf, host: HWND) -> Choice {
             }
         } else {
             if m.message == WM_TIMER && m.hwnd == h && !host.is_null() {
-                if IsWindow(host) == 0 || IsWindowVisible(host) != 0 { return Choice::Windows; }
+                // Its program may show it again, and needs a moment to hide it again. It is clear meanwhile. Only if it stays there is it
+                // wanted in place of ours: after eight times in a row, 1.2 seconds.
+                insists = if IsWindowVisible(host) != 0 { insists + 1 } else { 0 };
+                if IsWindow(host) == 0 || insists == 8 { return Choice::Windows; }
                 // Its program waits for us. Whoever clicks on it wants to go on here.
                 let front = GetForegroundWindow();
                 if !front.is_null() && (front == host || front == GetWindow(host, GW_OWNER)) && IsIconic(h) == 0 { winrust_common::fg::force(h); }
