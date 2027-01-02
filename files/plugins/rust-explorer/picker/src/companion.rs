@@ -555,6 +555,15 @@ pub(super) unsafe fn above_owner(h: HWND, host: HWND) {
     }
 }
 
+/// A program can raise its owner after both the hide and show notifications. Watch desktop
+/// order changes from that program while the picker is open. Ignore changes inside controls.
+unsafe extern "system" fn reordered(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
+    let host = ACTIVE.get().0;
+    if !host.is_null() && h == GetDesktopWindow() {
+        PostThreadMessageW(GetCurrentThreadId(), CHECK_ORDER, host as _, 0);
+    }
+}
+
 /// Wake the modal loop on a hide or a repeated show. Waiting for the next timer can leave
 /// the program on top for 150 ms. Only the thread of this dialog is watched, only while we show ours.
 unsafe extern "system" fn hidden(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, id: i32, _: u32, _: u32) {
@@ -614,6 +623,8 @@ unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, sever
     let path = dialog.parts.path.clone();
     let proposed = dialog.parts.save.then(|| dialog.proposed.clone());
     let ask = Ask { owner: h, title: &title, folder: Some(&path), spec: &filters, kind: std::cell::Cell::new(dialog.kind), external: true };
+    let order = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, null_mut(), Some(reordered),
+        dialog.parts.pid, 0, WINEVENT_OUTOFCONTEXT);
     let hook = SetWinEventHook(EVENT_OBJECT_HIDE, EVENT_OBJECT_HIDE, null_mut(), Some(hidden),
         dialog.parts.pid, dialog.parts.thread, WINEVENT_OUTOFCONTEXT);
     let mut retry = Instant::now() + Duration::from_millis(40);
@@ -649,6 +660,7 @@ unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, sever
     let (result, front) = crate::show(&ask, proposed.as_deref(), warm.and_then(|w| w.window), update, |ours| {
         if proposed.is_none() { several.ask(h as isize, ours as isize); }
     });
+    if !order.is_null() { UnhookWinEvent(order); }
     if !hook.is_null() { UnhookWinEvent(hook); }
     // Another folder, a name in it, another dialog with the same number: then the program goes on with its own.
     if result == Choice::Windows || GetPropW(h, MARK) != token { return; }
@@ -876,6 +888,26 @@ mod tests {
                 assert_eq!(at(180), other);
                 assert_eq!(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow(), active);
             }
+            // The owner moves again without another show or hide. Only the order event can wake us.
+            ACTIVE.set((host, 0));
+            let hook = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, null_mut(), Some(reordered),
+                GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+            assert!(!hook.is_null());
+            SetWindowPos(owner, other, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+            assert_eq!(at(80), owner);
+            let mut m = MSG::default();
+            let until = Instant::now() + Duration::from_secs(1);
+            while PeekMessageW(&mut m, null_mut(), CHECK_ORDER, CHECK_ORDER, PM_REMOVE) == 0 {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            UnhookWinEvent(hook);
+            ACTIVE.set((null_mut(), 0));
+            assert!(m.hwnd.is_null() && m.wParam == host as usize);
+            above_owner(picker, host);
+            assert_eq!(at(80), picker);
+            assert_eq!(at(180), other);
+            assert_eq!(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow(), active);
             RemovePropW(host, MARK);
             for h in [other, host, owner, picker] { DestroyWindow(h); }
             assert_ne!(SetThreadDesktop(saved), 0);
