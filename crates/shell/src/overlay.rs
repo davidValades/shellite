@@ -1536,6 +1536,7 @@ mod tests {
 
     /// The last picture of an effect and the window that takes its place, pixel for pixel. The window has one colour inside, so
     /// where that begins and ends says how far the picture is off.
+    /// On the way out the glass is never rounder than the shadow below it, which would show as black corners.
     #[test]
     fn effects_end_where_the_window_is_on_a_private_desktop() {
         use smooth_motion::Speed;
@@ -1560,6 +1561,13 @@ mod tests {
             let hits = v.iter().enumerate().filter(|(_, c)| ours(**c)).map(|(i, _)| (i as i32 % w, i as i32 / w));
             hits.fold((i32::MAX, i32::MAX, 0, 0), |b, (x, y)| (b.0.min(x), b.1.min(y), b.2.max(x + 1), b.3.max(y + 1)))
         }
+        /// How far in from its upper left corner the glass begins, on the diagonal. It is grey, and the shadow lets the green below through.
+        fn cut(v: &[u32], w: i32) -> Option<i32> {
+            let glass = |c: u32| (c >> 8 & 255) < (c >> 16 & 255) + 12;
+            let hits = v.iter().enumerate().filter(|(_, c)| glass(**c)).map(|(i, _)| (i as i32 % w, i as i32 / w));
+            let (n, x, y) = hits.fold((0, i32::MAX, i32::MAX), |b, (x, y)| (b.0 + 1, b.1.min(x), b.2.min(y)));
+            (n > 1000).then(|| (0..w - x).find(|i| v.get(((y + i) * w + x + i) as usize).is_some_and(|c| glass(*c))).unwrap_or(w))
+        }
         #[derive(Clone, Copy, Debug, PartialEq)]
         enum From {
             Bar,
@@ -1576,11 +1584,14 @@ mod tests {
             let gfx = Gfx::new().unwrap();
             let class = WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: w!("Shellite.Test.Landing"), hbrBackground: CreateSolidBrush(COLORREF(INSIDE)), ..Default::default() };
             assert!(RegisterClassW(&class) != 0);
+            let class = WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: w!("Shellite.Test.Green"), hbrBackground: CreateSolidBrush(COLORREF(0x00ff00)), ..Default::default() };
+            assert!(RegisterClassW(&class) != 0);
             let screen = smooth_platform::util::monitors().into_iter().find(|m| m.primary).unwrap();
             let mut off = vec![];
             for (k, dark) in [1.0, 1.25, 1.5, 2.0].into_iter().flat_map(|k| [(k, true), (k, false)]) {
                 let look = smooth_platform::util::SystemLook { dark, transparency: true, animations: true, h24: true, language: "en", accent: None };
-                let st = State::new(Default::default(), look);
+                let mut st = State::new(Default::default(), look);
+                st.dress(dark, st.accent);
                 let motion = Motion { speed: if k == 1.0 { Speed::Normal } else { Speed::Snappy }, ..Default::default() };
                 let m = Monitor { scale: k, ..screen.clone() };
                 let (sw, sh) = (m.w, m.h);
@@ -1613,6 +1624,41 @@ mod tests {
                     GetClientRect(source, &mut c).unwrap();
                     let (x, y) = (p.x - m.x, p.y - m.y);
                     let real = (x, y, x + c.right, y + c.bottom);
+                    if !full {
+                        let green = CreateWindowExW(WS_EX_NOACTIVATE, w!("Shellite.Test.Green"), w!(""), WS_POPUP | WS_VISIBLE, m.x, m.y, sw, sh, None, None, None, None).unwrap();
+                        let mut ours = Thumbs::new(id(green));
+                        ours.show(&[(s.show, rect(0.0, 0.0, sw as f32, sh as f32))], 0.0);
+                        let at = wins::seen(h).unwrap().1.offset(-m.x as f32, -m.y as f32);
+                        let rail = rect(at.x, sh as f32 - 60.0 * k, at.w, (3.0 * k).round());
+                        for (name, to) in [("drop", icon), ("blind", rail)] {
+                            let mut cuts = vec![];
+                            // On a busy computer all of it may be missed.
+                            for _ in 0..3 {
+                                assert!(s.play(&st, motion, 1, false, |s, t| Ok(s.fly(t, h, to, at, true, true, None)?.map(|p| p.0))), "{name}");
+                                // Then it fades.
+                                let gone = s.passages[0].1.until() - Duration::from_millis(90);
+                                while Instant::now() < gone {
+                                    // The compositor is told what to draw between two messages.
+                                    let mut msg = MSG::default();
+                                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                                        DispatchMessageW(&msg);
+                                    }
+                                    cuts.extend(cut(&shot(green, sw, sh), sw));
+                                }
+                                s.end_passages();
+                                if !cuts.is_empty() {
+                                    break;
+                                }
+                            }
+                            // A circle of 22 units leaves 29 percent of them free, and a pixel is for its soft edge.
+                            let most = (22.0 * k * 0.293).ceil() as i32 + 1;
+                            if cuts.is_empty() || cuts.iter().any(|c| *c > most) {
+                                off.push(format!("{name} away, {k}, dark {dark}: corners of {cuts:?}, at most {most}"));
+                            }
+                        }
+                        drop(ours);
+                        let _ = DestroyWindow(green);
+                    }
                     let _ = ShowWindow(source, SW_MINIMIZE);
                     assert!(wins::minimized(h));
                     let at = wins::seen(h).unwrap().1.offset(-m.x as f32, -m.y as f32);

@@ -118,8 +118,12 @@ impl Stage<'_> {
 
     /// Glass sets out for the place of a window. It stays there until `arrive` or `turn_back`, for `patience` at most.
     pub fn send(&self, picture: Option<&Bitmap>, from: Rect, to: Rect, patience: Duration) -> Result<Passage> {
+        self.set_out(picture, from, from.h.min(from.w) * 0.28, to, patience)
+    }
+    /// The same from a place with corners of its own. Rounder than the shadow (`GlassStyle`), they would show it as black corners.
+    fn set_out(&self, picture: Option<&Bitmap>, from: Rect, radius: f32, to: Rect, patience: Duration) -> Result<Passage> {
         let mut p = self.begin(patience)?;
-        let g = self.glass(from, from.h.min(from.w) * 0.28)?;
+        let g = self.glass(from, radius)?;
         if let Some(b) = picture {
             let c = &self.gfx.compositor;
             let side = (from.w.min(from.h)).clamp(24.0 * self.scale, 72.0 * self.scale).round();
@@ -286,9 +290,11 @@ impl Stage<'_> {
         let hide = (REST + REST).as_secs_f32();
         let all = if away { time } else { time + REST };
         let mut p = if glass {
-            let p = self.send(badge, from, to, all)?;
+            let (small, large) = (icon.w.min(icon.h) * 0.28, CORNER * self.scale);
+            let (first, last) = if away { (large, small) } else { (small, large) };
+            let p = self.set_out(badge, from, first, to, all)?;
             if let Some(g) = &p.glass {
-                g.move_to(Shape { rect: to, radius: if away { icon.w.min(icon.h) * 0.28 } else { CORNER * self.scale } }, Some(s))?;
+                g.move_to(Shape { rect: to, radius: last }, Some(s))?;
                 // On its way in it is out of sight behind the picture by then.
                 fade(&g.root, None, 0.0, REST, time.saturating_sub(REST))?;
             }
