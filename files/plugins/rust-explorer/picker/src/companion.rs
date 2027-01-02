@@ -560,7 +560,10 @@ unsafe extern "system" fn hidden(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, id
 }
 
 pub(super) unsafe fn hide(h: HWND) -> bool {
-    GetPropW(h, MARK) == GetCurrentProcessId() as usize as HANDLE && ShowWindowAsync(h, SW_HIDE) != 0
+    // SW_HIDE can raise the owner over our list, even when the picker keeps the focus.
+    // Keep both windows in place on every hide, including the program's second show.
+    let flags = SWP_ASYNCWINDOWPOS | SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE;
+    GetPropW(h, MARK) == GetCurrentProcessId() as usize as HANDLE && SetWindowPos(h, null_mut(), 0, 0, 0, 0, flags) != 0
 }
 
 unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, several: &Several, mut warm: Option<Preparation>) {
@@ -647,7 +650,7 @@ unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, id:
         if active == h {
             if n < 3 && IsWindowVisible(h) != 0 && GetPropW(h, MARK) == GetCurrentProcessId() as usize as HANDLE {
                 ACTIVE.set((h, n + 1));
-                ShowWindowAsync(h, SW_HIDE);
+                hide(h);
             }
             return;
         }
@@ -782,6 +785,14 @@ mod tests {
     #[ignore = "creates an isolated Windows desktop"]
     fn the_picker_stays_above_its_owner_but_below_another_program() {
         use windows_sys::Win32::System::StationsAndDesktops::*;
+        use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+        unsafe extern "system" fn observe(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+            if msg == WM_WINDOWPOSCHANGING {
+                let flags = (*(lp as *const WINDOWPOS)).flags;
+                if flags & SWP_HIDEWINDOW != 0 { SetWindowLongPtrW(h, GWLP_USERDATA, flags as isize); }
+            }
+            DefSubclassProc(h, msg, wp, lp)
+        }
         unsafe {
             let name = crate::w(&format!("ShelliteOrder{}", std::process::id()));
             let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
@@ -791,7 +802,7 @@ mod tests {
             let make = |x, style, parent| CreateWindowExW(0, w!("BUTTON"), null(), WS_POPUP | style, x, 20, 200, 120, parent, null_mut(), null_mut(), null());
             let picker = make(20, WS_VISIBLE, null_mut());
             let owner = make(20, WS_VISIBLE | WS_DISABLED, null_mut());
-            let host = make(20, 0, owner);
+            let host = make(400, 0, owner);
             let other = make(140, WS_VISIBLE, null_mut());
             for h in [picker, owner, host, other] { assert!(!h.is_null()); }
             let at = |x| WindowFromPoint(POINT { x, y: 80 });
@@ -802,6 +813,25 @@ mod tests {
             assert_eq!(at(80), picker);
             assert_eq!(at(180), other);
             assert_eq!(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow(), active);
+            assert_ne!(SetPropW(host, MARK, GetCurrentProcessId() as usize as HANDLE), 0);
+            assert_ne!(SetWindowSubclass(host, Some(observe), 1, 0), 0);
+            for _ in 0..2 {
+                SetWindowLongPtrW(host, GWLP_USERDATA, 0);
+                SetWindowPos(host, null_mut(), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
+                assert_ne!(IsWindowVisible(host), 0);
+                assert_eq!(at(80), picker);
+                assert_eq!(at(180), other);
+                assert!(hide(host));
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 { DispatchMessageW(&m); }
+                assert_eq!(IsWindowVisible(host), 0);
+                let keep = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+                assert_eq!(GetWindowLongPtrW(host, GWLP_USERDATA) as u32 & keep, keep);
+                assert_eq!(at(80), picker);
+                assert_eq!(at(180), other);
+                assert_eq!(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow(), active);
+            }
+            RemovePropW(host, MARK);
             for h in [other, host, owner, picker] { DestroyWindow(h); }
             assert_ne!(SetThreadDesktop(saved), 0);
             CloseDesktop(desktop);
