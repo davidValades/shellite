@@ -262,6 +262,7 @@ unsafe fn run(window: &Window, folder: PathBuf, host: HWND, now: Question, mut u
     let mut shown = false;
     let mut settled = host.is_null();
     let mut insists = 0;
+    let mut order_checks = 2;
     let mut m = MSG::default();
     loop {
         let news = match first.take() {
@@ -298,7 +299,10 @@ unsafe fn run(window: &Window, folder: PathBuf, host: HWND, now: Question, mut u
             shown = true;
             v.focus.set(control(NAME));
             if window.painted.is_none() && !paint_covered(h) { return Choice::Windows; }
-            if !host.is_null() && !companion::can_show(host, &folder, v.saving) { return Choice::Windows; }
+            if !host.is_null() {
+                if !companion::can_show(host, &folder, v.saving) { return Choice::Windows; }
+                companion::above_owner(h, host);
+            }
             if !uncover(h) { return Choice::Windows; }
             if host.is_null() { winrust_common::fg::force(h); } else {
                 focus_if_active(h, host);
@@ -311,6 +315,10 @@ unsafe fn run(window: &Window, folder: PathBuf, host: HWND, now: Question, mut u
             if m.message == WM_QUIT { PostQuitMessage(m.wParam as i32); }
             return Choice::Windows;
         }
+        if !host.is_null() && m.hwnd.is_null() && m.message == companion::HIDDEN && m.wParam == host as usize {
+            companion::above_owner(h, host);
+            order_checks = 2;
+        }
         // Question with every message, since a menu takes the one that tells of it.
         if !settled {
             match update() {
@@ -318,6 +326,7 @@ unsafe fn run(window: &Window, folder: PathBuf, host: HWND, now: Question, mut u
                 HostUpdate::Windows => return Choice::Windows,
                 HostUpdate::Settled(a) => {
                     settled = true;
+                    companion::above_owner(h, host);
                     // While a folder is made, its name stands in place of the one of the file.
                     match &mut before_create {
                         Some(name) if now.name.as_ref() == Some(name) => if let Some(new) = &a.name { name.clone_from(new); },
@@ -444,6 +453,12 @@ unsafe fn run(window: &Window, folder: PathBuf, host: HWND, now: Question, mut u
                 // wanted in place of ours: after eight times in a row, 1.2 seconds.
                 insists = if settled && IsWindowVisible(host) != 0 { insists + 1 } else { 0 };
                 if IsWindow(host) == 0 || insists == 8 { return Choice::Windows; }
+                // The first timer message may already be queued when the hide arrives. Allow one full
+                // interval for a late change in window order, then stop checking.
+                if order_checks > 0 && settled && insists == 0 {
+                    order_checks -= 1;
+                    companion::above_owner(h, host);
+                }
                 focus_if_active(h, host);
                 continue;
             }

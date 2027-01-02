@@ -19,6 +19,8 @@ The picker receives [out-of-process window events](https://learn.microsoft.com/w
 
 When Windows shows the dialog, the picker checks the controls, process, folder and display again. It discards stale work. It uncovers the painted list before asking Windows to hide the original, so the program need not give up the foreground while the list is being drawn. A dialog that was already visible stays with Windows. The picker gives an unrecognised dialog back within about 200 ms of its appearance. A recognised dialog has a separate 1.2 second limit for preparation.
 
+Windows can put the calling program above the picker when it hides the original dialog, even if the picker still has keyboard focus. The picker listens for the hide on the dialog thread and, if necessary, moves just above the caller without activating itself. Other windows above the caller keep their place. Programs that keep their window always on top use the Windows dialog.
+
 When you accept or cancel, the picker keeps its window until the program closes the original dialog. It returns focus to the program only if the picker is still in front and the original owner is still there.
 
 After the program hides its dialog, the picker checks the suggested name and file types again. It checks the original dialog and the answer before posting the click. Type notifications and the click go into the host thread's queue in order. This lets the host call another COM apartment without failing with `RPC_E_CANTCALLOUT_ININPUTSYNCCALL`. The application still receives its own [Common Item Dialog](https://learn.microsoft.com/windows/win32/shell/common-file-dialog) result.

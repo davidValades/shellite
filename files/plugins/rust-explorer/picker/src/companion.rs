@@ -28,6 +28,7 @@ const VEIL: u32 = WM_APP + 5;
 const PREPARE: u32 = WM_APP + 6;
 const DISCARD: u32 = WM_APP + 7;
 const LOAD: u32 = WM_APP + 8;
+pub(super) const HIDDEN: u32 = WM_APP + 9;
 /// How long a dialog that is on screen may stay clear while it is not certain whose it is, and one that never comes.
 const VEIL_LIMIT: Duration = Duration::from_millis(200);
 const VEIL_FORGET: Duration = Duration::from_secs(3);
@@ -519,6 +520,9 @@ impl Preparation {
 /// A host that timed out has already been given back. Never hide it again.
 pub(super) unsafe fn can_show(h: HWND, folder: &Path, saving: bool) -> bool {
     let token = GetCurrentProcessId() as usize as HANDLE;
+    // An ordinary picker cannot cover a topmost owner. Leave its own dialog in place.
+    let owner = GetWindow(h, GW_OWNER);
+    if !owner.is_null() && GetWindowLongW(owner, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 { return false; }
     if GetPropW(h, MARK) != token || GetPropW(h, VEILED) != token || parts(h, true).is_none_or(|p| p.path != folder || p.save != saving) { return false; }
     VEILS.with_borrow(|v| v.iter().find(|v| v.0 == h).is_some_and(|(_, state)| {
         let mut s = state.0.lock().unwrap();
@@ -526,6 +530,33 @@ pub(super) unsafe fn can_show(h: HWND, folder: &Path, saving: bool) -> bool {
         s.held = true;
         true
     }))
+}
+
+/// Hiding an owned dialog can put the disabled owner above the picker, even when the picker still has the keyboard.
+/// Move only our window, just above that owner. Keep other programs in front and never take activation here.
+pub(super) unsafe fn above_owner(h: HWND, host: HWND) {
+    let owner = GetWindow(host, GW_OWNER);
+    if owner.is_null() || IsIconic(h) != 0 { return; }
+    let mut prev = h;
+    // The order can change during the walk.
+    for _ in 0..128 {
+        prev = GetWindow(prev, GW_HWNDPREV);
+        if prev.is_null() { return; }
+        if prev != owner { continue; }
+        let mut after = GetWindow(owner, GW_HWNDPREV);
+        if after == h { return; }
+        if !after.is_null() && GetWindowLongW(after, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 { after = HWND_TOP; }
+        SetWindowPos(h, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        return;
+    }
+}
+
+/// Wake the modal loop as soon as the program hides its dialog. Waiting for the next timer can leave
+/// the program on top for 150 ms. Only the thread of this dialog is watched, only while we show ours.
+unsafe extern "system" fn hidden(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, id: i32, _: u32, _: u32) {
+    if obj == OBJID_WINDOW && id == 0 && h == ACTIVE.get().0 {
+        PostThreadMessageW(GetCurrentThreadId(), HIDDEN, h as _, 0);
+    }
 }
 
 pub(super) unsafe fn hide(h: HWND) -> bool {
@@ -561,6 +592,8 @@ unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, sever
     let path = dialog.parts.path.clone();
     let proposed = dialog.parts.save.then(|| dialog.proposed.clone());
     let ask = Ask { owner: h, title: &title, folder: Some(&path), spec: &filters, kind: std::cell::Cell::new(dialog.kind), external: true };
+    let hook = SetWinEventHook(EVENT_OBJECT_HIDE, EVENT_OBJECT_HIDE, null_mut(), Some(hidden),
+        dialog.parts.pid, dialog.parts.thread, WINEVENT_OUTOFCONTEXT);
     let mut retry = Instant::now() + Duration::from_millis(40);
     let until = Instant::now() + HIDE_LIMIT;
     let update = || {
@@ -582,6 +615,7 @@ unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, sever
     let (result, front) = crate::show(&ask, proposed.as_deref(), warm.and_then(|w| w.window), update, |ours| {
         if proposed.is_none() { several.ask(h as isize, ours as isize); }
     });
+    if !hook.is_null() { UnhookWinEvent(hook); }
     // Another folder, a name in it, another dialog with the same number: then the program goes on with its own.
     if result == Choice::Windows || GetPropW(h, MARK) != token { return; }
     if result == Choice::Cancel {
@@ -742,6 +776,36 @@ mod tests {
         assert_eq!((masks("*.txt"), masks("Fotos"), masks("Fotos (todas)"), masks("Raro (*.a|b)")), ("*.txt", "*", "*", "*"));
         assert_eq!(spec(&["Texto (*.txt)".into(), "Todos".into()]).unwrap(), "Texto (*.txt)|*.txt|Todos|*|");
         assert!(spec(&[]).is_none() && spec(&["a|b".into()]).is_none());
+    }
+
+    #[test]
+    #[ignore = "creates an isolated Windows desktop"]
+    fn the_picker_stays_above_its_owner_but_below_another_program() {
+        use windows_sys::Win32::System::StationsAndDesktops::*;
+        unsafe {
+            let name = crate::w(&format!("ShelliteOrder{}", std::process::id()));
+            let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
+            assert!(!desktop.is_null());
+            let saved = GetThreadDesktop(GetCurrentThreadId());
+            assert_ne!(SetThreadDesktop(desktop), 0);
+            let make = |x, style, parent| CreateWindowExW(0, w!("BUTTON"), null(), WS_POPUP | style, x, 20, 200, 120, parent, null_mut(), null_mut(), null());
+            let picker = make(20, WS_VISIBLE, null_mut());
+            let owner = make(20, WS_VISIBLE | WS_DISABLED, null_mut());
+            let host = make(20, 0, owner);
+            let other = make(140, WS_VISIBLE, null_mut());
+            for h in [picker, owner, host, other] { assert!(!h.is_null()); }
+            let at = |x| WindowFromPoint(POINT { x, y: 80 });
+            assert_eq!(at(80), owner);
+            assert_eq!(at(180), other);
+            let active = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow();
+            above_owner(picker, host);
+            assert_eq!(at(80), picker);
+            assert_eq!(at(180), other);
+            assert_eq!(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow(), active);
+            for h in [other, host, owner, picker] { DestroyWindow(h); }
+            assert_ne!(SetThreadDesktop(saved), 0);
+            CloseDesktop(desktop);
+        }
     }
 
     #[test]
