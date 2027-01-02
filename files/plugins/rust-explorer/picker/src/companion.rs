@@ -25,6 +25,10 @@ const CHECK: u32 = WM_APP + 3;
 /// On a dialog that is still being made and cannot be seen when Windows shows it.
 const VEILED: PCWSTR = w!("Shellite.VeiledOpen");
 const VEIL: u32 = WM_APP + 5;
+const PREPARE: u32 = WM_APP + 6;
+const DISCARD: u32 = WM_APP + 7;
+const LOAD: u32 = WM_APP + 8;
+pub(super) const CHECK_ORDER: u32 = WM_APP + 9;
 /// How long a dialog that is on screen may stay clear while it is not certain whose it is, and one that never comes.
 const VEIL_LIMIT: Duration = Duration::from_millis(200);
 const VEIL_FORGET: Duration = Duration::from_secs(3);
@@ -116,10 +120,12 @@ fn spec(labels: &[String]) -> Option<String> {
 }
 /// The kinds of files a dialog offers, and which of them is chosen.
 unsafe fn kinds(types: HWND) -> Option<(Vec<String>, usize)> {
+    let start = Instant::now();
     let n = message(types, CB_GETCOUNT, 0, 0)?;
     let at = message(types, CB_GETCURSEL, 0, 0)?;
     if n == 0 || n > 200 || at >= n { return None; }
     let all: Option<Vec<String>> = (0..n).map(|i| {
+        if start.elapsed() > VEIL_LIMIT { return None; }
         let len = message(types, CB_GETLBTEXTLEN, i, 0).filter(|l| *l < 16384)?;
         let mut b = vec![0u16; len + 1];
         let got = message(types, CB_GETLBTEXT, i, b.as_mut_ptr() as _).filter(|g| *g <= len)?;
@@ -147,7 +153,15 @@ unsafe fn desktop_app(pid: u32) -> bool {
 unsafe fn added(h: HWND) -> bool {
     unsafe extern "system" fn each(c: HWND, found: LPARAM) -> BOOL {
         let known = matches!(GetDlgCtrlID(c), IDOK | IDCANCEL) && GetParent(c) == GetAncestor(c, GA_ROOT);
-        if IsWindowVisible(c) != 0 && !known && (class(c, "Button") || class(c, "#32770")) {
+        if !known && (class(c, "Button") || class(c, "#32770")) {
+            // IsWindowVisible is false for every child once we hide the host. A program
+            // can still add controls then. Ignore only ones it deliberately keeps hidden.
+            let root = GetAncestor(c, GA_ROOT);
+            let mut item = c;
+            while item != root {
+                if item.is_null() || GetWindowLongW(item, GWL_STYLE) as u32 & WS_VISIBLE == 0 { return 1; }
+                item = GetParent(item);
+            }
             *(found as *mut bool) = true;
             return 0;
         }
@@ -205,6 +219,10 @@ struct Parts { pid: u32, thread: u32, save: bool, name: HWND, ok: HWND, types: H
 #[derive(PartialEq)]
 struct Dialog { parts: Parts, labels: Vec<String>, kind: usize, proposed: String }
 
+// SAFETY: the HWNDs in this snapshot are opaque identifiers of foreign windows.
+// No pointers are dereferenced and the controls are checked again before use.
+unsafe impl Send for Dialog {}
+
 /// All that can be told without waiting for the program, which is busy with its new window. `initial`: it is not hidden yet.
 unsafe fn parts(h: HWND, initial: bool) -> Option<Parts> {
     if !built(h) || (initial && IsWindowVisible(h) == 0) || IsWindowEnabled(h) == 0 { return None; }
@@ -232,6 +250,7 @@ unsafe fn parts(h: HWND, initial: bool) -> Option<Parts> {
 /// The name and type must still match when the user confirms.
 unsafe fn identify(h: HWND) -> Option<Dialog> {
     let parts = parts(h, false)?;
+    if added(h) { return None; }
     let proposed = label(parts.name)?;
     if !accepts_name(parts.save, &proposed) { return None; }
     let (labels, kind) = kinds(parts.types)?;
@@ -240,7 +259,7 @@ unsafe fn identify(h: HWND) -> Option<Dialog> {
 
 /// Windows tells about a dialog only when it is on screen already, but makes it some hundred milliseconds before. Until it is
 /// known whether ours takes its place, it is clear. Only a dialog not shown yet: one in use is never touched.
-unsafe fn veil(h: HWND, token: HANDLE, pipe: &mut ChildStdin) {
+unsafe fn veil(h: HWND, token: HANDLE, pipe: &mut ChildStdin, warm: &mut Option<Preparation>) {
     if !class(h, "#32770") || IsWindowVisible(h) != 0 || !GetPropW(h, MARK).is_null() || !GetPropW(h, VEILED).is_null() { return; }
     let owner = GetWindow(h, GW_OWNER);
     if !owner.is_null() && !GetPropW(owner, OURS).is_null() { return; }
@@ -253,10 +272,15 @@ unsafe fn veil(h: HWND, token: HANDLE, pipe: &mut ChildStdin) {
     if pipe.write_all(&(h as usize).to_ne_bytes()).is_err() || SetPropW(h, VEILED, token) == 0 { return; }
     let state = Arc::new((Mutex::new(Cover::default()), Condvar::new()));
     let (window, mark, shared) = (h as usize, token as usize, state.clone());
-    match std::thread::Builder::new().spawn(move || cover(window as HWND, mark as HANDLE, &shared)) {
+    let ui = GetCurrentThreadId();
+    match std::thread::Builder::new().spawn(move || {
+        cover(window as HWND, mark as HANDLE, &shared);
+        PostThreadMessageW(ui, DISCARD, window, 0);
+    }) {
         Ok(_) => VEILS.with_borrow_mut(|v| {
             v.retain(|(_, s)| !s.0.lock().unwrap().over);
             v.push((h, state));
+            if warm.is_none() { *warm = Preparation::start(h, token, ui); }
         }),
         Err(_) => { RemovePropW(h, VEILED); }
     }
@@ -266,6 +290,8 @@ unsafe fn veil(h: HWND, token: HANDLE, pipe: &mut ChildStdin) {
 struct Cover {
     /// Being dealt with, which takes as long as somebody looks for a file in ours. `lift` always follows.
     held: bool,
+    /// The controls matched. Give a busy application time to finish, even if our UI thread blocks.
+    preparing: bool,
     /// It has to be seen again.
     over: bool,
 }
@@ -284,7 +310,8 @@ fn cover(h: HWND, token: HANDLE, state: &(Mutex<Cover>, Condvar)) {
         while !s.over {
             if s.held { s = state.1.wait(s).unwrap(); continue; }
             if IsWindowVisible(h) != 0 { shown.get_or_insert_with(Instant::now); }
-            let late = shown.is_some_and(|t| t.elapsed() > VEIL_LIMIT);
+            let limit = if s.preparing { HIDE_LIMIT } else { VEIL_LIMIT };
+            let late = shown.is_some_and(|t| t.elapsed() > limit);
             if late || begun.elapsed() > VEIL_FORGET || IsWindow(h) == 0 { s.over = true; break; }
             s = state.1.wait_timeout(s, Duration::from_millis(20)).unwrap().0;
         }
@@ -314,7 +341,8 @@ unsafe fn unveil(h: HWND, token: HANDLE) {
 
 unsafe fn restore(h: HWND, token: HANDLE) {
     if GetPropW(h, MARK) != token { return; }
-    ShowWindowAsync(h, SW_SHOWNORMAL);
+    // Even a visible dialog may have a hide pending in its queue. Put the show after it.
+    ShowWindowAsync(h, if IsWindowVisible(h) != 0 { SW_SHOWNA } else { SW_SHOWNORMAL });
     RemovePropW(h, MARK);
 }
 
@@ -399,8 +427,10 @@ unsafe fn set_kind(d: &Dialog, kind: usize) -> bool {
     if kind >= d.labels.len() || GetWindowThreadProcessId(parent, null_mut()) != d.parts.thread
         || message(combo, CB_SETCURSEL, kind, 0) != Some(kind) { return false; }
     let id = (GetDlgCtrlID(combo) & 0xffff) as usize;
+    // The host may call another COM apartment on a type change as well as on acceptance.
+    // Queue both notifications on the same thread as the final BM_CLICK, in that order.
     for event in [CBN_SELCHANGE, CBN_SELENDOK] {
-        if message(parent, WM_COMMAND, id | (event as usize) << 16, combo as _).is_none() { return false; }
+        if PostMessageW(parent, WM_COMMAND, id | (event as usize) << 16, combo as _) == 0 { return false; }
     }
     message(combo, CB_GETCURSEL, 0, 0) == Some(kind)
 }
@@ -444,58 +474,209 @@ unsafe fn leaves(h: HWND) -> bool {
     false
 }
 
-unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, several: &Several) {
+/// Only one tentative window. No folder or window is kept ready between requests.
+/// The controls can answer before the program enters ShowWindow, then be busy for another 100 ms.
+struct Preparation {
+    host: HWND,
+    window: Option<crate::Window>,
+    fields: mpsc::Receiver<EarlyFields>,
+    early: Option<EarlyFields>,
+}
+struct EarlyFields {
+    save: bool,
+    name: usize,
+    types: usize,
+    labels: Vec<String>,
+    kind: usize,
+    proposed: String,
+}
+
+impl Preparation {
+    unsafe fn start(h: HWND, token: HANDLE, ui: u32) -> Option<Self> {
+        let (send, fields_rx) = mpsc::channel();
+        let (window, mark) = (h as usize, token as usize);
+        std::thread::Builder::new().spawn(move || {
+            let h = window as HWND;
+            let start = Instant::now();
+            let mut asked = false;
+            while start.elapsed() < VEIL_FORGET && GetPropW(h, VEILED) as usize == mark && GetPropW(h, MARK).is_null() && IsWindowVisible(h) == 0 {
+                if built(h) && let Some(button) = label(GetDlgItem(h, IDOK)) {
+                    let save = save_button(&button);
+                    if !save && !open_button(&button) { return; }
+                    if !asked {
+                        PostThreadMessageW(ui, PREPARE, window, save as isize);
+                        asked = true;
+                    }
+                    if let Some((name, types)) = fields(h, save) && let Some((labels, kind)) = kinds(types)
+                        && let Some(proposed) = label(name) && accepts_name(save, &proposed) {
+                        let _ = send.send(EarlyFields { save, name: name as usize, types: types as usize, labels, kind, proposed });
+                        PostThreadMessageW(ui, LOAD, window, 0);
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }).ok()?;
+        Some(Self { host: h, window: None, fields: fields_rx, early: None })
+    }
+}
+
+/// A host that timed out has already been given back. Never hide it again.
+pub(super) unsafe fn can_show(h: HWND, folder: &Path, saving: bool) -> bool {
+    let token = GetCurrentProcessId() as usize as HANDLE;
+    // An ordinary picker cannot cover a topmost owner. Leave its own dialog in place.
+    let owner = GetWindow(h, GW_OWNER);
+    if !owner.is_null() && GetWindowLongW(owner, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 { return false; }
+    if GetPropW(h, MARK) != token || GetPropW(h, VEILED) != token || parts(h, true).is_none_or(|p| p.path != folder || p.save != saving) { return false; }
+    VEILS.with_borrow(|v| v.iter().find(|v| v.0 == h).is_some_and(|(_, state)| {
+        let mut s = state.0.lock().unwrap();
+        if s.over { return false; }
+        s.held = true;
+        true
+    }))
+}
+
+/// Hiding an owned dialog can put the disabled owner above the picker, even when the picker still has the keyboard.
+/// Move only our window, just above that owner. Keep other programs in front and never take activation here.
+pub(super) unsafe fn above_owner(h: HWND, host: HWND) {
+    let owner = GetWindow(host, GW_OWNER);
+    if owner.is_null() || IsIconic(h) != 0 { return; }
+    let mut prev = h;
+    // The order can change during the walk.
+    for _ in 0..128 {
+        prev = GetWindow(prev, GW_HWNDPREV);
+        if prev.is_null() { return; }
+        if prev != owner { continue; }
+        let mut after = GetWindow(owner, GW_HWNDPREV);
+        if after == h { return; }
+        if !after.is_null() && GetWindowLongW(after, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 { after = HWND_TOP; }
+        SetWindowPos(h, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        return;
+    }
+}
+
+/// A program can raise its owner after both the hide and show notifications. Watch desktop
+/// order changes from that program while the picker is open. Ignore changes inside controls.
+unsafe extern "system" fn reordered(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
+    let host = ACTIVE.get().0;
+    if !host.is_null() && h == GetDesktopWindow() {
+        PostThreadMessageW(GetCurrentThreadId(), CHECK_ORDER, host as _, 0);
+    }
+}
+
+/// Wake the modal loop on a hide or a repeated show. Waiting for the next timer can leave
+/// the program on top for 150 ms. Only the thread of this dialog is watched, only while we show ours.
+unsafe extern "system" fn hidden(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, id: i32, _: u32, _: u32) {
+    if obj == OBJID_WINDOW && id == 0 && h == ACTIVE.get().0 {
+        PostThreadMessageW(GetCurrentThreadId(), CHECK_ORDER, h as _, 0);
+    }
+}
+
+pub(super) unsafe fn hide(h: HWND) -> bool {
+    // SW_HIDE can raise the owner over our list, even when the picker keeps the focus.
+    // Keep both windows in place on every hide, including the program's second show.
+    let flags = SWP_ASYNCWINDOWPOS | SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE;
+    GetPropW(h, MARK) == GetCurrentProcessId() as usize as HANDLE && SetWindowPos(h, null_mut(), 0, 0, 0, 0, flags) != 0
+}
+
+/// A host may be busy showing its dialog again when the first hide arrives. Keep the
+/// picker free to handle the change of order while we wait for the final fields.
+unsafe fn read_back(h: HWND) -> Option<mpsc::Receiver<(Dialog, String)>> {
+    let (tx, rx) = mpsc::channel();
+    let (window, ui) = (h as usize, GetCurrentThreadId());
+    std::thread::Builder::new().spawn(move || {
+        let h = window as HWND;
+        if GetPropW(h, MARK) == GetCurrentProcessId() as usize as HANDLE
+            && let Some(d) = identify(h) && tx.send((d, label(h).unwrap_or_default())).is_ok() {
+            PostThreadMessageW(ui, WM_NULL, 0, 0);
+        }
+    }).ok()?;
+    Some(rx)
+}
+
+unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored, several: &Several, mut warm: Option<Preparation>) {
     let begun = Instant::now();
     let token = GetCurrentProcessId() as usize as HANDLE;
-    while parts(h, true).is_none() {
-        // A program that is busy may not have finished it, or not answer in time.
-        if !built(h) || IsWindowVisible(h) == 0 || begun.elapsed() > Duration::from_millis(400) { return; }
-        if begun.elapsed() > VEIL_LIMIT { lift(h); }
+    let initial = loop {
+        if GetPropW(h, VEILED) != token || !built(h) || IsWindowVisible(h) == 0 || begun.elapsed() > VEIL_LIMIT { return; }
+        if let Some(p) = parts(h, true) { break p; }
         std::thread::sleep(Duration::from_millis(10));
-    }
+    };
     if !GetPropW(h, MARK).is_null() || pipe.write_all(&(h as usize).to_ne_bytes()).is_err() || SetPropW(h, MARK, token) == 0 { return; }
     let _hidden = Hidden::new(h, token, restored);
-    // Some hosts show the dialog again during initialisation, before our event loop can
-    // receive the second SHOW. Space out retries while the host is busy handling the first.
-    let start = Instant::now();
-    let mut retry = Duration::ZERO;
-    while IsWindowVisible(h) != 0 {
-        let elapsed = start.elapsed();
-        if elapsed >= HIDE_LIMIT || GetPropW(h, MARK) != token { return; }
-        if elapsed >= retry {
-            if ShowWindowAsync(h, SW_HIDE) == 0 { return; }
-            retry = elapsed + Duration::from_millis(40);
-        }
-        std::thread::sleep(Duration::from_millis(3));
-    }
-    // It stays clear as well for as long as it is hidden: many programs show it again once they are idle, and it takes them a moment
-    // to hide it a second time. Whoever gets it back sees it, since `lift` follows when this returns.
-    // Give the controls their own deadline, independent of how long the host took to hide.
-    let hidden = Instant::now();
-    let dialog = loop {
-        if GetPropW(h, MARK) != token { return; }
-        if let Some(d) = identify(h) { break d; }
-        if hidden.elapsed() >= Duration::from_millis(400) || !built(h) { return; }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    let Some(spec) = spec(&dialog.labels) else { return };
-    if GetPropW(h, MARK) != token { return; }
-    let owner = GetWindow(h, GW_OWNER);
-    let title = label(h).unwrap_or_default();
-    let ask = Ask { owner: h, title: &title, folder: Some(&dialog.parts.path), spec: &spec, kind: std::cell::Cell::new(dialog.kind), external: true };
-    let result = if dialog.parts.save {
-        crate::show(&ask, Some(&dialog.proposed), |_| {})
+    VEILS.with_borrow(|v| if let Some((_, state)) = v.iter().find(|v| v.0 == h) { state.0.lock().unwrap().preparing = true; });
+    let early = warm.as_mut().and_then(|w| w.early.take().or_else(|| w.fields.try_recv().ok()))
+        .filter(|f| f.save == initial.save && f.name == initial.name as usize && f.types == initial.types as usize);
+    let mut dialog = if let Some(EarlyFields { labels, kind, proposed, .. }) = early {
+        Dialog { parts: initial, labels, kind, proposed }
     } else {
-        crate::open(&ask, |ours| several.ask(h as isize, ours as isize))
+        loop {
+            if GetPropW(h, MARK) != token || begun.elapsed() >= HIDE_LIMIT || !built(h) { return; }
+            if let Some(d) = identify(h) { break d; }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     };
+    let Some(filters) = spec(&dialog.labels) else { return };
+    let owner = GetWindow(h, GW_OWNER);
+    let owner_thread = if owner.is_null() { 0 } else { GetWindowThreadProcessId(owner, null_mut()) };
+    let title = label(h).unwrap_or_default();
+    let path = dialog.parts.path.clone();
+    let proposed = dialog.parts.save.then(|| dialog.proposed.clone());
+    let ask = Ask { owner: h, title: &title, folder: Some(&path), spec: &filters, kind: std::cell::Cell::new(dialog.kind), external: true };
+    let order = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, null_mut(), Some(reordered),
+        dialog.parts.pid, 0, WINEVENT_OUTOFCONTEXT);
+    let hook = SetWinEventHook(EVENT_OBJECT_HIDE, EVENT_OBJECT_HIDE, null_mut(), Some(hidden),
+        dialog.parts.pid, dialog.parts.thread, WINEVENT_OUTOFCONTEXT);
+    let mut retry = Instant::now() + Duration::from_millis(40);
+    let until = Instant::now() + HIDE_LIMIT;
+    let mut reading: Option<mpsc::Receiver<(Dialog, String)>> = None;
+    let update = || {
+        use crate::{Question, HostUpdate};
+        if GetPropW(h, MARK) != token || Instant::now() >= until { return HostUpdate::Windows; }
+        if IsWindowVisible(h) != 0 {
+            if Instant::now() >= retry {
+                if !hide(h) { return HostUpdate::Windows; }
+                retry = Instant::now() + Duration::from_millis(40);
+            }
+            return HostUpdate::Waiting;
+        }
+        let Some(rx) = &reading else {
+            reading = read_back(h);
+            return if reading.is_some() { HostUpdate::Waiting } else { HostUpdate::Windows };
+        };
+        let (d, title) = match rx.try_recv() {
+            Ok(d) => d,
+            Err(mpsc::TryRecvError::Empty) => return HostUpdate::Waiting,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                reading = None;
+                return HostUpdate::Waiting;
+            }
+        };
+        if d.parts != dialog.parts { return HostUpdate::Windows; }
+        let Some(spec) = spec(&d.labels) else { return HostUpdate::Windows };
+        dialog = d;
+        HostUpdate::Settled(Question { title, spec, kind: dialog.kind, name: dialog.parts.save.then(|| dialog.proposed.clone()) })
+    };
+    let (result, front) = crate::show(&ask, proposed.as_deref(), warm.and_then(|w| w.window), update, |ours| {
+        if proposed.is_none() { several.ask(h as isize, ours as isize); }
+    });
+    if !order.is_null() { UnhookWinEvent(order); }
+    if !hook.is_null() { UnhookWinEvent(hook); }
     // Another folder, a name in it, another dialog with the same number: then the program goes on with its own.
-    if result == Choice::Windows || GetPropW(h, MARK) != token || identify(h).as_ref() != Some(&dialog) { return; }
+    if result == Choice::Windows || GetPropW(h, MARK) != token { return; }
+    if result == Choice::Cancel {
+        if parts(h, false).as_ref() != Some(&dialog.parts) { return; }
+    } else if identify(h).as_ref() != Some(&dialog) { return; }
     match result {
         Choice::Files(files) => { if !answer(h, &dialog, &files, ask.kind.get()) { return; } }
         Choice::Cancel => { if PostMessageW(h, WM_COMMAND, IDCANCEL as _, 0) == 0 { return; } }
         Choice::Windows => return,
     }
-    if leaves(h) && !owner.is_null() && IsWindowVisible(owner) != 0 { SetForegroundWindow(owner); }
+    // Never take focus back from a program the user switched to while the answer was being checked.
+    if leaves(h) && owner_thread != 0 && GetWindowThreadProcessId(owner, null_mut()) == owner_thread
+        && IsWindowVisible(owner) != 0 && IsIconic(owner) == 0 && front.as_ref().is_some_and(|w| GetForegroundWindow() == w.h) {
+        SetForegroundWindow(owner);
+    }
 }
 
 /// The parts only a dialog for files has are made long before it is shown.
@@ -512,7 +693,9 @@ unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, id:
         if active == h {
             if n < 3 && IsWindowVisible(h) != 0 && GetPropW(h, MARK) == GetCurrentProcessId() as usize as HANDLE {
                 ACTIVE.set((h, n + 1));
-                ShowWindowAsync(h, SW_HIDE);
+                // Showing the dialog can raise its owner before the next hide takes effect.
+                PostThreadMessageW(GetCurrentThreadId(), CHECK_ORDER, h as _, 0);
+                hide(h);
             }
             return;
         }
@@ -557,6 +740,7 @@ pub fn run(mut args: impl Iterator<Item = String>) {
         std::thread::spawn(names::learn);
         let several = Several::new();
         let mut restored = Restored::default();
+        let mut warm: Option<Preparation> = None;
         let hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, null_mut(), Some(shown), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         let making = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, null_mut(), Some(made), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         let token = GetCurrentProcessId() as usize as HANDLE;
@@ -566,13 +750,29 @@ pub fn run(mut args: impl Iterator<Item = String>) {
         while !hook.is_null() && winrust_common::msg::next(&mut m) {
             if m.hwnd.is_null() && m.message == CHECK {
                 let h = m.wParam as HWND;
-                VEILS.with_borrow(|v| if let Some((_, state)) = v.iter().find(|v| v.0 == h) { state.0.lock().unwrap().held = true; });
+                // The modal loop cannot look after a second, speculative window.
+                let ready = warm.take().filter(|w| w.host == h);
                 // Showing a fallback emits the same event as a new Open dialog.
-                if !restored.consume(h) && let Some(pipe) = reader.stdin.as_mut() { present(h, pipe, &mut restored, &several); }
+                if !restored.consume(h) && let Some(pipe) = reader.stdin.as_mut() { present(h, pipe, &mut restored, &several, ready); }
                 // Whatever has become of it, it can be seen again.
                 lift(h);
             } else if m.hwnd.is_null() && m.message == VEIL {
-                if let Some(pipe) = reader.stdin.as_mut() { veil(m.wParam as HWND, token, pipe); }
+                if let Some(pipe) = reader.stdin.as_mut() { veil(m.wParam as HWND, token, pipe, &mut warm); }
+            } else if m.hwnd.is_null() && matches!(m.message, PREPARE | LOAD) {
+                let Some(w) = warm.as_mut().filter(|w| w.host == m.wParam as HWND && GetPropW(w.host, VEILED) == token) else { continue };
+                if m.message == PREPARE {
+                    w.window = crate::Window::new(w.host, null_mut(), m.lParam != 0);
+                } else {
+                    w.early = w.fields.try_recv().ok();
+                    if let Some(window) = &mut w.window && let Some(p) = parts(w.host, false) { window.start(p.path); }
+                }
+            } else if m.message == crate::READY && let Some(w) = warm.as_mut()
+                && let Some(window) = w.window.as_mut().filter(|window| window.h == m.hwnd) {
+                if GetPropW(w.host, VEILED) == token && let Some(f) = &w.early && let Some(spec) = spec(&f.labels) {
+                    window.paint_first(crate::Question { title: label(w.host).unwrap_or_default(), spec, kind: f.kind, name: f.save.then(|| f.proposed.clone()) });
+                }
+            } else if m.hwnd.is_null() && m.message == DISCARD {
+                warm.take_if(|w| w.host == m.wParam as HWND);
             } else { TranslateMessage(&m); DispatchMessageW(&m); }
         }
         // The second process does what their threads no longer get done.
@@ -624,6 +824,133 @@ mod tests {
         assert_eq!((masks("*.txt"), masks("Fotos"), masks("Fotos (todas)"), masks("Raro (*.a|b)")), ("*.txt", "*", "*", "*"));
         assert_eq!(spec(&["Texto (*.txt)".into(), "Todos".into()]).unwrap(), "Texto (*.txt)|*.txt|Todos|*|");
         assert!(spec(&[]).is_none() && spec(&["a|b".into()]).is_none());
+    }
+
+    #[test]
+    #[ignore = "creates an isolated Windows desktop"]
+    fn the_picker_stays_above_its_owner_but_below_another_program() {
+        use windows_sys::Win32::System::StationsAndDesktops::*;
+        use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+        unsafe extern "system" fn observe(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+            if msg == WM_WINDOWPOSCHANGING {
+                let flags = (*(lp as *const WINDOWPOS)).flags;
+                if flags & SWP_HIDEWINDOW != 0 { SetWindowLongPtrW(h, GWLP_USERDATA, flags as isize); }
+            }
+            DefSubclassProc(h, msg, wp, lp)
+        }
+        unsafe {
+            let name = crate::w(&format!("ShelliteOrder{}", std::process::id()));
+            let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
+            assert!(!desktop.is_null());
+            let saved = GetThreadDesktop(GetCurrentThreadId());
+            assert_ne!(SetThreadDesktop(desktop), 0);
+            let make = |x, style, parent| CreateWindowExW(0, w!("BUTTON"), null(), WS_POPUP | style, x, 20, 200, 120, parent, null_mut(), null_mut(), null());
+            let picker = make(20, WS_VISIBLE, null_mut());
+            let owner = make(20, WS_VISIBLE | WS_DISABLED, null_mut());
+            let host = CreateWindowExW(0, w!("#32770"), null(), WS_POPUP, 400, 20, 200, 120, owner, null_mut(), null_mut(), null());
+            let other = make(140, WS_VISIBLE, null_mut());
+            for h in [picker, owner, host, other] { assert!(!h.is_null()); }
+            let at = |x| WindowFromPoint(POINT { x, y: 80 });
+            assert_eq!(at(80), owner);
+            assert_eq!(at(180), other);
+            let active = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow();
+            above_owner(picker, host);
+            assert_eq!(at(80), picker);
+            assert_eq!(at(180), other);
+            assert_eq!(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow(), active);
+            assert_ne!(SetPropW(host, MARK, GetCurrentProcessId() as usize as HANDLE), 0);
+            assert_ne!(SetWindowSubclass(host, Some(observe), 1, 0), 0);
+            for repeat in [false, true] {
+                SetWindowLongPtrW(host, GWLP_USERDATA, 0);
+                SetWindowPos(host, null_mut(), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
+                assert_ne!(IsWindowVisible(host), 0);
+                assert_eq!(at(80), picker);
+                assert_eq!(at(180), other);
+                let mut m = MSG::default();
+                if repeat {
+                    // The program moved in front between the first hide and the next show.
+                    SetWindowPos(picker, owner, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                    assert_eq!(at(80), owner);
+                    ACTIVE.set((host, 0));
+                    shown(null_mut(), EVENT_OBJECT_SHOW, host, OBJID_WINDOW, 0, 0, 0);
+                    ACTIVE.set((null_mut(), 0));
+                    assert_ne!(PeekMessageW(&mut m, null_mut(), CHECK_ORDER, CHECK_ORDER, PM_REMOVE), 0);
+                    assert!(m.hwnd.is_null() && m.wParam == host as usize);
+                    above_owner(picker, host);
+                } else {
+                    assert!(hide(host));
+                }
+                while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 { DispatchMessageW(&m); }
+                assert_eq!(IsWindowVisible(host), 0);
+                let keep = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+                assert_eq!(GetWindowLongPtrW(host, GWLP_USERDATA) as u32 & keep, keep);
+                assert_eq!(at(80), picker);
+                assert_eq!(at(180), other);
+                assert_eq!(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow(), active);
+            }
+            // The owner moves again without another show or hide. Only the order event can wake us.
+            ACTIVE.set((host, 0));
+            let hook = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, null_mut(), Some(reordered),
+                GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+            assert!(!hook.is_null());
+            SetWindowPos(owner, other, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+            assert_eq!(at(80), owner);
+            let mut m = MSG::default();
+            let until = Instant::now() + Duration::from_secs(1);
+            while PeekMessageW(&mut m, null_mut(), CHECK_ORDER, CHECK_ORDER, PM_REMOVE) == 0 {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            UnhookWinEvent(hook);
+            ACTIVE.set((null_mut(), 0));
+            assert!(m.hwnd.is_null() && m.wParam == host as usize);
+            above_owner(picker, host);
+            assert_eq!(at(80), picker);
+            assert_eq!(at(180), other);
+            assert_eq!(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow(), active);
+            RemovePropW(host, MARK);
+            for h in [other, host, owner, picker] { DestroyWindow(h); }
+            assert_ne!(SetThreadDesktop(saved), 0);
+            CloseDesktop(desktop);
+        }
+    }
+
+    #[test]
+    fn a_late_custom_button_counts_even_after_hiding_the_host() {
+        unsafe {
+            let host = CreateWindowExW(0, w!("STATIC"), null(), WS_POPUP, 0, 0, 32, 32, null_mut(), null_mut(), null_mut(), null());
+            assert!(!host.is_null());
+            let button = |style, id| CreateWindowExW(0, w!("BUTTON"), null(), WS_CHILD | style, 0, 0, 16, 16, host, id as _, null_mut(), null());
+            assert!(!button(WS_VISIBLE, IDOK).is_null());
+            assert!(!button(0, 900).is_null());
+            assert!(!added(host));
+            assert!(!button(WS_VISIBLE, 901).is_null());
+            let found = added(host);
+            DestroyWindow(host);
+            assert!(found);
+        }
+    }
+
+    #[test]
+    fn type_notifications_are_queued_before_the_click() {
+        unsafe {
+            let parent = CreateWindowExW(0, w!("STATIC"), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null());
+            let combo = CreateWindowExW(0, w!("COMBOBOX"), null(), WS_CHILD | CBS_DROPDOWNLIST as u32, 0, 0, 0, 0, parent, TYPES as _, null_mut(), null());
+            assert!(!combo.is_null());
+            for label in [w!("HTML"), w!("Text")] { SendMessageW(combo, CB_ADDSTRING, 0, label as _); }
+            let d = Dialog {
+                parts: Parts { pid: GetCurrentProcessId(), thread: GetCurrentThreadId(), save: true, name: null_mut(), ok: null_mut(), types: combo, path: PathBuf::new() },
+                labels: vec!["HTML".into(), "Text".into()], kind: 0, proposed: String::new(),
+            };
+            assert!(set_kind(&d, 1));
+            let mut m = MSG::default();
+            for event in [CBN_SELCHANGE, CBN_SELENDOK] {
+                assert_ne!(PeekMessageW(&mut m, parent, WM_COMMAND, WM_COMMAND, PM_REMOVE), 0);
+                assert_eq!((m.wParam, m.lParam), (TYPES as usize | (event as usize) << 16, combo as isize));
+            }
+            assert_eq!(PeekMessageW(&mut m, parent, WM_COMMAND, WM_COMMAND, PM_REMOVE), 0);
+            DestroyWindow(parent);
+        }
     }
 
     #[test]
@@ -698,6 +1025,18 @@ mod tests {
             drop(Hidden::new(h, token, &mut restored));
             assert!(restored.consume(h));
             let mut m = MSG::default();
+            while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 { DispatchMessageW(&m); }
+            assert_ne!(IsWindowVisible(h), 0);
+            assert!(GetPropW(h, MARK).is_null());
+
+            // The program may still be busy with its dialog when we give it back. Both requests go
+            // to its input queue before it can process either of them.
+            assert_ne!(SetPropW(h, MARK, token), 0);
+            let hwnd = h as usize;
+            std::thread::spawn(move || {
+                assert!(hide(hwnd as HWND));
+                restore(hwnd as HWND, GetCurrentProcessId() as usize as HANDLE);
+            }).join().unwrap();
             while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 { DispatchMessageW(&m); }
             assert_ne!(IsWindowVisible(h), 0);
             assert!(GetPropW(h, MARK).is_null());

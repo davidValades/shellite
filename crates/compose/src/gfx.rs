@@ -22,6 +22,7 @@ pub struct Gfx {
     pub factory: ID2D1Factory1,
     device: RefCell<ID2D1Device>,
     d3d: RefCell<ID3D11Device>,
+    compact_warp: bool,
     surfaces: CompositionGraphicsDevice,
     /// Bumped when the graphics device is replaced; every surface must be painted again.
     generation: Cell<u64>,
@@ -30,12 +31,14 @@ pub struct Gfx {
 /// Painting happens on the processor: a page is a few milliseconds of work, once, and every
 /// movement after that belongs to the system compositor. A device on the graphics card paints no
 /// faster and costs some 80 MB of driver memory, a dozen threads, and on laptops an awake card.
-fn d3d_device() -> Result<ID3D11Device> {
+fn d3d_device(compact_warp: bool) -> Result<ID3D11Device> {
     unsafe {
         let mut dev = None;
         let mut last = Error::empty();
-        for kind in [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] {
-            match D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None) {
+        let bgra = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        let compact = compact_warp.then_some((D3D_DRIVER_TYPE_WARP, bgra | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS));
+        for (kind, flags) in compact.into_iter().chain([(D3D_DRIVER_TYPE_WARP, bgra), (D3D_DRIVER_TYPE_HARDWARE, bgra)]) {
+            match D3D11CreateDevice(None, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, None) {
                 Ok(()) => break,
                 Err(e) => last = e,
             }
@@ -47,13 +50,21 @@ fn d3d_device() -> Result<ID3D11Device> {
 impl Gfx {
     /// The calling thread needs a dispatcher queue.
     pub fn new() -> Result<Rc<Gfx>> {
+        Self::create(false)
+    }
+    /// For an infrequently repainted window, avoid a pool of WARP rendering workers.
+    /// The calling thread still needs a dispatcher queue.
+    pub fn for_single_window() -> Result<Rc<Gfx>> {
+        Self::create(true)
+    }
+    fn create(compact_warp: bool) -> Result<Rc<Gfx>> {
         unsafe {
             let compositor = Compositor::new()?;
             let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let d3d = d3d_device()?;
+            let d3d = d3d_device(compact_warp)?;
             let device = factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
             let surfaces = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
-            Ok(Rc::new(Gfx { compositor, shared: Rc::new(Shared::new(&factory)?), factory, device: RefCell::new(device), d3d: RefCell::new(d3d), surfaces, generation: Cell::new(1) }))
+            Ok(Rc::new(Gfx { compositor, shared: Rc::new(Shared::new(&factory)?), factory, device: RefCell::new(device), d3d: RefCell::new(d3d), compact_warp, surfaces, generation: Cell::new(1) }))
         }
     }
     /// Only what is needed to measure text.
@@ -70,7 +81,7 @@ impl Gfx {
                 return false;
             }
             let made = (|| -> Result<()> {
-                let d3d = d3d_device()?;
+                let d3d = d3d_device(self.compact_warp)?;
                 let device = self.factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
                 self.surfaces.cast::<ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&device)?;
                 *self.d3d.borrow_mut() = d3d;
@@ -203,15 +214,27 @@ mod tests {
 
     #[test]
     fn a_layer_reuses_the_drawing_surface_across_repaints_and_resizes() -> Result<()> {
+        check_layer(false)
+    }
+
+    #[test]
+    fn a_single_window_repaints_after_trimming_and_resizing() -> Result<()> {
+        check_layer(true)
+    }
+
+    fn check_layer(compact: bool) -> Result<()> {
         unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
         let _queue =
             unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
-        let gfx = Gfx::new()?;
+        let gfx = if compact { Gfx::for_single_window()? } else { Gfx::new()? };
         let layer = gfx.layer()?;
         assert!(layer.surface.get().is_none());
         layer.paint(32., 24., 1., |_| {})?;
         let original = layer.surface.get().unwrap().clone();
         for scale in [1., 1.25, 2., 1.] {
+            if compact {
+                gfx.trim();
+            }
             layer.paint(32., 24., scale, |p| assert_eq!((p.area().w, p.area().h), (32., 24.)))?;
             assert_eq!(layer.surface.get(), Some(&original));
             let size = layer.visual.Size()?;

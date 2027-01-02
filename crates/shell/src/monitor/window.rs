@@ -445,7 +445,7 @@ pub fn run() -> Result<()> {
         let live = !manager.palette.edges && sys.transparency && cfg.look.glass == config::Glass::Live;
         let on = BOOL(1);
         let _ = DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, 4);
-        let gfx = Gfx::new()?;
+        let gfx = Gfx::for_single_window()?;
         gfx.shared.set_locale(smooth_core::i18n::tag());
         if !cfg.look.font.is_empty() && gfx.shared.has_family(&cfg.look.font) {
             gfx.shared.set_family(&cfg.look.font)
@@ -472,6 +472,7 @@ fn pump(h: HWND, cell: &std::cell::RefCell<Option<Frame>>, style: &GlassStyle) -
     unsafe {
         let mut worker = Worker::new(util::id(h));
         let mut ticking = false;
+        let mut was_visible = false;
         let mut msg = MSG::default();
         loop {
             let got = GetMessageW(&mut msg, None, 0, 0).0;
@@ -590,6 +591,11 @@ fn pump(h: HWND, cell: &std::cell::RefCell<Option<Frame>>, style: &GlassStyle) -
                 dirty = true;
             }
             let visible = IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool();
+            // Trim once on hide, including when sampling was already paused.
+            if was_visible && !visible {
+                gfx.trim();
+            }
+            was_visible = visible;
             if !visible {
                 if *glyph_ticking {
                     let _ = KillTimer(Some(h), GLYPH_TIMER);

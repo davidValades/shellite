@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.17
+
+- Shellite starts preparing Open and Save As while the program is still setting up its window. It waits until the file list is ready before asking Windows to hide the original dialog.
+- Open and Save As stay responsive when an app shows its own dialog twice.
+- Task Manager uses less memory and releases drawing caches when you minimize it.
+- When you change the file type, the program can check the new format before it accepts the file.
+
 ## 0.3.16
 
 - Saving works in programs that said no to every name you typed in the Save As window of Shellite. Many apps from the Store save that way.
