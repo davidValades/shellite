@@ -3,6 +3,10 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Shellite: what they will notice, in plain words.
 
+## 0.3.15
+
+- A new window of Files always shows the icons of its list. In the details view they were missing now and then, until you closed the window.
+
 ## 0.3.14
 
 - Minimising a window with the effects Drop or Blind no longer shows black corners around the glass.

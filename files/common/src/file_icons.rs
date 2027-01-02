@@ -53,12 +53,25 @@ fn w(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
 /// Files of these types carry their own icon.
 pub fn own_icon_type(ext: &str) -> bool { matches!(ext, "exe" | "lnk" | "ico" | "url" | "scr") }
 
+/// What the shell knows from the name alone: (the system's small image list, the icon's place in it).
+fn by_name(name: &str, attr: u32) -> (isize, i32) {
+    let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+    let list = unsafe { SHGetFileInfoW(w(name).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) };
+    (list as isize, fi.iIcon)
+}
+
+/// The first question of a process makes Windows build its image lists, which takes about 10 ms. Whoever asks from another
+/// thread in that time gets no list and icon -1 instead of an answer, and the details view kept that for good. So all
+/// others wait here for the first one, once per process.
+fn lists_built() {
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| { by_name("x", 0x10); });
+}
+
 /// The icon of a type of file, or of a plain folder: only the name is looked at.
 pub fn general_icon(name: &str, dir: bool) -> i32 {
-    let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
-    let attr = if dir { 0x10 } else { 0x80 }; // DIRECTORY / NORMAL
-    unsafe { SHGetFileInfoW(w(name).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) };
-    fi.iIcon
+    lists_built();
+    by_name(name, if dir { 0x10 } else { 0x80 }).1 // DIRECTORY / NORMAL
 }
 
 /// Programs, shortcuts and customised folders need their own picture. Run this on a worker.
@@ -71,6 +84,7 @@ pub fn item_icon(p: &std::path::Path, dir: bool) -> i32 {
     };
     let path = p.to_string_lossy();
     if custom || (!dir && own_icon_type(&ext)) {
+        lists_built();
         let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
         // it fails for what is not on the disk as a file (an entry of a ZIP): the general icon then
         if unsafe { SHGetFileInfoW(w(&path).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) } != 0 { return fi.iIcon; }
@@ -82,9 +96,9 @@ pub fn item_icon(p: &std::path::Path, dir: bool) -> i32 {
 pub fn small_icons() -> isize {
     thread_local! { static IL: Cell<isize> = const { Cell::new(0) }; }
     if IL.get() == 0 {
-        let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+        lists_built();
         // Ask for the image list of a generic folder without resolving a drive or its custom icon.
-        IL.set(unsafe { SHGetFileInfoW(w("x").as_ptr(), 0x10, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) } as isize);
+        IL.set(by_name("x", 0x10).0);
     }
     IL.get()
 }

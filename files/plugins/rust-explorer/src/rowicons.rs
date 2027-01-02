@@ -340,6 +340,34 @@ mod tests {
         }).join().unwrap();
     }
 
+    /// The thread that warms the placeholders and the window ask at the same moment. Only a new process shows what Windows
+    /// answers then, so the test starts itself a few times.
+    #[test]
+    fn two_threads_of_a_new_process_both_get_the_icons() {
+        const CHILD: &str = "SHELLITE_TEST_COLD_ICONS";
+        if std::env::var_os(CHILD).is_some() {
+            static START: std::sync::Barrier = std::sync::Barrier::new(2);
+            let ask = || unsafe {
+                use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+                START.wait();
+                (ui::small_icons(), general_icon("x", true))
+            };
+            let other = std::thread::spawn(ask);
+            for (list, folder) in [ask(), other.join().unwrap()] {
+                assert_ne!(list, 0, "no image list");
+                assert!(folder >= 0, "no folder icon");
+            }
+            return;
+        }
+        for _ in 0..5 {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "rowicons::tests::two_threads_of_a_new_process_both_get_the_icons"]).env(CHILD, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&child.stderr));
+        }
+    }
+
     fn row_named(name: &str, icon: i32) -> Row { Row { display_date: None, name: name.into(), dir: false, size: 0, time: 0, icon, thumb: -2, hdr: false, grp: -1 } }
     fn found(dir: &str, i: usize, name: &str) -> FoundRow { FoundRow { era: 0, dir: dir.into(), i, name: name.into(), is_dir: false, icon: 7 } }
 
